@@ -1,0 +1,30 @@
+@startuml velocity-dataflow
+title Signal-flow view — velocity command path and feedback loop (single abstraction level: firmware signal chain)
+skinparam defaultFontSize 11
+skinparam rectangleBorderThickness 1
+
+rectangle "ROS host (I2C master)" as host #lightblue
+rectangle "i2c_buf.read_write\nlinear m/s, angular rad/s" as i2cw
+rectangle "Control_Update\n- 2 s command timeout\n- accel limiting (1 s response)\n- UniToDiff() -> wheel rad/s\n- x WHEEL_COUNT_PER_RADIAN" as ctrl #lightyellow
+rectangle "LeftPid / RightPid\nsetpoint = |cmd cps|\ninput = |meas cps|\nPIDCompute (P+I+D+FF)" as pid #lightyellow
+rectangle "Cal_CpsToPwm\n(NVRAM cps->pwm table,\nlinear interp)" as calmap #lightyellow
+rectangle "Motor_SetPwm\nconstrain 1000-2000 us\nPWM component" as motor #lightyellow
+rectangle "HB-25 + motor + wheel" as hw #lightgray
+rectangle "QuadDec counters\n(32-bit, hardware decode)" as qdec #lightgray
+rectangle "Encoder_Sample (50 Hz)\ndelta + 2-stage moving average\n-> avg_cps, avg_mps" as enc #lightyellow
+rectangle "Odom_Update (50 Hz)\nDiffToUni, CalcHeading\nintegrate x/y/theta" as odom #lightyellow
+rectangle "i2c_buf.read_only\nmeasured vel, x/y, heading,\nheartbeat" as i2cr #lightblue
+
+host -right-> i2cw : async writes
+i2cw -right-> ctrl
+ctrl -right-> pid : left/right cmd cps
+pid -down-> calmap : pid output (cps)
+calmap -right-> motor : pwm (us)
+motor -right-> hw : PWM pulse
+hw -down-> qdec : A/B quadrature
+qdec -left-> enc
+enc -up-> pid : feedback cps
+enc -right-> odom
+odom -right-> i2cr
+i2cr -left-> host : register reads
+@enduml

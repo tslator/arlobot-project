@@ -1,0 +1,84 @@
+@startuml pid-classes
+title Development view — PID and device-table structures (function-pointer strategy pattern)
+skinparam defaultFontSize 11
+
+class PIDControl {
+  input, lastInput, output : FLOAT
+  dispKp/Ki/Kd/Kf : FLOAT
+  alteredKp/Ki/Kd/Kf : FLOAT
+  iTerm : FLOAT
+  sampleTime : FLOAT
+  outMin, outMax : FLOAT
+  setpoint : FLOAT
+  controllerDirection : PIDDirection
+  mode : PIDMode
+  calcError : PIDCalcError «function ptr»
+}
+note right of PIDControl
+  Vendored "pid_controller" (GPL, Arduino-derived).
+  kf = feed-forward gain. calcError allows
+  non-subtract error for angle PIDs.
+end note
+
+class PID_TYPE {
+  name : CHAR[6]
+  pid : PIDControl
+  sign : FLOAT
+  debug_bit : UINT16
+  get_target : GET_TARGET_FUNC_TYPE
+  get_input : «FLOAT(*)()»
+  update : «FLOAT(FLOAT,FLOAT)»
+}
+PID_TYPE *--> PIDControl
+
+class pidleft_c <<module>> {
+  target_source = Control_LeftGetCmdVelocityCps
+  (swappable: Pid_SetLeftRightTarget)
+}
+class pidright_c <<module>> {
+  target_source = Control_RightGetCmdVelocityCps
+}
+class piduni_c <<module>> {
+  linear-velocity PID (calls Control_SetCmdVelocity)
+}
+class pidang_c <<module>> {
+  angular-velocity PID (currently not called)
+}
+pidleft_c o--> PID_TYPE : static pid "left"
+pidright_c o--> PID_TYPE : static pid "right"
+piduni_c o--> PID_TYPE : static pid "uni"
+pidang_c o--> PID_TYPE : static pid "ang"
+
+class ENCODER_TYPE {
+  count, last_count, delta_count
+  avg_delta_count, avg_cps, avg_mps
+  delta_dist
+  delta_count_ma, avg_cps_ma : MOVING_AVERAGE_FLOAT_TYPE
+  read_counter / write_counter «function ptrs»
+}
+note right of ENCODER_TYPE
+  encoder.c: one struct per wheel;
+  PSoC QuadDec access via function pointers
+end note
+
+class MOTOR_TYPE {
+  name, debug_bit
+  enable / start / stop «function ptrs»
+  set_pwm / get_pwm «function ptrs»
+}
+note right of MOTOR_TYPE
+  motor.c: one struct per wheel; binds
+  Left_/Right_HB25_* generated drivers
+end note
+
+class CAL_DATA_TYPE <<NVRAM>> {
+  num_points
+  data_points[] : {pwm, cps}
+}
+note bottom of CAL_DATA_TYPE
+  Cal_CpsToPwm() interpolates the calibrated
+  cps->pwm curve per wheel and direction
+end note
+PID_TYPE ..> CAL_DATA_TYPE : update() uses Cal_CpsToPwm
+
+@enduml

@@ -1,0 +1,45 @@
+@startmindmap console-tree
+title Console command tree — grammar as generated in conparser.c:15–108 (source: conparser.docopt via docopt_template.py)
+<style>
+mindmapDiagram {
+  node { FontSize 11 }
+}
+</style>
+* "arlobot>"
+** motor
+*** "speed: --left-speed=<s> / --right-speed=<s>\n[--duration=5s] [--no-pid] [--no-accel] [--no-control]"
+*** "rep --first=<s> --second=<s> --intvl=<t> --iters=<n>\n(both | left | right)"
+*** "show [--plain-text]"
+*** "cal [left|right] [--iters=3] [--with-debug]"
+*** "val [left|right] (forward|backward)\n[--min-percent=.2] [--max-percent=.8] [--num-points=7]"
+*** "help"
+** pid
+*** "cal left|right (--impulse | --step=.8) [--with-debug]"
+*** "val (both|left|right) (forward|backward)\n[--min-percent] [--max-percent] [--num-points]"
+*** "show [left|right] [--plain-text]"
+*** "help"
+** config
+*** "debug (enable|disable)\n(lmotor|rmotor|lenc|renc|lpid|rpid|odom|all | --mask=<m>)"
+*** "show [motor|pid|bias|debug|status|params] [--plain-text]"
+*** "clear (motor|pid|bias|debug|all)"
+*** "help"
+** motion
+*** "cal linear [--speed] [--distance=1.0m]"
+*** "cal angular [--speed] [--angle=360deg]"
+*** "cal umbmark"
+*** "val linear [--linear-speed] [--distance]"
+*** "val angular [--angular-speed] [--angle]"
+*** "val square (left|right) [--side=1.0] [--linear-speed] [--angular-speed]"
+*** "val circle (cw|ccw) [--radius] [--angular-speed]"
+*** "val out-and-back [--distance] [--linear-speed] [--angular-speed]"
+*** "help"
+** "help"
+left side
+* "session control" #lightyellow
+** "3 empty lines activate console (console.c:38,86–104)"
+** "\"exit\" deactivates (console.c:109–113)"
+** "output is JSON by default; --plain-text switches (disp.c)"
+* "long-running commands" #lightyellow
+** "cal/val commands return a cmd_if object polled every loop\n(Disp_Update, disp.c:348; Console_Update, console.c)"
+** "one command at a time; I2C cmd path overridden during runs\n(Control_SetCommandVelocityFunc / Control_SetLeftRightVelocityOverride)"
+@endmindmap

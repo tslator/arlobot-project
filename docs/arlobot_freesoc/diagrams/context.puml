@@ -1,0 +1,32 @@
+@startuml context
+title arlobot_freesoc — Context view (what exists around the PSoC5 firmware)
+left to right direction
+skinparam componentStyle rectangle
+skinparam defaultFontSize 12
+
+rectangle "Robot host\n(RPi / TX2, ROS)" as host #lightblue
+rectangle "USB host\n(engineer terminal)" as usb #lightblue
+
+rectangle "ArloBot base" {
+  component "PSoC5LP firmware\n(arlobot_freesoc)" as fw #lightyellow
+  component "HB-25 motor\ndriver (left)" as hbL
+  component "HB-25 motor\ndriver (right)" as hbR
+  component "Gear motor +\nUS Digital E4 encoder (left)" as motL
+  component "Gear motor +\nUS Digital E4 encoder (right)" as motR
+}
+
+host -right-> fw : "I2C (EZI2C slave)\ncmd velocity, control bits"
+fw -left-> host : "I2C: odometry,\nstatus, heartbeat"
+usb -down-> fw : "USB CDC serial\nconsole / debug JSON"
+fw -right-> hbL : "PWM (servo-style,\n1–2 ms) + enable relay"
+fw -right-> hbR : "PWM + enable relay"
+hbL -right-> motL : "drive"
+hbR -right-> motR : "drive"
+motL -up-> fw : "quadrature A/B"
+motR -up-> fw : "quadrature A/B"
+
+note bottom of fw
+  On-chip NVRAM (EEPROM component)
+  stores calibration data
+end note
+@enduml

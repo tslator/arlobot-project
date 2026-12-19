@@ -1,0 +1,45 @@
+@startuml control-loop
+title Runtime view — one main-loop iteration (cooperative super-loop, rate-gated by millis())
+skinparam defaultFontSize 11
+
+participant "main" as M
+participant "Control" as C
+participant "Encoder" as E
+participant "Pid\n(left/right)" as P
+participant "Odom" as O
+participant "Diag" as D
+participant "USBIF /\nConsole" as U
+participant "I2C buffer\n(EZI2C slave)" as I
+
+' Host writes arrive asynchronously between iterations
+I <- I : ROS host writes device_control,\ndebug_control, cmd linear/angular
+
+M -> C : Control_Update()
+C -> I : ReadDeviceControl / ReadDebugControl /\nReadCmdVelocity (+age of last write)
+I --> C : control bits, linear (m/s), angular (rad/s)
+C -> C : motor-stop / clear-odom / clear-cal bits;\ndebug mask; accel limiting;\nUniToDiff -> left/right cps;\nzero cmd if older than 2 s
+M -> E : Encoder_Update()
+alt every >= 20 ms (50 Hz)
+  E -> E : read QuadDec counters, delta,\nmoving averages -> cps, mps
+end
+M -> P : Pid_Update()
+alt every >= 20 ms (50 Hz)
+  P -> C : target = Control_*GetCmdVelocityCps()
+  P -> E : input = |Encoder_*GetCntsPerSec()|
+  P -> P : PIDCompute() -> output cps
+  P -> P : Cal_CpsToPwm() (NVRAM-calibrated map)
+  P -> P : Motor_*SetPwm() (constrain 1000-2000 us)
+end
+M -> O : Odom_Update()
+alt every >= 20 ms (50 Hz)
+  O -> O : DiffToUni, integrate x/y/heading
+  O -> I : WriteSpeed / WritePosition / WriteHeading
+end
+M -> D : Diag_Update()
+alt every >= 500 ms (2 Hz)
+  D -> I : UpdateHeartbeat(n++)
+  D -> D : toggle status LED
+end
+M -> U : USBIF_Update(); Console_Update()
+U -> U : keep USB CDC alive; poll serial line,\nrun console command if present
+@enduml

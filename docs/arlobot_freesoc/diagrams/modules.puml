@@ -1,0 +1,123 @@
+@startuml modules
+title Development view — firmware module map (source/). «dead» = not called in current build; «disabled» = compiled out
+skinparam defaultFontSize 10
+skinparam packageStyle rectangle
+skinparam rectangleBorderThickness 1
+top to bottom direction
+
+package "entry" {
+  [main.c] as main
+}
+
+package "command/control interface (ccif.h macro switch)" {
+  [i2cif.c] as i2cif
+  [canif.c] as canif <<disabled>>
+}
+
+package "control core" {
+  [control.c] as control
+  [encoder.c] as encoder
+  [motor.c] as motor
+  [pid.c\n(facade)] as pid
+  [pidleft.c] as pidleft
+  [pidright.c] as pidright
+  [piduni.c] as piduni <<dead>>
+  [pidang.c] as pidang <<dead>>
+  [pid_controller.c\n(vendored, GPL)] as pidctl
+  [odom.c] as odom
+}
+
+package "calibration services" {
+  [cal.c\n(hub + dead menu UI)] as cal
+  [calmotor.c] as calmotor <<dead>>
+  [calpid.c] as calpid <<dead>>
+  [calang.c] as calang
+  [callin.c] as callin
+  [valmotor.c] as valmotor <<dead>>
+  [valpid.c] as valpid <<dead>>
+  [valang.c] as valang
+  [vallin.c] as vallin
+  [calstore.h\n(NVRAM layout)] as calstore
+}
+
+package "console (USB terminal)" {
+  [console.c] as console
+  [parser.c] as parser
+  [conparser.c\n(generated)] as conparser
+  [conmotor.c] as conmotor
+  [conmotion.c] as conmotion
+  [conpid.c] as conpid
+  [conconfig.c] as conconfig
+  [embcon.c] as embcon <<dead>>
+  [disp.c] as disp <<dead>>
+}
+
+package "platform services" {
+  [nvstore.c] as nvstore
+  [time.c] as time
+  [serial.c] as serial
+  [usbif.c] as usbif
+  [debug.c] as debug
+  [diag.c] as diag
+  [utils.c] as utils
+  [assertion.c] as assertion
+}
+
+main --> control
+main --> encoder
+main --> pid
+main --> odom
+main --> i2cif
+main --> console
+main --> nvstore
+main --> usbif
+main --> serial
+main --> time
+main --> diag
+main --> cal : Init/Start only\n(Cal_Update never called)
+
+control --> i2cif : via ccif.h
+odom --> i2cif : via ccif.h
+pid --> pidleft
+pid --> pidright
+pidleft --> pidctl
+pidright --> pidctl
+pidleft --> control : cmd cps
+pidleft --> encoder : meas cps
+pidleft --> motor : pwm
+pidleft --> cal : Cal_CpsToPwm
+pidright --> control
+pidright --> encoder
+pidright --> motor
+pidright --> cal
+odom --> encoder
+control --> odom : CalcMax*Velocity\n(utils)
+
+console --> parser
+parser --> conparser
+console --> conmotor
+console --> conmotion
+console --> conpid
+console --> conconfig
+conmotor --> cal
+conmotor --> calmotor
+conmotor --> valmotor
+conmotion --> callin
+conmotion --> calang
+conmotion --> vallin
+conmotion --> valang
+conpid --> calpid
+conpid --> valpid
+conmotor --> control : velocity/debug overrides
+conmotion --> control
+conpid --> control
+conmotion --> pid : Pid_SetLeftRightTarget
+conpid --> pid
+cal --> nvstore : via calstore
+calmotor --> nvstore
+calpid --> nvstore
+
+usbif --> serial : byte transport
+serial --> debug : JSON dumps
+debug --> control : enable bits
+@enduml

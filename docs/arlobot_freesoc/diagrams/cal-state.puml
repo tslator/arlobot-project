@@ -1,0 +1,41 @@
+@startuml cal-state
+title State-machine view — calibration/validation UI state machine in cal.c
+state "UI_STATE_INIT" as INIT
+note right of INIT #pink
+  **Dead code in the current build:** Cal_Update() is never called
+  from main(); this menu UI was superseded by the console
+  (console.c + conparser.c + con*.c handlers).
+end note
+state "UI_STATE_CALIBRATION" as CAL
+state "UI_STATE_VALIDATION" as VAL
+state "UI_STATE_SETTINGS" as SET
+state "UI_STATE_EXIT" as EXIT
+
+[*] --> INIT
+INIT --> CAL : CAL_REQUEST (DisplayCalMenu)
+INIT --> VAL : VAL_REQUEST (DisplayValMenu)
+INIT --> SET : SETTING_REQUEST (DisplaySettingsMenu)
+INIT --> INIT : NULL / invalid input
+CAL --> EXIT : EXIT_CMD
+VAL --> EXIT : EXIT_CMD
+SET --> EXIT : EXIT_CMD
+EXIT --> INIT : DisplayExit;\nControl_OverrideDebug(FALSE)
+
+state "active cal/val routine" as ACT #lightyellow {
+  state "CAL_INIT_STATE" as s1
+  state "CAL_START_STATE" as s2
+  state "CAL_RUNNING_STATE" as s3
+  state "CAL_STOP_STATE" as s4
+  state "CAL_RESULTS_STATE" as s5
+  state "CAL_DONE_STATE" as s6
+  s1 --> s2
+  s2 --> s3
+  s3 --> s4 : sample collection done
+  s4 --> s5 : compute/store results
+  s5 --> s6
+  s6 --> s6 : returns CAL_COMPLETE
+}
+CAL --> ACT : GetCalibration(cmd)\n(calmotor / calpid / calang / callin)
+VAL --> ACT : GetValidation(cmd)\n(valmotor / valpid / valang / vallin)
+ACT --> CAL : complete -> active_calval = NULL,\nmenu redisplayed
+@enduml

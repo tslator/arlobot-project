@@ -1,0 +1,60 @@
+@startuml deployment
+title Deployment view — hardware and instantiated PSoC components (from TopDesign.cysch / .cydwr)
+skinparam defaultFontSize 11
+skinparam nodeBorderThickness 1
+left to right direction
+
+node "Robot host\n(RPi / TX2)" as host #lightblue {
+  artifact "ROS base driver" as ros
+  artifact "host tools:\nSerialDataGateway.py\natune.py / autotune.py\nthetaparse.py / speedparams.py" as tools #lightgray
+}
+
+node "USB host\n(engineer terminal)" as usbhost #lightblue
+
+node "SparkFun FreeSoc2 — PSoC5LP\n(CY8C5888AXI-LP096)" as board #lightyellow {
+  artifact "arlobot_freesoc firmware\n(CyDwr clocks: IMO 24 MHz -> MASTER_CLK 24 MHz;\nPLL_OUT 64 MHz defined but unused; SysTick 1 kHz)" as fw
+  component "Left_HB25_PWM\nPWM_v3 16-bit @ 1 MHz\nP4.6" as pwmL
+  component "Right_HB25_PWM\nPWM_v3 16-bit @ 1 MHz\nP4.7" as pwmR
+  component "Left_HB25_Enable_Pin\nP4.4 (relay)" as enL
+  component "Right_HB25_Enable_Pin\nP4.5 (relay)" as enR
+  component "Left_QuadDec\nQuadDec_v3 32-bit\nA P4.2 / B P4.0" as qdL
+  component "Right_QuadDec\nQuadDec_v3 32-bit\nA P4.1 / B P4.3" as qdR
+  component "EZI2C_Slave\nI2C slave\nSDA P6.0 / SCL P6.1" as i2c
+  component "USBUART\nUDB USB CDC\n('Target' micro-USB)" as usbart
+  component "EEPROM\nemulated NVRAM 2 KB\n(rows of 16 B)" as eeprom
+  component "Diag_Pin P12.2, LED P6.7\n+ UART comp P2.0/P2.1 (unused)" as diagp
+}
+
+node "HB-25 driver (left)" as hbL
+node "HB-25 driver (right)" as hbR
+node "gear motor + E4 encoder (left)" as mL
+node "gear motor + E4 encoder (right)" as mR
+
+ros -right-> i2c : "I2C bus\n(PSoc = slave)"
+tools -down-> usbart : "USB CDC\n(115200 8N1)"
+usbhost -down-> usbart : "console / debug JSON"
+fw -[hidden]down- pwmL
+fw ..> pwmL : drives
+fw ..> pwmR
+fw ..> qdL
+fw ..> qdR
+fw ..> i2c
+fw ..> usbart
+fw ..> eeprom : calstore
+fw ..> diagp
+pwmL -right-> hbL : "1-2 ms servo pulse"
+pwmR -right-> hbR
+enL -right-> hbL : "power enable (relay)"
+enR -right-> hbR
+hbL -right-> mL
+hbR -right-> mR
+mL -up-> qdL : "A/B quadrature\n(2000 CPR)"
+mR -up-> qdR
+
+legend right
+  |= element |= meaning |
+  | node | physical device |
+  | component | PSoC Creator UDB/SCB/hard block |
+  | artifact | software image |
+endlegend
+@enduml
