@@ -1,0 +1,366 @@
+# ArloBot Core protocol spec — codegen source of truth.
+#
+# design: arlobot-protocol-v0.md §1, §4, §5.1, §6 · repo-plan-v0.md §4
+#
+# Derived FROM the frozen protocol doc, never the reverse (repo-plan-v0.md §6, D4).
+# Every value below is transcribed from the frozen doc; nothing is invented here.
+#
+# Scope of this file right now (bead P1a): frame/envelope constants (§1) and the
+# complete §4 message map with payload field details (§5.1 STATUS, §6 cal table).
+# Enums, config keys, safety bounds and timing constants are NOT here yet — see
+# the P1b placeholder at the end of this file.
+#
+# Regenerate after editing: python -m arlobot_codegen (repo-plan-v0.md §4).
+
+# ---------------------------------------------------------------------------
+# Frame & envelope constants — arlobot-protocol-v0.md §1 (transport), §1.1
+# (frame layout), §1.2 (envelope), §1.4 (CRC-16, pinned by amendment v0.3).
+# ---------------------------------------------------------------------------
+frame:
+  # §1: "Framing | COBS-encoded payload, terminated by 0x00 delimiter".
+  # The doc names no separate magic value; the 0x00 delimiter is the only
+  # frame delimiter.
+  delimiter: 0x00
+  encoding: COBS
+  # §1: "Max payload | 160 bytes (post-CRC, pre-COBS)".
+  max_payload_bytes: 160
+  # §1: "Byte order | Little-endian integers; IEEE-754 float32".
+  byte_order: little-endian
+  float_format: IEEE-754 float32
+  # §1: physical transport / nominal baud (informational; framing is
+  # baud-independent).
+  transports:
+    - USB CDC virtual COM (hardware)
+    - TCP socket (sim)
+  nominal_baud: 1000000
+  flow_control: none
+  mcu_tx_policy: drop-oldest telemetry, never block control replies
+
+envelope:
+  # §1.1: COBS( msg_id | seq | body… | crc16 ) 0x00
+  # §1.2 envelope layout, in wire order.
+  layout:
+    - {name: msg_id, type: u8, note: "see §4"}
+    - {name: seq, type: u8, note: "host commands: free-running counter (wraps); telemetry: 0 (unused)"}
+    - {name: body, type: per-message}
+    - {name: crc16, type: u16 LE}
+  # §1.2: body occupies offsets 2..N-3, crc16 the last two bytes.
+  seq_width_bits: 8
+  crc_position: last 2 bytes of the pre-COBS payload
+  crc_scope: msg_id | seq | body (CRC computed pre-COBS, §1.1)
+
+crc16:
+  # §1.4 (pinned — amendment v0.3, 2026-12-20). One variant for all three
+  # uses: frame crc16 (§1.1/§1.2), cal-table table_crc (§6), NVRAM slot crc16
+  # (nvram-blob-v0.md §3).
+  name: CRC-16/CCITT-FALSE
+  width: 16
+  poly: 0x1021
+  poly_description: "x¹⁶+x¹²+x⁵+1; MSB-first, no reflection"
+  init: 0xFFFF
+  refin: false
+  refout: false
+  xorout: 0x0000
+  wire_storage: little-endian (§1.2 crc16 field)
+  known_answer_test:
+    input: "123456789"  # 9 ASCII bytes 0x31..0x39
+    expected: 0x29B1
+  explicitly_not:
+    - CRC-16/XModem (init 0x0000)
+    - CRC-16/Kermit (reflected)
+
+# ---------------------------------------------------------------------------
+# Message map — arlobot-protocol-v0.md §4 (all classes 0x0–0x5), with field
+# details from §5.1 (STATUS) and §6 (calibration table).
+#
+# dir: H = host→MCU, M = MCU→host, both = bidirectional (§4 header).
+# acked per §3.4: ACKed = all System (except ACK/NACK/PONG), Control,
+# Calibration, Config commands; never ACKed = telemetry (0x2x), PONG, the
+# whole 0x5 FAULT class, and RAW_MOTOR (0x34).
+# ---------------------------------------------------------------------------
+messages:
+  # --- 0x0 — System (§4) ---
+  - id: 0x01
+    name: HELLO
+    dir: H
+    acked: true
+    fields:
+      - {name: major, type: u8}
+      - {name: minor, type: u8}
+      - {name: host_id, type: char, array: 16}
+  - id: 0x02
+    name: HELLO_ACK
+    dir: M
+    acked: false
+    fields:
+      - {name: major, type: u8}
+      - {name: minor, type: u8}
+      - {name: fw_maj, type: u8}
+      - {name: fw_min, type: u8}
+      - {name: fw_patch, type: u8}
+      - {name: board_id, type: u32}
+      - {name: caps, type: u16}
+      - {name: max_sample_hz, type: u8}
+      - {name: git_hash, type: char, array: 8}
+      - {name: build_date, type: u32}
+  - id: 0x03
+    name: PING
+    dir: both
+    acked: true
+    fields:
+      - {name: t_ms, type: u32}
+  - id: 0x04
+    name: PONG
+    dir: both
+    acked: false
+    note: echo of PING t_ms (§4)
+    fields:
+      - {name: t_ms, type: u32}
+  - id: 0x06
+    name: ACK
+    dir: M
+    acked: false
+    fields:
+      - {name: ref_id, type: u8}
+      - {name: ref_seq, type: u8}
+  - id: 0x07
+    name: NACK
+    dir: M
+    acked: false
+    fields:
+      - {name: ref_id, type: u8}
+      - {name: ref_seq, type: u8}
+      - {name: err_code, type: u8}
+  - id: 0x08
+    name: RESET
+    dir: H
+    acked: true
+    note: ACK, then reboot (§4)
+    fields:
+      - {name: magic, type: u32, value: 0xDEADBEEF}
+  - id: 0x09
+    name: NVM_ERASE
+    dir: H
+    acked: true
+    note: ACK, erase cal + config blobs, reboot (§4)
+    fields:
+      - {name: magic, type: u32, value: 0xC0FFEE00}
+
+  # --- 0x1 — Control (§4) ---
+  - id: 0x10
+    name: CMD_VEL
+    dir: H
+    acked: true
+    note: PID mode only; refreshes cmd timeout (§4)
+    fields:
+      - {name: v_m_s, type: f32}
+      - {name: w_rad_s, type: f32}
+  - id: 0x11
+    name: SET_MODE
+    dir: H
+    acked: true
+    fields:
+      - {name: mode, type: u8}  # 0 IDLE, 1 PID, 2 RAW (§4)
+  - id: 0x12
+    name: ESTOP
+    dir: H
+    acked: true
+    fields: []  # §4: — (empty)
+  - id: 0x13
+    name: ESTOP_CLEAR
+    dir: H
+    acked: true
+    fields:
+      - {name: magic, type: u32, value: 0x53544F50}  # "STOP" (§4)
+  - id: 0x14
+    name: ODOM_CLEAR
+    dir: H
+    acked: true
+    fields: []  # §4: — (empty)
+  - id: 0x15
+    name: ENC_CLEAR
+    dir: H
+    acked: true
+    fields: []  # §4: — (empty)
+
+  # --- 0x2 — Telemetry (§4; never ACKed, MCU→host) ---
+  - id: 0x20
+    name: STATUS
+    dir: M
+    acked: false
+    note: body per §5.1, total 29 bytes
+    fields:
+      - {name: mode, type: u8}         # §5.1: 0=IDLE 1=PID 2=RAW
+      - {name: flags, type: u16}       # §5.1 bit0..bit9; enum deferred to P1b
+      - {name: cmd_age_ms, type: u16}  # ms since last accepted CMD_VEL
+      - {name: v_cmd, type: f32}       # last accepted command
+      - {name: w_cmd, type: f32}
+      - {name: v_meas, type: f32}      # current measured chassis velocity
+      - {name: w_meas, type: f32}
+      - {name: uptime_ms, type: u32}
+      - {name: packet_number, type: u16}  # free-running telemetry counter (freshness)
+      - {name: resync_count, type: u16}   # decoder resync events since boot
+  - id: 0x21
+    name: ODOM
+    dir: M
+    acked: false
+    fields:
+      - {name: x, type: f32}
+      - {name: y, type: f32}
+      - {name: theta, type: f32}
+      - {name: v, type: f32}
+      - {name: w, type: f32}
+      - {name: enc_l, type: i32}
+      - {name: enc_r, type: i32}
+      - {name: t_ms, type: u32}
+  - id: 0x22
+    name: ENCODERS
+    dir: M
+    acked: false
+    fields:
+      - {name: enc_l, type: i32}
+      - {name: enc_r, type: i32}
+      - {name: cps_l, type: i32}
+      - {name: cps_r, type: i32}
+      - {name: t_ms, type: u32}
+  - id: 0x23
+    name: SAMPLE
+    dir: M
+    acked: false
+    fields:
+      - {name: t_ms, type: u32}
+      - {name: pwm_l_us, type: i16}
+      - {name: pwm_r_us, type: i16}
+      - {name: cps_l, type: i16}
+      - {name: cps_r, type: i16}
+      - {name: tgt_cps_l, type: i16}
+      - {name: tgt_cps_r, type: i16}
+
+  # --- 0x3 — Calibration (§4) ---
+  - id: 0x30
+    name: CAL_GET_TABLE
+    dir: H
+    acked: true
+    note: MCU replies 0x31 (§4)
+    fields: []
+  - id: 0x31
+    name: CAL_TABLE
+    dir: M
+    acked: false
+    note: §6 layout (134-byte body incl. header + CRC)
+    fields:
+      - {name: n_left, type: u8}      # 0..16 (0 = identity fallback)
+      - {name: n_right, type: u8}     # 0..16 (0 = identity fallback)
+      - {name: reserved, type: u8, array: 2}
+      - {name: pwm_l_us, type: i16, array: 16}  # layout bound [1000, 2000] (§6)
+      - {name: cps_l, type: i16, array: 16}     # within [0, 8000] (§6)
+      - {name: pwm_r_us, type: i16, array: 16}
+      - {name: cps_r, type: i16, array: 16}
+      - {name: table_crc, type: u16}  # CRC-16/CCITT-FALSE (§1.4) over the four point arrays
+  - id: 0x32
+    name: CAL_WRITE_TABLE
+    dir: H
+    acked: true
+    note: §6 layout (same as 0x31, embedded CRC)
+    fields:
+      - {name: n_left, type: u8}
+      - {name: n_right, type: u8}
+      - {name: reserved, type: u8, array: 2}
+      - {name: pwm_l_us, type: i16, array: 16}
+      - {name: cps_l, type: i16, array: 16}
+      - {name: pwm_r_us, type: i16, array: 16}
+      - {name: cps_r, type: i16, array: 16}
+      - {name: table_crc, type: u16}
+  - id: 0x33
+    name: CAL_CLEAR
+    dir: H
+    acked: true
+    note: identity fallback tables (§4)
+    fields:
+      - {name: magic, type: u32, value: 0x43414C30}  # "CAL0" (§4)
+  - id: 0x34
+    name: RAW_MOTOR
+    dir: H
+    acked: false  # §3.4 B2 amendment: fire-and-forget, exempt from ACK scope
+    note: RAW mode only; also feeds the RAW watchdog (§4)
+    fields:
+      - {name: pwm_l_us, type: i16}
+      - {name: pwm_r_us, type: i16}
+  # 0x35–0x37 reserved (future MCU-run calibration profiles, §4) — unassigned.
+
+  # --- 0x4 — Config (§4) ---
+  - id: 0x40
+    name: CFG_GET
+    dir: H
+    acked: true
+    fields:
+      - {name: key, type: u16}  # 0xFFFF = full snapshot (§4)
+  - id: 0x41
+    name: CFG_SNAPSHOT
+    dir: M
+    acked: false
+    note: one frame per key; snapshot ends with a frame with key = 0xFFFF (§4)
+    fields:
+      - {name: key, type: u16}
+      - {name: value, type: f32}
+  - id: 0x42
+    name: CFG_SET
+    dir: H
+    acked: true
+    note: applies live, does not persist (§4)
+    fields:
+      - {name: key, type: u16}
+      - {name: value, type: f32}
+  - id: 0x43
+    name: CFG_SAVE
+    dir: H
+    acked: true
+    fields:
+      - {name: magic, type: u32, value: 0x43464753}  # "CFGS" (§4)
+  - id: 0x44
+    name: CFG_LOAD
+    dir: H
+    acked: true
+    fields:
+      - {name: magic, type: u32, value: 0x4346474C}  # "CFGL" (§4)
+  - id: 0x45
+    name: CFG_CLEAR
+    dir: H
+    acked: true
+    fields:
+      - {name: magic, type: u32, value: 0x43464743}  # "CFGC" (§4)
+
+  # --- 0x5 — Fault (§4, assigned by amendment v0.2 from safety-v0.md §5.1) ---
+  - id: 0x50
+    name: FAULT
+    dir: M
+    acked: false  # §3.4: whole 0x5 class never ACKed
+    note: >-
+      Event-driven + on-query send policy (v0.2): pushed whenever the active or
+      latched mask changes; counters accumulate since boot. Mask codes are the
+      safety-v0.md §5 fault taxonomy.
+    fields:
+      - {name: active_mask, type: u16}
+      - {name: latched_mask, type: u16}
+      - {name: event_count, type: u16}
+      - {name: near_miss_count, type: u16}
+      - {name: enc_spike_count, type: u16}
+      - {name: cmd_reject_count, type: u16}
+      - {name: t_ms, type: u32}
+  - id: 0x51
+    name: FAULT_GET
+    dir: H
+    acked: false  # §3.4: answered by the FAULT frame itself, never by ACK
+    fields: []
+
+# Reserved ID space (§4): 0x52–0x5F and classes 0x6x–0xFx are unassigned.
+# Firmware update has no message class.
+
+# ---------------------------------------------------------------------------
+# P1b PLACEHOLDER — deliberately NOT authored here (bead P1a scope excludes it).
+# The P1b bead appends, from the frozen docs:
+#   enums:    NACK err_code (§5.3, incl. 11 FW_FAULT), caps bits (§4),
+#             STATUS flags bit0–bit9 (§5.1)
+#   config:   the 19 config keys with defaults (§7) + safety-v0 ROM bounds table
+#   timings:  §9 timing summary constants
+# ---------------------------------------------------------------------------
