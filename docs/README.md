@@ -54,6 +54,12 @@ Architecture Decision Records, one per locked decision. Index:
 Raw interview inputs behind the specs: [`adr/context/`](adr/context/) (`context-brief`,
 audit trail only).
 
+## Templates
+
+| Template | Purpose |
+|---|---|
+| [f4-hardware-session-report-template.md](templates/f4-hardware-session-report-template.md) | C12 hardware evidence report for F4 R1–R4 and C6 disposition |
+
 ## Guides — derived from the specs
 
 | Document | Audience |

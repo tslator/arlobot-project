@@ -12,7 +12,9 @@ physical ESTOP interlock and motor-driver overcurrent cutoff are promoted from
 open unknowns to **F4 hardware requirements**; relay/motor-driver verification
 criteria added as §8.1 (R1–R4); the C6 accepted risk is explicitly conditioned
 on the F4 relay verification (§4, §8.1 R3). No protocol, format, or
-firmware-behavior change.
+firmware-behavior change. The §8.1 criteria are quantified in this amendment
+with explicit test conditions, pass/fail classifications, and crewed-use
+prohibition rules.
 **Companions:** `arlobot-protocol-v0.md` (frozen), `nvram-blob-v0.md` (frozen,
 incl. A1 datasheet corrections: erased state 0x00, row write 10/20 ms, 500 ms
 save-ACK timeout, reset-during-write prohibition).
@@ -259,13 +261,29 @@ requirements**, not optional future enhancements:
 
 | # | Requirement | F4 verification (measurement-based) |
 |---|---|---|
-| R1 | Physical ESTOP interlock exists — a motor-power cutoff independent of MCU firmware | Confirm whether the board/robot provides a hardware interlock; if absent, document the gap and the operational mitigations required before crewed operation |
-| R2 | Motor-driver overcurrent cutoff exists | Confirm HB-25 (or successor driver) current-limit / thermal-shutdown behavior; measure the cutoff threshold |
-| R3 | Relay backstop opens on every reset class | Measure motor-rail de-energization on POR, WDT reset, LVD event, `RESET` while driving (S15 on-target), and aborted firmware init |
-| R4 | Relay driver init failure is bounded | Init failure is undetectable in firmware (no feedback line, §3); verify by measurement that the relay stays open when init aborts before relay-drive programming — the boot-table strong-low pin state (§3) must hold |
+| R1 | Physical ESTOP interlock exists — a motor-power cutoff independent of MCU firmware | Assert the independent ESTOP input while the MCU is running normally and held in reset. Record motor-rail voltage and PWM/relay state. Motor power must isolate in ≤ 100 ms and remain isolated for at least 1 s or until the independent interlock is released. Repeat for both supply extremes declared by the hardware. |
+| R2 | Motor-driver overcurrent cutoff exists | Confirm the HB-25 or successor driver's current-limit and thermal-shutdown behavior. Measure the steady-current cutoff and thermal trip conditions under the documented supply/load. Record the pass threshold as `I_cutoff` and a ±20% repeatability band, plus the trip time at 125% of `I_cutoff` (must be ≤ 100 ms). A gap is not resolved by a documented datasheet-only claim. |
+| R3 | Relay backstop opens on every reset class | With motor-rail instrumentation, trigger POR, WDT reset, LVD event, `RESET` while driving (S15 on-target), and aborted firmware init. The motor rail must de-energize in ≤ 100 ms from the trigger and remain open until mode entry; repeat each test five times. |
+| R4 | Relay driver init failure is bounded | Before relay-drive programming, assert the boot-table strong-low pin state. Abort init at every relay/PWM initialization boundary and repeat each boundary ten times. The relay coil output must remain off and motor power remain isolated for the entire abort interval; no firmware recovery action may be required to keep it open. |
 
-F4 passes only when R1–R4 are each verified or have a documented gap in the
-hardware session report; the C6 accepted risk is conditional on R3 (§4).
+The F4 session report must classify each requirement:
+
+- **VERIFIED** — every measurement and repetition passed. R1–R4 may be marked
+  verified only with the raw trace, test conditions, supply/load, and
+  instrumentation identified.
+- **DOCUMENTED GAP** — a requirement failed or could not be measured. The report
+  must name the operational consequence, required mitigation, and approval
+  before crewed use. A gap cannot be silently re-deferred.
+- **UNSAFE / CREWED USE PROHIBITED** — R1 or R3 is not verified. R1 failure
+  means no firmware-independent motor-power cutoff has been demonstrated; R3
+  failure means the C6 relay-backstop claim is invalid.
+
+F4 passes only when R1–R4 are **VERIFIED**, or an approved operational
+mitigation makes every remaining **DOCUMENTED GAP** safe for the documented
+use. R1–R3 failures reopen C6 and require a new stamped safety amendment; R4
+failure prohibits crewed use until the boot-table/relay-init design is
+corrected. R2 thermal/current behavior must be verified at the actual
+supply/load; no v0 protocol or firmware behavior change is implied.
 
 ## 9. Sim fault-injection test matrix
 

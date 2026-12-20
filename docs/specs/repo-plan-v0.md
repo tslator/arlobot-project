@@ -12,6 +12,8 @@
 hardware requirements R1–R4 — physical ESTOP interlock and motor-driver
 overcurrent cutoff verified (or gap documented) and relay backstop measured on
 every reset class ([ADR-0017](../adr/0017-f4-hardware-safety-requirements.md)).
+The C12 hardware test conditions, thresholds, repetitions, instrumentation,
+and report classifications are frozen in safety-v0 §8.1.
 **Scope:** repository layout, build topology, codegen pipeline, Python packaging,
 versioning/branching, CI gate, and the beads-ready milestone→issue breakdown for the
 clean-slate ArloBot core reimplementation in `/workspace`.
@@ -321,7 +323,7 @@ Suggested `bd` prefix: `ARLO`.
 | F1 | `.cydsn` scaffold + sync script + CI check | Z1 | `sync_psoc_sources.py --check` green in ci.sh; `.cydsn` references only synced `src/` |
 | F2 | PSoC adapters: CDC UART, EEPROM nvm, PWM/enc/timer, WDT/LVD, boot table | F1,N1 | code review vs safety §2/§3 (init order, relay-open-until-mode-entry, LVD→interrupt-not-reset, WDT feed gating, `.noinit` marker, reset-cause read); unit-level adapter tests against mocked Creator APIs where possible |
 | F3 | cydsn build gate + Creator build docs | F2 | *(manual-gated build step — B9, 2026-12-20; D11: no Windows/Creator in this environment; same pattern as F4)* Automated-checkable: the documented Creator build procedure is present and complete (Creator 4.x, Windows-only per §3.2) and sync-check stays green. The actual `firmware.elf` build on a Windows/Creator machine is an explicitly human-gated step: performed when a Windows machine is available, with a build session report recorded in the issue; no CI step (§3.3) claims this build |
-| F4 | *(deferred, HW-gated)* on-target verification | F3 + hardware | nvram T14 (golden-blob parity), T16 (reset-during-write guard), safety S15 on-target, WDT prescaler math verified; **C12 (2026-12-20): safety §8.1 hardware requirements R1–R4 — physical ESTOP interlock and motor-driver overcurrent cutoff verified or gap documented, relay backstop measured open on POR / WDT reset / LVD / RESET / aborted init, cutoff threshold measured**; hardware session report attached |
+| F4 | *(deferred, HW-gated)* on-target verification | F3 + hardware | nvram T14 (golden-blob parity), T16 (reset-during-write guard), safety S15 on-target, WDT prescaler math verified; **C12 (2026-12-20): discharge safety §8.1 R1–R4 as an executable hardware gate — R1 independent ESTOP isolation, R2 measured overcurrent/thermal cutoff, R3 relay opening on POR / WDT reset / LVD / RESET / aborted init, and R4 init-abort relay safety. Every result must be classified `VERIFIED`, `DOCUMENTED GAP`, or `UNSAFE / CREWED USE PROHIBITED`, with test conditions, supply/load, instrumentation, repetitions, raw traces, mitigations, and approval recorded. R1/R3 failure is unsafe for crewed use and reopens C6; R2/R4 gaps require a named operational disposition and approved mitigation before crewed use.**; hardware session report attached |
 
 ### M5 — deferred parity (coarse placeholders)
 

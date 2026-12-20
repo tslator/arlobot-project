@@ -38,10 +38,23 @@ note as NESTOP
   not a time-ordered layer.
 end note
 
-rectangle "Physical e-stop / motor-driver\ncurrent cutoff [E101,E102]" <<U>> as PHYS
-rectangle "S1-S18 sim test matrix\nproves each layer [E99]" as TESTS
+rectangle "F4 physical-safety gate [E132]" <<U>> as F4GATE {
+  rectangle "R1 — independent ESTOP interlock\nmotor rail isolated <=100 ms [E101]" <<U>> as R1
+  rectangle "R2 — motor-driver cutoff\nmeasured threshold; 125% trip <=100 ms [E102]" <<U>> as R2
+  rectangle "R3 — relay reset backstop\nopen <=100 ms, 5 repetitions [E132]" <<U>> as R3
+  rectangle "R4 — init-abort bound\nrelay open for 10 repetitions [E132]" <<U>> as R4
+}
 
-PHYS ..> L6 : out of scope pre-F4
+R1 ..> L6 : independent power cut
+R2 ..> L6 : driver cutoff
+R3 ..> L6 : reset/aborted-init proof
+R4 ..> L6 : init-failure proof
+R1 ..> F4GATE : failure = C6 reopen\n+ crewed use prohibited
+R2 ..> F4GATE : gap = C6 reopen\n+ approved mitigation
+R3 ..> F4GATE : failure = C6 reopen\n+ crewed use prohibited
+R4 ..> F4GATE : failure = crewed use prohibited
+
+rectangle "S1-S18 sim test matrix\nproves each layer [E99]" as TESTS
 TESTS ..> L1
 TESTS ..> L5 : S5 fault injection proves\nthe WDT layer [E100]
 

@@ -42,12 +42,22 @@ motor-driver test criteria to F4.
 3. **Condition the C6 acceptance:** the accepted ESTOP-deferral risk holds only
    while the F4 relay verification (R3) passes. If F4 shows the relay does not
    open on any reset class, C6 must be re-opened as a new spec amendment.
+4. **Quantify F4 discharge:** [safety-v0 §8.1](../specs/safety-v0.md)
+   is the frozen test specification for R1–R4. It defines required test
+   conditions, repetition counts, instrumentation, pass thresholds, and
+   report classifications. A hardware report may use **VERIFIED** only for
+   complete measurements; **DOCUMENTED GAP** requires a named operational
+   consequence and approved mitigation; **UNSAFE / CREWED USE PROHIBITED**
+   applies when R1 or R3 is not verified. R1–R3 failures reopen C6 and R4
+   failure prohibits crewed use until the boot-table/relay-init design is
+   corrected.
 
 ## Consequences
 
 - `safety-v0.md` gains §8.1 (F4 hardware safety requirements R1–R4) and a C6
-  condition note in §4; `repo-plan-v0.md` §7 F4 acceptance criteria are
-  extended — both via the C12 stamp (ADR-0016 process).
+  condition note in §4, including quantified thresholds and report
+  classifications; `repo-plan-v0.md` §7 F4 acceptance criteria are extended —
+  both via the C12 stamp (ADR-0016 process).
 - Derived docs follow in this change set: safety viewpoint, evidence ledger
   (E101, E102 re-pointed; E132 added), maintenance notes.
 - No protocol, format, or firmware-behavior change: these are verification

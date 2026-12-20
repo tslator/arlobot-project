@@ -60,7 +60,11 @@ the backstop claim is a physical-hardware claim the firmware cannot observe
 (no relay feedback line), so the acceptance holds only while the F4 relay
 verification passes — safety §8.1 R1–R4 make the physical ESTOP interlock,
 overcurrent cutoff, and relay/motor-driver measurement criteria **F4 hardware
-requirements**; if F4 fails R3, C6 is re-opened [E132], [E101], [E102].
+requirements**. R1 requires ≤ 100 ms independent isolation, R2 requires
+measured cutoff/thermal behavior, R3 requires relay opening in ≤ 100 ms across
+five reset/abort repetitions, and R4 requires ten init-abort repetitions.
+R1–R3 failure reopens C6; R4 failure prohibits crewed use until corrected
+[E132], [E101], [E102].
 
 ## ROM bounds — a guard on the command path, not a time layer
 
@@ -105,11 +109,12 @@ by fault injection [E99], [E111]:
 
 - **Physical e-stop button / hardware interlock: unknown (U)** — **F4 hardware
   requirement R1 (C12)**: F4 must confirm a firmware-independent motor-power
-  interlock exists or document the gap; safety §8 is protocol/bridge-level
-  only [E101], [E132].
+  interlock exists and isolates in ≤ 100 ms; **UNSAFE / CREWED USE
+  PROHIBITED** applies if R1 cannot be verified [E101], [E132].
 - **Motor-driver overcurrent cutoff: unknown (U)** — **F4 hardware requirement
   R2 (C12)**: F4 must confirm the driver's current-limit / thermal shutdown and
-  measure the cutoff threshold [E102], [E132].
+  record the cutoff and 125%-load trip-time ≤ 100 ms; unresolved R2 requires
+  an approved operational disposition before crewed use [E102], [E132].
 - **Fault-log persistence across resets: unknown (U)** — latches live in RAM
   and are cleared by `RESET`; an NVRAM fault log is not spec'd [E105].
 - No PWM output readback verify in v0; the relay, center default, and the
