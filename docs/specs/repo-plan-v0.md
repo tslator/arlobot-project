@@ -47,6 +47,14 @@ parity or on-target completion from CI alone. F4 acceptance now requires the
 safety-v0 §8.2 report items V1–V5 (frozen report content for T14/T16/S15, a
 **measured** WDT timeout within ±10% of nominal, and real motor/encoder
 behavior). Additive; no build, gate, or firmware-behavior change.
+**Amendment C18 (2026-12-20):** independent-review follow-up
+([ADR-0024](../adr/0024-lvd-on-target-report-item.md)) — safety §2 now freezes
+the LVD configuration (DLVI on VDDD, `LVI_D_SEL = 0101b`, trip window
+2.87/2.95/3.04 V, interrupt-not-reset) and safety §8.2 gains item **V6**
+(measured LVD trip behavior, interrupt-not-reset evidence, timestamped
+trip→IDLE→relay chain); all "V1–V5" references become "V1–V6" and the F2
+adapter review checks the frozen DLVI code. Additive; no build, gate, or
+firmware-behavior change.
 Driven by independent architecture review follow-up of 2026-12-20; see
 [ADR-0022](../adr/0022-telemetry-flood-test.md).
 **Scope:** repository layout, build topology, codegen pipeline, Python packaging,
@@ -293,7 +301,7 @@ protocol/spec.yaml ──(python -m arlobot_codegen)──►
   and `m5-parity` tags may be cut while beads F3/F4 remain open, and F3/F4 stay
   open until their session reports are attached (F3: Creator build session
   report; F4: hardware session report covering safety §8.1 R1–R4 and §8.2
-  V1–V5). No status surface (tag message, tracker status, release note, or
+  V1–V6). No status surface (tag message, tracker status, release note, or
   report) may present PSoC parity or on-target behavior as complete on CI
   evidence alone (ADR-0011, ADR-0023).
 - Conventional Commits with scopes: `firmware:` `protocol:` `host:` `tools:` `plan:`.
@@ -426,9 +434,9 @@ the ROS-side mirror of safety §9 S12):**
 | ID | Title | Dep | Acceptance criteria |
 |---|---|---|---|
 | F1 | `.cydsn` scaffold + sync script + CI check | Z1 | `sync_psoc_sources.py --check` green in ci.sh; `.cydsn` references only synced `src/` |
-| F2 | PSoC adapters: CDC UART, EEPROM nvm, PWM/enc/timer, WDT/LVD, boot table | F1,N1 | code review vs safety §2/§3 (init order, relay-open-until-mode-entry, LVD→interrupt-not-reset, WDT feed gating, `.noinit` marker, reset-cause read); unit-level adapter tests against mocked Creator APIs where possible |
+| F2 | PSoC adapters: CDC UART, EEPROM nvm, PWM/enc/timer, WDT/LVD, boot table | F1,N1 | code review vs safety §2/§3 (init order, relay-open-until-mode-entry, LVD→interrupt-not-reset **at the frozen §2 DLVI configuration `LVI_D_SEL = 0101b`, C18**, WDT feed gating, `.noinit` marker, reset-cause read); unit-level adapter tests against mocked Creator APIs where possible |
 | F3 | cydsn build gate + Creator build docs | F2 | *(manual-gated build step — B9, 2026-12-20; D11: no Windows/Creator in this environment; same pattern as F4)* Automated-checkable: the documented Creator build procedure is present and complete (Creator 4.x, Windows-only per §3.2) and sync-check stays green. The actual `firmware.elf` build on a Windows/Creator machine is an explicitly human-gated step: performed when a Windows machine is available, with a build session report recorded in the issue; no CI step (§3.3) claims this build. **C17 (2026-12-20): the F3 bead stays open until that build session report is attached — the `m4-psoc` tag does not close F3** |
-| F4 | *(deferred, HW-gated)* on-target verification | F3 + hardware | nvram T14 (golden-blob parity), T16 (reset-during-write guard), safety S15 on-target, WDT prescaler math verified; **C12 (2026-12-20): discharge safety §8.1 R1–R4 as an executable hardware gate — R1 independent ESTOP isolation, R2 measured overcurrent/thermal cutoff, R3 relay opening on POR / WDT reset / LVD / RESET / aborted init, and R4 init-abort relay safety. Every result must be classified `VERIFIED`, `DOCUMENTED GAP`, or `UNSAFE / CREWED USE PROHIBITED`, with test conditions, supply/load, instrumentation, repetitions, raw traces, mitigations, and approval recorded. R1/R3 failure is unsafe for crewed use and reopens C6; R2/R4 gaps require a named operational disposition and approved mitigation before crewed use.**; hardware session report attached. **C17 (2026-12-20): the report must also discharge safety-v0 §8.2 V1–V5 — frozen report content for T14 (byte-identical blob images + hashes), T16 (per-reset-source results), S15 on-target (measured relay-open time), a *measured* WDT timeout within ±10% of nominal and ≥ 10× worst-case row write, and real motor/encoder behavior (V5). The F4 bead stays open until the report covering §8.1 R1–R4 and §8.2 V1–V5 is attached; CI evidence alone never closes F4** |
+| F4 | *(deferred, HW-gated)* on-target verification | F3 + hardware | nvram T14 (golden-blob parity), T16 (reset-during-write guard), safety S15 on-target, WDT prescaler math verified; **C12 (2026-12-20): discharge safety §8.1 R1–R4 as an executable hardware gate — R1 independent ESTOP isolation, R2 measured overcurrent/thermal cutoff, R3 relay opening on POR / WDT reset / LVD / RESET / aborted init, and R4 init-abort relay safety. Every result must be classified `VERIFIED`, `DOCUMENTED GAP`, or `UNSAFE / CREWED USE PROHIBITED`, with test conditions, supply/load, instrumentation, repetitions, raw traces, mitigations, and approval recorded. R1/R3 failure is unsafe for crewed use and reopens C6; R2/R4 gaps require a named operational disposition and approved mitigation before crewed use.**; hardware session report attached. **C17 (2026-12-20): the report must also discharge safety-v0 §8.2 V1–V6 — frozen report content for T14 (byte-identical blob images + hashes), T16 (per-disturbance-source results), S15 on-target (measured relay-open time), a *measured* WDT timeout within ±10% of nominal and ≥ 10× worst-case row write, real motor/encoder behavior (V5), and **C18 (2026-12-20, ADR-0024): V6 — measured LVD trip voltage against the frozen §2 DLVI window, interrupt-not-reset classification, and a timestamped trip→ISR→IDLE→relay-command chain**. The F4 bead stays open until the report covering §8.1 R1–R4 and §8.2 V1–V6 is attached; CI evidence alone never closes F4** |
 
 ### M5 — deferred parity (coarse placeholders)
 
