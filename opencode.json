@@ -3,6 +3,7 @@
   "skills": [
     "/opt/skills/arch-skills",
     "/opt/skills/c-skills",
-    "/opt/skills/python-skills"
+    "/opt/skills/python-skills",
+    "/opt/skills/fleet-skills"
   ]
 }
