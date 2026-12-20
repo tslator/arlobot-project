@@ -1,11 +1,12 @@
 # F4 Hardware Session Report Template
 
 Use this report for C12 discharge of
-[safety-v0 §8.1](../specs/safety-v0.md) and C17 discharge of
-[safety-v0 §8.2](../specs/safety-v0.md), and for F4 acceptance in
+[safety-v0 §8.1](../specs/safety-v0.md), C17 discharge of
+[safety-v0 §8.2](../specs/safety-v0.md) V1–V5, and C18 discharge of
+[safety-v0 §8.2](../specs/safety-v0.md) V6, and for F4 acceptance in
 [repo-plan-v0.md](../specs/repo-plan-v0.md). Attach raw traces and the
 instrumentation configuration; prose-only measurements are insufficient.
-The F4 bead closes only when R1–R4 **and** V1–V5 each carry a completed
+The F4 bead closes only when R1–R4 **and** V1–V6 each carry a completed
 section with a recorded classification.
 
 ## Session identity
@@ -26,7 +27,7 @@ section with a recorded classification.
 
 ## Test classification
 
-Record one of these values for R1-R4 and V1-V5:
+Record one of these values for R1-R4 and V1-V6:
 
 - `VERIFIED`
 - `DOCUMENTED GAP`
@@ -122,17 +123,20 @@ same command sequence.
 
 ## V2 — Reset-during-write guard (nvram T16)
 
-| Reset source | Trigger timing into row write | Post-boot slot state | Torn row accepted? | Repetitions | Trace | Result |
+| Disturbance source | Trigger timing into row write | Post-boot slot state | Torn row accepted? | Repetitions | Trace | Result |
 |---|---|---|---|---:|---|---|
 | POR | | | | 3 | | |
 | WDT reset | | | | 3 | | |
 | `RESET` command | | | | 3 | | |
-| LVD event | | | | 3 | | |
+| LVD event (must present as an interrupt per §2) | | | | 3 | | |
 
+- LVD row run under the §2 frozen DLVI configuration (`LVI_D_SEL` code used):
+- LVD repetitions that presented as an **interrupt** (unchanged reset-cause
+  register, no reboot) — required on every repetition, cross-reference V6:
 - Classification:
 - Gap consequence and mitigation, if applicable:
 
-V2 passes only if no torn row is accepted from any reset source
+V2 passes only if no torn row is accepted from any disturbance source
 (nvram §4 req. 7 / T7 rules).
 
 ## V3 — `RESET` while driving, on-target (safety S15)
@@ -172,6 +176,37 @@ calculation of prescaler math is not sufficient.
 - Raw trace(s):
 - Gap consequence and mitigation, if applicable:
 
+## V6 — LVD configuration and behavior (safety §2 frozen DLVI config; nvram §4 req. 7)
+
+- Configured `LVI_D_SEL` code and Table 11-73 window (min/typ/max):
+- Rail ramped (must be the PSoC supply feeding VDDD):
+- Motor rail recorded on a separate channel: yes / no
+- Ramp rate near threshold (≤ 0.1 V/s):
+- Measured trip voltage per descending ramp (≥ 3):
+- Every trip within the Table 11-73 window: yes / no
+- Interrupt-not-reset evidence per trip (LVD ISR counter increment, unchanged
+  reset-cause register, no reboot):
+- Timestamped trace per event — (a) threshold crossing, (b) ISR entry,
+  (c) IDLE state assignment, (d) relay GPIO command, (e) motor-rail opening
+  (optional). The ISR counter alone is not sufficient evidence of prompt IDLE
+  forcing:
+- Measured trip-to-IDLE time per event:
+- Measured trip-to-relay-command time per event:
+- Motor rail de-energized ≤ 100 ms after trip and stayed open until mode
+  entry (cross-reference R3 LVD row): yes / no
+- Informational ascending ramp (no pass criterion — the part specifies no LVI
+  hysteresis):
+- Classification:
+- Gap consequence and mitigation, if applicable:
+
+V6 passes only if every trip falls within the Table 11-73 window of the frozen
+code, the interrupt-not-reset classification holds on every trip, and IDLE is
+forced on every trip. Classification tiers (safety §8.2, C18): threshold
+misconfiguration = `DOCUMENTED GAP` with named disposition; correct threshold
+but interrupt-not-reset not proven = F4 close **BLOCKED** until proven; a trip
+that **resets** the device = `UNSAFE / CREWED USE PROHIBITED` (invalidates the
+nvram §4 req. 7 mid-write guard — same severity class as R1/R3).
+
 ## Overall disposition
 
 - R1 classification:
@@ -183,16 +218,20 @@ calculation of prescaler math is not sufficient.
 - V3 classification:
 - V4 classification:
 - V5 classification:
+- V6 classification:
 - C6 status: `VALID` / `REOPEN REQUIRED`
 - Crewed-use status: `APPROVED` / `PROHIBITED`
 - F4 close: `READY` / `BLOCKED` — BLOCKED while any R or V item is missing,
-  or any V1–V3 item failed (C17)
+  or any V1–V3 or V6 item failed (C17, C18)
 - Required follow-up issue/amendment:
 - Approving reviewer:
 - Approval date:
 
 R1 or R3 failure reopens C6 and prohibits crewed use. R2 failure requires an
 approved operational disposition and also reopens C6. R4 failure prohibits
-crewed use until the boot-table/relay-init design is corrected. V1–V3
+crewed use until the boot-table/relay-init design is corrected. V1–V3 or V6
 failure blocks F4 close; V4/V5 gaps require an approved operational
-disposition before further on-target work (safety §8.2, C17).
+disposition before further on-target work (safety §8.2, C17/C18). A V6 trip
+that **resets** the device additionally prohibits crewed use: it invalidates
+the nvram §4 req. 7 mid-write guard the C6/A1 risk acceptance depends on,
+which is the same severity class as an R1 or R3 failure.
