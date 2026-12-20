@@ -5,10 +5,10 @@
 # Derived FROM the frozen protocol doc, never the reverse (repo-plan-v0.md §6, D4).
 # Every value below is transcribed from the frozen doc; nothing is invented here.
 #
-# Scope of this file right now (bead P1a): frame/envelope constants (§1) and the
-# complete §4 message map with payload field details (§5.1 STATUS, §6 cal table).
-# Enums, config keys, safety bounds and timing constants are NOT here yet — see
-# the P1b placeholder at the end of this file.
+# Scope: frame/envelope constants (§1) and the complete §4 message map with
+# payload field details (§5.1 STATUS, §6 cal table) landed in bead P1a;
+# enums, config keys + safety-v0 ROM bounds, and timing constants landed in
+# bead P1b (§5.2/§5.3, §7, §9; safety-v0.md §5, §7).
 #
 # Regenerate after editing: python -m arlobot_codegen (repo-plan-v0.md §4).
 
@@ -191,7 +191,7 @@ messages:
     note: body per §5.1, total 29 bytes
     fields:
       - {name: mode, type: u8}         # §5.1: 0=IDLE 1=PID 2=RAW
-      - {name: flags, type: u16}       # §5.1 bit0..bit9; enum deferred to P1b
+      - {name: flags, type: u16}       # §5.1 bit0..bit9; see enums.status_flags below
       - {name: cmd_age_ms, type: u16}  # ms since last accepted CMD_VEL
       - {name: v_cmd, type: f32}       # last accepted command
       - {name: w_cmd, type: f32}
@@ -357,10 +357,121 @@ messages:
 # Firmware update has no message class.
 
 # ---------------------------------------------------------------------------
-# P1b PLACEHOLDER — deliberately NOT authored here (bead P1a scope excludes it).
-# The P1b bead appends, from the frozen docs:
-#   enums:    NACK err_code (§5.3, incl. 11 FW_FAULT), caps bits (§4),
-#             STATUS flags bit0–bit9 (§5.1)
-#   config:   the 19 config keys with defaults (§7) + safety-v0 ROM bounds table
-#   timings:  §9 timing summary constants
+# Enums — arlobot-protocol-v0.md §5.3 (NACK err_code), §4 (HELLO_ACK caps),
+# §5.1 (STATUS flags), §5.2 (mode state machine).
 # ---------------------------------------------------------------------------
+enums:
+  nack_error_code:
+    # §5.3 Error codes (NACK.err_code). Code 0 is unassigned in the frozen table.
+    - {code: 1, name: UNKNOWN_MSG}
+    - {code: 2, name: BAD_PAYLOAD}
+    - {code: 3, name: WRONG_MODE}
+    - {code: 4, name: ESTOP_ACTIVE}
+    - {code: 5, name: NOT_CALIBRATED}
+    - {code: 6, name: NVM_ERROR}
+    - {code: 7, name: BUSY}
+    - {code: 8, name: RATE_LIMIT}
+    - {code: 9, name: VERSION_MISMATCH, note: "HELLO major mismatch (§2)"}
+    - {code: 10, name: NOT_READY, note: "pre-HELLO"}
+    - code: 11
+      name: FW_FAULT
+      note: "v0.2: latched firmware-health fault (safety-v0.md §5); blocks PID/RAW mode entry (§5.2)"
+
+  caps:
+    # §4 (0x0 HELLO_ACK): "caps bits: bit0 SIM, bit1 CAL_TABLES_PRESENT,
+    # bit2 HIGH_RATE_SAMPLE". safety-v0.md §5.1: caps gains no new bit for the
+    # 0x5 fault class — hosts probe with FAULT_GET instead.
+    - {bit: 0, name: SIM}
+    - {bit: 1, name: CAL_TABLES_PRESENT}
+    - {bit: 2, name: HIGH_RATE_SAMPLE}
+
+  status_flags:
+    # §5.1 STATUS.flags (u16), bit0..bit9. bit9 added by amendment v0.2
+    # (safety-v0.md §5: fw_fault fits the existing u16, body size unchanged).
+    - {bit: 0, name: estop_latched}
+    - {bit: 1, name: cmd_timeout_active}
+    - {bit: 2, name: cal_valid}
+    - {bit: 3, name: nvm_error}
+    - {bit: 4, name: motor_relay_on}
+    - {bit: 5, name: pid_enabled}
+    - {bit: 6, name: new_cmd_pending}
+    - {bit: 7, name: sim_active}
+    - {bit: 8, name: resynced}
+    - {bit: 9, name: fw_fault, note: "v0.2, safety-v0.md §5: latched firmware-health fault"}
+
+  mode:
+    # §5.2 mode state machine (SET_MODE argument, STATUS.mode).
+    - {value: 0, name: IDLE, note: "relay off, PWM centered 1500 µs"}
+    - {value: 1, name: PID, note: "relay on, closed-loop rate tracking; CMD_VEL 2 s timeout → ramp to zero"}
+    - {value: 2, name: RAW, note: "relay on, PID bypassed; two-step arm; 200 ms watchdog → zero motors → IDLE"}
+
+# ---------------------------------------------------------------------------
+# Config keys — arlobot-protocol-v0.md §7 (19 × f32, generic u16 key + f32
+# value). Each key carries its frozen §7 default AND its inclusive ROM bound
+# from the safety-v0.md §7 hard per-key bounds table ("Bounds (inclusive)"):
+#   pid.* [0, 100] · kin.wheel_radius [0.01, 0.5] · kin.track_width [0.05, 2.0]
+#   kin.cpr [100, 10000] · lim.v_max [0, 2.0] · lim.w_max [0, 6.0]
+#   lim.accel [0.05, 20] · lim.accel_w [0.05, 40] · tmo.cmd_s [0.2, 10]
+#   tmo.raw_watchdog_ms [50, 500] (C5, 2026-12-20) · telem.* per frozen caps
+# Bounds are enforced at three points (safety-v0.md §7): CFG_SET apply,
+# CFG_SAVE pre-commit, and NVRAM load (load-time violation ⇒ slot INVALID →
+# defaults + config-blob fault → nvm_error). Violation on CFG_SET/CFG_SAVE →
+# NACK(BAD_PAYLOAD), except telem.* over-cap → NACK(RATE_LIMIT) (§7).
+# Unknown key → NACK(BAD_PAYLOAD) (§7).
+# ---------------------------------------------------------------------------
+config:
+  value_type: f32
+  key_width_bits: 16
+  snapshot_key: 0xFFFF  # §4: CFG_GET 0xFFFF = full snapshot; ends CFG_SNAPSHOT
+  keys:
+    # --- pid.* — ROM bounds [0, 100] (safety-v0 §7) ---
+    - {key: 0x0100, name: pid.kp_l, default: 2.950, min: 0, max: 100, meaning: left wheel PID Kp}
+    - {key: 0x0101, name: pid.ki_l, default: 2.800, min: 0, max: 100, meaning: left wheel PID Ki}
+    - {key: 0x0102, name: pid.kd_l, default: 0.525, min: 0, max: 100, meaning: left wheel PID Kd}
+    - {key: 0x0103, name: pid.kp_r, default: 2.900, min: 0, max: 100, meaning: right wheel PID Kp}
+    - {key: 0x0104, name: pid.ki_r, default: 2.720, min: 0, max: 100, meaning: right wheel PID Ki}
+    - {key: 0x0105, name: pid.kd_r, default: 0.530, min: 0, max: 100, meaning: right wheel PID Kd}
+    # --- kin.* — ROM bounds per safety-v0 §7 ---
+    - {key: 0x0200, name: kin.wheel_radius, default: 0.0775, min: 0.01, max: 0.5, meaning: "m"}
+    - {key: 0x0201, name: kin.track_width, default: 0.3968, min: 0.05, max: 2.0, meaning: "m"}
+    - {key: 0x0202, name: kin.cpr, default: 2000, min: 100, max: 10000, meaning: "encoder counts/rev (×4 quadrature)"}
+    # --- lim.* — ROM bounds per safety-v0 §7 ---
+    - {key: 0x0300, name: lim.v_max, default: 1.0, min: 0, max: 2.0, meaning: "m/s"}
+    - {key: 0x0301, name: lim.w_max, default: 3.0, min: 0, max: 6.0, meaning: "rad/s"}
+    - {key: 0x0302, name: lim.accel, default: 1.0, min: 0.05, max: 20, meaning: "m/s² per-sample accel limit"}
+    - {key: 0x0303, name: lim.accel_w, default: 3.0, min: 0.05, max: 40, meaning: "rad/s² per-sample accel limit"}
+    # --- tmo.* — ROM bounds per safety-v0 §7 ---
+    - {key: 0x0400, name: tmo.cmd_s, default: 2.0, min: 0.2, max: 10, meaning: "PID-mode command timeout, s"}
+    - {key: 0x0401, name: tmo.raw_watchdog_ms, default: 200, min: 50, max: 500, meaning: "RAW watchdog, ms; ROM bounds [50, 500] per safety-v0 §7 (C5, 2026-12-20)"}
+    # --- telem.* — bounds are the frozen §4/§7 rate caps; over-cap → NACK(RATE_LIMIT) ---
+    - {key: 0x0500, name: telem.status_hz, default: 10, min: 0, max: 50, on_violation: RATE_LIMIT, meaning: "0 = off, cap 50; bridge forces ≥ 1 during an active session (B6, §3.2)"}
+    - {key: 0x0501, name: telem.odom_hz, default: 50, min: 0, max: 100, on_violation: RATE_LIMIT, meaning: "0 = off, cap 100"}
+    - {key: 0x0502, name: telem.enc_hz, default: 0, min: 0, max: 100, on_violation: RATE_LIMIT, meaning: "0 = off, cap 100"}
+    - {key: 0x0503, name: telem.sample_hz, default: 0, min: 0, max: 100, on_violation: RATE_LIMIT, meaning: "0 = off, cap 100"}
+  # Default non-telem.* violation action (§7): out-of-range value →
+  # NACK(BAD_PAYLOAD); unknown key → NACK(BAD_PAYLOAD).
+  default_on_violation: BAD_PAYLOAD
+
+# ---------------------------------------------------------------------------
+# Timing constants — arlobot-protocol-v0.md §9 (timing summary).
+# ---------------------------------------------------------------------------
+timings:
+  # §9: "ACK expected ≤ 100 ms (≤ 500 ms for CFG_SAVE/CAL_WRITE_TABLE, v0.1)".
+  ack_expected_ms: 100
+  ack_expected_slow_ms: 500
+  ack_slow_messages: [CFG_SAVE, CAL_WRITE_TABLE]
+  # §9: "Command retries | 3".
+  command_retries: 3
+  # §9: "RAW watchdog | 200 ms" (configurable via tmo.raw_watchdog_ms, ROM bounds [50, 500]).
+  raw_watchdog_ms: 200
+  # §9: "PID cmd timeout | 2 s (configurable)" (configurable via tmo.cmd_s).
+  pid_cmd_timeout_s: 2.0
+  # §9: "Decoder byte-gap flush | 50 ms".
+  decoder_byte_gap_flush_ms: 50
+  # §9: "Host link-loss (bridge zeroes cmd_vel) | 500 ms".
+  host_link_loss_ms: 500
+  # §9: "Transport reconnect backoff (v0.6) | 0.5 s → 1 s → 2 s, cap 5 s".
+  reconnect_backoff_s: [0.5, 1.0, 2.0]
+  reconnect_backoff_cap_s: 5.0
+  # §9: "Telemetry t_ms | u32 ms since boot, wrap-safe delta math".
+  telemetry_t_ms: u32 ms since boot, wrap-safe delta math
