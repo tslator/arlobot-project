@@ -36,6 +36,14 @@ safety latches (`estop_latched`, latched `fw_fault`, `nvm_error`), live config
 affected; a failed `HELLO` changes nothing. No framing, message, key, or error-code
 changes. Driven by independent architecture review of 2026-12-20; see
 [ADR-0018](../adr/0018-repeated-hello-reset-semantics.md).
+**Amendment v0.5 (2026-12-20):** additive — new §4.1 *Odometry model (frozen)*:
+encoder model and sign conventions, forward (cps → chassis) and inverse
+(chassis → cps) differential-drive conversions, fixed-`dt` (20 ms) midpoint
+integration, and float32 arithmetic/parity tolerance for the `ODOM`/`ENCODERS`
+semantics. Formulas only — no golden numeric test vectors in the spec (explicit
+decision; vectors live in the test suite). No framing, message, key, or
+error-code changes. Driven by independent architecture review of 2026-12-20; see
+[ADR-0019](../adr/0019-odom-model-frozen-midpoint.md).
 **Provenance:** open-item-1 discussion brief reconstructed 2026-12-20 (C4) — see `open-item-1-protocol-brief.md`.
 **Scope:** communication between the ArloBot MCU firmware core and host-side tools
 (ROS2 bridge, console/calibration CLI). Firmware update is **out of scope**
@@ -301,12 +309,89 @@ High nibble = class. `Dir`: H = host→MCU, M = MCU→host.
 
 `SAMPLE` is the single high-rate stream used for both PID tuning and
 calibration capture (replaces the reference's debug-flag JSON lines / `atune.py`).
-Chassis pose comes only from `ODOM`.
+Chassis pose comes only from `ODOM`; the frozen frame, sign conventions, and
+integration rules behind `ODOM` pose and `v`/`w` (and the `ENCODERS` counts)
+are specified in §4.1.
 Rates are set via `CFG_SET` on `telem.*` keys; over-cap requests → `NACK(RATE_LIMIT)`.
 Worst-case traffic ≈ 10 kB/s (C9, 2026-12-20: recomputed with envelope +
 COBS + delimiter — STATUS 50 Hz × 35 B + ODOM/ENCODERS/SAMPLE 100 Hz ×
 (38 + 26 + 22) B ≈ 10.3 kB/s; the earlier ~9 kB/s omitted framing overhead) —
 trivial for CDC; caps exist to bound MCU work.
+
+### 4.1 Odometry model (frozen — amendment v0.5, 2026-12-20)
+
+The kinematic model behind `ODOM` (0x21) pose and `v`/`w` and the `ENCODERS`
+(0x22) counts is frozen here. Formulas use only the §7 kinematic keys,
+abbreviated `r = kin.wheel_radius`, `L = kin.track_width`, `cpr = kin.cpr`.
+This section is formulas only — no golden numeric test vectors are recorded in
+the spec (explicit decision; they live in the test suite).
+
+**1) Encoder model & sign conventions**
+
+- `enc_l`/`enc_r`: signed i32 quadrature counts (×4); forward motion of either
+  wheel = increasing count; left/right as seen from above the robot.
+- Frame: origin at boot/`ODOM_CLEAR` pose; `x` forward, `y` left, `theta`
+  CCW-positive (ROS `odom`-compatible); `v` m/s forward, `w` rad/s CCW.
+- Per-tick deltas are wrap-safe two's-complement i32 subtraction:
+  `dN = (int32_t)(now - last)`.
+- `ENC_CLEAR` zeroes both counters (pose unaffected); `ODOM_CLEAR` zeroes
+  `x, y, theta, v, w` (counters unaffected) — matches reference `Odom_Reset`
+  (`arlobot_freesoc/source/odom.c:261`) and the separate commands already in §4.
+
+**2) Forward conversion (cps → chassis; used for `ODOM.v`/`w` and `ENCODERS`)**
+
+```
+omega_l = 2*pi*cps_l/cpr
+omega_r = 2*pi*cps_r/cpr
+v = r*(omega_l + omega_r)/2
+w = r*(omega_r - omega_l)/L
+```
+
+`ODOM.v`/`w` are instantaneous measured values from this conversion, not
+integrated quantities.
+(Evidence: `arlobot_freesoc/source/odom.c:186`, `utils.c:384` `DiffToUni`.)
+
+**3) Inverse conversion (chassis → wheel cps targets; PID targets /
+`SAMPLE.tgt_cps_*`)**
+
+```
+cps_l = (2v - w*L)*cpr/(4*pi*r)
+cps_r = (2v + w*L)*cpr/(4*pi*r)
+```
+
+(Evidence: `arlobot_freesoc/source/utils.c:351` `UniToDiff` +
+`control.c:186-190`.)
+
+**4) Per-tick integration (fixed `dt` = 20 ms per repo-plan B10)**
+
+The reference firmware's wall-clock `delta_time` is **explicitly superseded**:
+the core integrates with a fixed `dt` of 20 ms per tick.
+
+```
+dd_l = 2*pi*r*dN_l/cpr
+dd_r = 2*pi*r*dN_r/cpr
+dd = (dd_l + dd_r)/2
+dtheta = (dd_r - dd_l)/L
+```
+
+- **Midpoint rule** (deliberate deviation from the reference right-endpoint
+  rule): `x += dd*cos(theta + dtheta/2)`; `y += dd*sin(theta + dtheta/2)`;
+  then `theta = wrap(theta + dtheta)`.
+- Trig via core-internal `arlo_sincos` ([ADR-0013](../adr/0013-no-libm-core-arlo-sincos.md)).
+  `theta` reported normalized to (-pi, pi]; `x`, `y` unbounded.
+- Biases = 1 (no bias keys in v0; the reference hard-codes 1.0 at
+  `odom.c:136-137`).
+- Skipped ticks (e.g. NVRAM commit stall) integrate zero-count ticks, never
+  one giant `dt`.
+
+**5) Arithmetic & parity tolerance**
+
+- float32 throughout the core.
+- Parity tests compare against libm double ground truth with an explicit
+  per-component tolerance aligned with the 5e-7 `arlo_sincos` budget.
+- Pose-error bound for the repo-plan E4 circular-trajectory test: max absolute
+  error ≤ 1e-3 m per component (`x`, `y`) and ≤ 1e-3 rad for `theta` on the
+  circular reference trajectory.
 
 ### 0x3 — Calibration
 
