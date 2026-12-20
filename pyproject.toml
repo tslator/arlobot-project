@@ -1,0 +1,26 @@
+# Root dev-tool environment for the ArloBot Core repo (bead workspace-6zf.1.1).
+#
+# This is NOT a distributable package. The `arlobot` distribution lives in
+# host/pyproject.toml (repo-plan-v0 §5); protocol/codegen has its own project.
+# This root project exists only to pin the sandbox dev toolchain (cmake, ninja,
+# pytest, ruff, black, ziglang) via uv so `tools/bootstrap.sh` can reproduce it
+# on any machine. See tools/bootstrap.sh header for the C-compiler policy.
+[project]
+name = "arlobot-dev-tools"
+version = "0.0.0"
+description = "Pinned dev toolchain for ArloBot Core (sandbox has no apt/gcc/cmake)"
+requires-python = ">=3.11"
+dependencies = []
+
+[tool.uv]
+package = false
+
+[dependency-groups]
+dev = [
+    "black==26.12.0",
+    "cmake==4.5.1",
+    "ninja==1.13.2",
+    "pytest==9.2.0",
+    "ruff==0.17.8",
+    "ziglang==0.17.1",
+]
