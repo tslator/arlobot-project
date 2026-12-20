@@ -1,8 +1,8 @@
 # ADR-0024 — Freeze LVD configuration and behavior as F4 report item V6 (safety §8.2)
 
-**Status:** Proposed (2026-12-20, revised same day per independent review of this
-ADR) — draft for the C18 amendment cycle; not yet stamped into the frozen specs
-(ADR-0016 process).
+**Status:** Accepted (2026-12-20) — stamped as safety-v0 amendment **C18** and
+repo-plan amendment **C18** (ADR-0016 process). Revised same day per
+independent review of this ADR before acceptance.
 **Source:** follow-up assessment of the second independent review (the ADR-0023
 review). The review named "low-voltage detect behavior" among the hardware
 evidence deferred behind F4; C17 closed six of the seven named items with

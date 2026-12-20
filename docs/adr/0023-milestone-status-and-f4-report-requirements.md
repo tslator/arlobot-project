@@ -64,3 +64,12 @@ completion:
   verification-report and status-reporting requirements only.
 - ADR-0012 gains a dated addendum pointing at this rule; the tag vocabulary
   itself is unchanged.
+
+## Addendum (2026-12-20, ADR-0024 / safety amendment C18)
+
+§8.2 gains a seventh item, **V6** (LVD configuration and behavior), and the
+close rule becomes "V1–V3 or V6 failure blocks F4 close". The blocking group
+therefore covers all seven hardware-evidence items the review that produced
+this ADR named; V1–V5 alone left LVD covered only indirectly. A V6 trip that
+resets the device is additionally UNSAFE / CREWED USE PROHIBITED. See
+[ADR-0024](0024-lvd-on-target-report-item.md) and safety §8.2 (C18).
