@@ -42,9 +42,9 @@ state survive it (protocol §2.2, amendment v0.4) [E26].
 
 | Activity | Rate / budget | Evidence |
 |---|---|---|
-| PID control tick | 50 Hz | [E48] |
+| PID control tick | 50 Hz (fixed per-tick `dt` = 20 ms; odometry integrated per protocol §4.1) | [E48] |
 | `STATUS` (0x20) | `telem.status_hz` (bridge forces ≥ 1 Hz) | [E30], [E36] |
-| `ODOM` | `telem.odom_hz` | [E36] |
+| `ODOM` | `telem.odom_hz`; `v`/`w` are instantaneous measured chassis velocities per the protocol §4.1 forward conversion, pose integrated per the §4.1 midpoint rule | [E36] |
 | `RAW_MOTOR` inbound heartbeat | 20 Hz from `arlo cal capture`, fire-and-forget | [E47] |
 | RAW watchdog | 200 ms without `RAW_MOTOR`/`PING` → zero motors → IDLE | [E46] |
 | PID command timeout | 2 s without fresh `CMD_VEL` → ramp command to zero through the accel limiter (STATUS bit1) | [E48] |

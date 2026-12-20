@@ -35,6 +35,7 @@ Source: [`src/arlo-modules.puml`](src/arlo-modules.puml)
 | Behavior | Container | Evidence |
 |---|---|---|
 | Mode FSM, control loops, watchdogs | `arlobot_core` (`core/*.c`) | [E42], [E46], [E48] |
+| Odometry (`core/odom.c`): differential-drive model — wrap-safe i32 encoder deltas, forward/inverse cps conversions, midpoint integration (`x`, `y` integrated at `theta + dtheta/2`) per protocol §4.1 (amendment v0.5, [ADR-0019](../adr/0019-odom-model-frozen-midpoint.md)); heading trig via core-internal `arlo_sincos` ([ADR-0013](../adr/0013-no-libm-core-arlo-sincos.md)); fixed per-tick `dt` 20 ms (plan B10) | `arlobot_core` (`core/odom.c`) | [E70], [E51] |
 | Framing / session / message codec (C) | `arlobot_core` + `gen/*` | [E9], [E116] |
 | NVRAM slot logic | `arlobot_core` | [E74], [E77] |
 | Sim board process | `firmware/adapters/sim/main.c` | [E111] |

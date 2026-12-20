@@ -100,7 +100,7 @@ protocol §4–§7, and the codecs are generated from `protocol/spec.yaml`
 |---|---|---|---|
 | 0x0 System | `HELLO`/`HELLO_ACK`, `PING`/`PONG`, `ACK`/`NACK`, `RESET`, `NVM_ERASE` | session gate + reliability | [E31], [E20], [E21] |
 | 0x1 Control | `CMD_VEL` 0x10, `SET_MODE` 0x11 (IDLE/PID/RAW), `ESTOP` 0x12, `ESTOP_CLEAR` 0x13 | `ESTOP` accepted in **all** modes incl. IDLE (v0.2); release only via `ESTOP_CLEAR` magic | [E32], [E33], [E44] |
-| 0x2 Telemetry | `STATUS` 0x20, `ODOM` 0x21, `ENCODERS` 0x22, `SAMPLE` 0x23 | never ACKed; rates via `telem.*` keys (STATUS default 10 Hz cap 50, ODOM 50 Hz cap 100) | [E35], [E36], [E19] |
+| 0x2 Telemetry | `STATUS` 0x20, `ODOM` 0x21, `ENCODERS` 0x22, `SAMPLE` 0x23 | never ACKed; rates via `telem.*` keys (STATUS default 10 Hz cap 50, ODOM 50 Hz cap 100); `ODOM` `v`/`w` are instantaneous measured chassis velocities per the protocol §4.1 forward conversion | [E35], [E36], [E19] |
 | 0x3 Calibration | `CAL_GET_TABLE` 0x30, `CAL_WRITE_TABLE` 0x32, `CAL_CLEAR` 0x33, `RAW_MOTOR` 0x34 | `CAL_WRITE_TABLE` single-shot carries the full 134 B table; `RAW_MOTOR` (2×i16 PWM µs) is RAW-mode-only fire-and-forget | [E34], [E37], [E41] |
 | 0x4 Config | `CFG_GET` 0x40, `CFG_SET` 0x42, `CFG_SAVE` 0x43 | 19 × f32 keys; `CFG_SET` applies live, `CFG_SAVE` persists | [E37], [E53] |
 | 0x5x | `FAULT` 0x50, `FAULT_GET` 0x51 | added by amendment v0.2, stamped into the protocol §4 body (2026-12-20) [E31] | [E27], [E28] |

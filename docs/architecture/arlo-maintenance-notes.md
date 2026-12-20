@@ -22,13 +22,17 @@ Each needs confirmation (promote to F) or correction once code exists.
 | ID | Assumption | What could change it | Viewpoint affected |
 |---|---|---|---|
 | [E4] | Operator is a student/hobbyist persona driving the CLI | An enumerated operator/audience list in the plan | [overview](arlo-overview.md) (external actor) |
-| [E70] | Exact cps → chassis v/w conversion formula (the `kin.*` keys exist; the formula is inferred) | The m1 odometer implementation pinning the formula, or a spec amendment | [modules](arlo-modules.md), [runtime](arlo-runtime.md) |
 | [E113] | Bridge QoS profiles on the ROS side (topic names/types **are** spec'd) | QoS pinned in a bridge bead deliverable or plan amendment | [overview](arlo-overview.md), [protocols](arlo-protocols.md) |
 | [E131] | Core runs as a single-threaded superloop — control tick, link RX, watchdog feeding, NVRAM writes are sequential steps, no preemption inside the core (the 1 kHz timer ISR only increments a tick counter) | A spec amendment stating the execution model as a requirement, or the implementation pinning it | [runtime](arlo-runtime.md) |
 
 **Resolved:** [E26] (repeated-`HELLO` reset semantics) was promoted A → F by protocol
 amendment v0.4, new protocol §2.2 ([ADR-0018](../adr/0018-repeated-hello-reset-semantics.md),
 2026-12-20): handover forces IDLE; safety latches, live config, and NVRAM state survive.
+
+**Resolved:** [E70] (exact cps → chassis v/w conversion formula) was promoted A → F by protocol
+amendment v0.5, new protocol §4.1 ([ADR-0019](../adr/0019-odom-model-frozen-midpoint.md),
+2026-12-20): frozen forward/inverse conversions, wrap-safe i32 encoder deltas, and fixed-`dt`
+(20 ms) midpoint integration.
 
 ## 2. Unknowns (grade U) — open questions with next steps
 
@@ -77,10 +81,12 @@ amendment v0.4, new protocol §2.2 ([ADR-0018](../adr/0018-repeated-hello-reset-
 
 - [ ] Ledger gains `file:line` evidence columns beside the spec-section
       citations ([index deviation 1](arlo-index.md#deviations-from-the-template)).
-- [ ] A rows [E4], [E70], [E113] are promoted to F or corrected as the
+- [ ] A rows [E4], [E113] are promoted to F or corrected as the
       implementation pins each fact. ([E26] was promoted by protocol amendment
       v0.4 / [ADR-0018](../adr/0018-repeated-hello-reset-semantics.md); the §8
-      v0.4 session conformance item is its test hook.)
+      v0.4 session conformance item is its test hook. [E70] was promoted by
+      protocol amendment v0.5 / [ADR-0019](../adr/0019-odom-model-frozen-midpoint.md);
+      protocol §4.1 is its source of truth.)
 - [ ] S1–S18 sim fault-injection results are recorded against safety §9
       ([E99]); CI steps 5–6 (sim smoke, cal acceptance) exercise them
       continuously [E121].

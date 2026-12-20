@@ -118,7 +118,7 @@ the same IDs.
 | E67 | Capture start gate: one typed confirmation with a safety checklist (wheels off ground, battery healthy); abort-fast on observed ESTOP latch, RAW watchdog expiry, or link loss | F | cal §6 |
 | E68 | Per-point measurement window is pinned: 800 ms (~80 samples @ 100 Hz), median aggregation, one 2.5 s unsettled extension | F | cal §4 |
 | E69 | MCU applies the table (derived inverse) every 50 Hz control tick | F | cal §1 |
-| E70 | Encoder cps → chassis v/w conversion uses the `kin.*` keys (wheel_radius, track_width, cpr); the exact conversion formula is not stated in the specs | A | protocol §4 (0x2 ODOM), §7 (keys exist; formula inferred) |
+| E70 | Encoder cps → chassis v/w conversion uses the `kin.*` keys (wheel_radius, track_width, cpr); the frozen model specifies wrap-safe i32 encoder deltas, the forward (cps → chassis) and inverse (chassis → cps) conversions, and fixed-`dt` (20 ms) midpoint integration (amendment v0.5) | F | protocol §4.1 (frozen formulas, amendment v0.5, [ADR-0019](../adr/0019-odom-model-frozen-midpoint.md)), §7 (keys) |
 | E71 | Temperature drift of the deadband edge | U | not addressed in any spec |
 
 ## NVRAM and persistence
@@ -212,10 +212,9 @@ Rows graded **A** or **U** above are the authoritative list; the viewpoint
 diagrams mark those elements with dashed borders and the `<<A>>` / `<<U>>`
 stereotypes. Summary:
 
-- **Assumptions (A):** E4 (operator persona), E70 (exact cps → chassis v/w conversion
-  formula), E113 (bridge QoS profiles), E131 (single-threaded superloop
-  execution model) — plausible, derived from spec intent,
-  but not literally stated.
+- **Assumptions (A):** E4 (operator persona), E113 (bridge QoS profiles),
+  E131 (single-threaded superloop execution model) — plausible, derived from
+  spec intent, but not literally stated.
 - **Unknowns (U):** E71 (deadband temperature drift), E101 (physical e-stop
   interlock), E102 (motor-driver overcurrent cutoff), E105 (fault log
   persistence) — deferred by the specs (mostly to bead F4 / hardware bring-up)
