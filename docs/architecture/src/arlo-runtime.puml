@@ -48,6 +48,8 @@ H -> C : link goes silent
 C -> C : RAW: zero motors -> IDLE at 200 ms [E46]\nPID: ramp to zero at 2 s [E48]
 H -> H : link loss at 500 ms ->\nzero cmd_vel + status stale [E24]
 
+C -[#7B68EE,dashed]-> C : <<A>> execution model: single-threaded superloop —\ncontrol tick, link RX, watchdog feeding, NVRAM writes\nare sequential steps; no preemption inside the core\n(1 kHz timer ISR only increments a tick counter) [E131]
+
 legend right
 |= Border |= Meaning |
 | solid | frozen-spec requirement (F) |

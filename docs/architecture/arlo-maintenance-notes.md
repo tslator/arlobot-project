@@ -72,13 +72,13 @@ Each needs confirmation (promote to F) or correction once code exists.
 - [ ] S1–S18 sim fault-injection results are recorded against safety §9
       ([E99]); CI steps 5–6 (sim smoke, cal acceptance) exercise them
       continuously [E121].
-- [ ] Diagrams are re-checked against code **and** against the corrected
-      markdown: per the [index acceptance checklist](arlo-index.md#acceptance-checklist),
-      the `.puml` sources still contain pre-correction elements and must be
-      reworked — the markdown views are fixed, the sources are not.
-- [ ] The two unchecked boxes in the index acceptance checklist (diagram
-      element traceability; cross-view identity reconciliation) are flipped
-      only after the `.puml` rework.
+- [ ] Diagrams are re-checked against code once m1+ implementation lands.
+      The `.puml` sources and rendered SVGs were already re-verified against
+      the re-derived ledger on 2026-12-20 (no fabricated tokens remain in
+      `src/` or the SVGs; every `[E##]` reference in the sources resolves to
+      a ledger row), and the [index acceptance checklist](arlo-index.md#acceptance-checklist)
+      records that re-check — the remaining open half is the comparison
+      against real code.
 - [ ] U rows [E71], [E101], [E102], [E105] are resolved at F4 or explicitly
       re-deferred with a note here.
 - [ ] The CRC-16/CCITT-FALSE known-answer test (`"123456789"` → 0x29B1)
@@ -91,7 +91,8 @@ A pre-repair draft of this set contained **fabricated protocol facts**
 `STATUS_SNAP`, `watchdog_fault`, `rom_violation`). The ledger was fully
 re-derived from the frozen specs on 2026-12-20; the fabricated entries were
 tombstoned — E14 (`link_epoch`) and E39 (`WDT_TEST`) carry no grade and each
-records the correct spec fact instead. The markdown views are corrected; the
-`.puml` sources remain the outstanding pre-correction artifact (§5).
+records the correct spec fact instead. The markdown views, the `.puml`
+sources, and the rendered SVGs were all corrected and re-verified against the
+ledger on 2026-12-20; no outstanding pre-correction artifact remains.
 Maintenance rule: treat the corrected ledger as the source of truth and never
 reintroduce a tombstoned token as a fact.
