@@ -1,0 +1,39 @@
+# firmware/CMakeLists.txt — single CMake root (repo-plan-v0 §3.1)
+#
+# Graph skeleton (bead workspace-6zf.1.2, V0b):
+#   arlobot_core   STATIC  ← core/*.c (+ gen/*.c once codegen lands) ; ports/ include-only
+#   arlobot_sim    EXE     ← added by a later bead (adapters/sim/*, links pthread)
+#   arlobot_tests  EXEs    ← one per test_*.c, registered with add_test() (bead C1+)
+#
+# Build on a real machine (gcc/clang CI matrix, repo-plan-v0 §3.3):
+#   cmake -B build -S firmware            # then: cmake --build build && ctest --test-dir build
+#   CC=clang cmake -B build-clang -S firmware   # ... same for the clang leg
+#
+# Build in the pilot sandbox (no system gcc/clang; zig cc from the pinned
+# ziglang wheel in .venv, see tools/bootstrap.sh):
+#   .venv/bin/cmake -B build -G Ninja -S firmware \
+#     -DCMAKE_C_COMPILER=$PWD/tools/zig-cc -DCMAKE_AR=$PWD/tools/zig-ar
+#   (zig-ar is also sandbox-only: no system binutils `ar` there)
+#   .venv/bin/cmake --build build
+#   .venv/bin/ctest --test-dir build --output-on-failure
+
+cmake_minimum_required(VERSION 3.28)
+project(arlobot LANGUAGES C)
+
+# ---- arlobot_core -----------------------------------------------------------
+# C11, warnings-as-errors (§3.1). The core links nothing beyond libc and
+# deliberately does NOT link libm (decision A6): trig for odometry comes from
+# a core-internal arlo_sincos() approximation; libm may only ever be linked
+# into host test binaries. Do not add "m" to any target_link_libraries here.
+add_library(arlobot_core STATIC
+    core/core_stub.c   # placeholder TU — replaced by real core/*.c modules in bead C1+
+)
+target_include_directories(arlobot_core PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/ports)
+target_compile_features(arlobot_core PUBLIC c_std_11)
+target_compile_options(arlobot_core PRIVATE -std=c11 -Wall -Wextra -Werror)
+
+# ---- CTest (zero real suites yet) --------------------------------------------
+enable_testing()
+# Placeholder smoke test so `ctest` exits 0 with zero registered suites;
+# replaced by real test_*.c executables in bead C1.
+add_test(NAME placeholder_smoke COMMAND ${CMAKE_COMMAND} -E echo "no test suites yet (V0b stub)")
