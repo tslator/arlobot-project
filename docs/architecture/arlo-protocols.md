@@ -87,6 +87,7 @@ Source: [`src/arlo-session.puml`](src/arlo-session.puml)
 | PID command timeout | 2 s (`tmo.cmd_s`) → ramp command to zero through the accel limiter | MCU | [E48] |
 | Decoder byte-gap flush | 50 ms | both | protocol §1.3 |
 | Link loss | 500 ms telemetry silence → Bridge zeroes `cmd_vel`, marks status stale; the Bridge forces `telem.status_hz ≥ 1` for the session so the heartbeat always exists (B6) | host | [E24], [E25], [E30] |
+| Reconnect (v0.6) | Transport loss → zero + stale, backoff 0.5 s → 1 s → 2 s cap 5 s; on return re-`flock` + re-`HELLO` (§2.2 → IDLE) + B6 re-apply; no replay | host | [E134] |
 
 Board-side safety on link loss is the MCU's own watchdogs, not the host [E25].
 
@@ -118,7 +119,10 @@ it is accepted in every mode (v0.2) [E33].
 
 ## Assumptions and unknowns on this view
 
-- **A** — bridge QoS profiles on the ROS side of the link are not pinned
-  (topic names/types are) [E113].
+- None on the bridge side: the ROS contract (names/types/QoS, stale
+  representation, overload rule) is frozen by plan §7.1 (amendment C14)
+  [E113], [E136], and the bridge session rules (`flock`-failure policy
+  [E133], B6 teardown edge cases [E135], reconnect policy [E134]) by protocol
+  v0.6 — see [ADR-0020](../adr/0020-bridge-session-link-rules.md).
 - No **U** rows apply to the link protocol itself; hardware-side unknowns
   (physical e-stop, overcurrent) live in the safety view [E101], [E102].

@@ -41,7 +41,7 @@ Source: [`src/arlo-modules.puml`](src/arlo-modules.puml)
 | Sim board process | `firmware/adapters/sim/main.c` | [E111] |
 | Operator CLI (`hello`, `status`, `mode`, `cmd`, `estop`, `estop-clear`, `ping`) | `host/src/arlobot/cli/` | [E106] |
 | Calibration capture procedure | `host/src/arlobot/cal/` (`arlo cal capture`) | [E61], [E66] |
-| ROS 2 translation + B6/B7 policies | `host/src/arlobot/bridge/` | [E108], [E109] |
+| ROS 2 translation + B6/B7 policies + frozen ROS contract (plan §7.1) | `host/src/arlobot/bridge/` | [E108], [E109], [E113], [E136] |
 | Port-ownership `flock` | host tools | [E110] |
 | Gate orchestration | `tools/ci.sh` (7 steps) | [E120], [E121] |
 | PSoC project sync | `tools/sync_psoc_sources.py` (manifest copy) | [E119] |

@@ -48,7 +48,7 @@ read-only reference material and contributes no design element to this view
 |---|---|---|
 | Host link (host ↔ board) | USB CDC virtual COM (hardware) or TCP socket (sim), nominal 1 Mbps, COBS-framed binary protocol | [E9], [E12] |
 | Sim link (dev) | same framing over a TCP socket endpoint, `TCP_NODELAY` both ends | [E16] |
-| Bridge → ROS | `cmd_vel` in, `odom`/status out; `telem.status_hz ≥ 1` forced | [E5], [E30] |
+| Bridge → ROS | `cmd_vel` in, `odom`/status out; `telem.status_hz ≥ 1` forced; topic/type/QoS contract frozen in plan §7.1 (C14) | [E5], [E30], [E113], [E136] |
 
 The HELLO/HELLO_ACK gate on the host link is detailed in
 [arlo-protocols.md](arlo-protocols.md); the internal decomposition in

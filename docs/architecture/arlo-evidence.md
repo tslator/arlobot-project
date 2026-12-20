@@ -177,7 +177,11 @@ the same IDs.
 | E110 | `flock`-based serial port ownership: the bridge holds the lock; a direct-connect CLI fails with "port busy — use --via-bridge" | F | protocol §2; plan §7 H0 |
 | E111 | Sim board (`firmware/adapters/sim/main.c`) is a superloop **twin** of the firmware: same `arlobot_core` code with sim port adapters (TCP link, file-backed NVRAM, plant model, WDT thread, fault-injection hooks) | F | plan §2, §3.1 |
 | E112 | Link diagnostics come from the protocol itself: `PING`/`PONG` (0x03/0x04) echo `t_ms` for RTT; STATUS carries `packet_number` (freshness) and `resync_count` (decoder resync events since boot); no standalone `arlo link` diagnostic tool is spec'd | F | protocol §4 (0x0), §5.1, §1.3 |
-| E113 | Bridge topic names/types are spec'd (`odom`/`status`/`cmd_vel`, `/emergency_stop` `std_msgs/Bool`); the QoS profiles are not pinned in any spec | A | plan §7 B2; safety §8 (names stated; QoS inferred/defaulted) |
+| E113 | Bridge ROS contract is frozen (amendment C14): topic names, message types, and QoS per direction — `cmd_vel` `geometry_msgs/Twist` (sub, reliable keep-last(10)), `odom` `nav_msgs/Odometry` (pub, reliable keep-last(1)), `status` `arlobot_msgs/Status` (pub, reliable keep-last(1), ≥ 1 Hz), `/emergency_stop` `std_msgs/Bool` (sub, reliable keep-last(1)). Earlier wording ("names/types are spec'd") overstated: only names were spec'd before C14 | F | plan §7.1 (C14); safety §8; ADR-0020 |
+| E133 | `flock` acquisition failure at bridge startup is terminal: immediate exit, non-zero code, "port busy — use --via-bridge" diagnostic; no silent retry loop | F | protocol §2 (v0.6); ADR-0020 |
+| E134 | Reconnect policy: transport loss observed as link loss (zero `cmd_vel` + stale), then backoff 0.5 s → 1 s → 2 s cap 5 s; on return re-`flock` + re-`HELLO` (§2.2 forces IDLE) + B6 re-apply; no session resumption, no `cmd_vel` replay | F | protocol §3.2 (v0.6); ADR-0020 |
+| E135 | B6 teardown edge cases: abnormal teardown persists the raised live `telem.status_hz` until board reset (accepted; next session re-reads and re-applies); restore-on-teardown only writes back if the live value still equals the bridge's value — a third-party change is left untouched and logged | F | protocol §3.2 (v0.6); ADR-0020 |
+| E136 | ROS-side stale representation: on link loss the bridge stops `odom`, keeps publishing `status` at ≥ 1 Hz with `stale=true`, zeroes `cmd_vel` once and ignores input until the link returns; STATUS fault bits map verbatim onto `Status.flags`; bridge loop deadline miss is fail-safe (zero + stale, same as link loss) | F | plan §7.1 (C14); ADR-0020 |
 
 ## Build, codegen, CI
 
@@ -212,7 +216,7 @@ Rows graded **A** or **U** above are the authoritative list; the viewpoint
 diagrams mark those elements with dashed borders and the `<<A>>` / `<<U>>`
 stereotypes. Summary:
 
-- **Assumptions (A):** E4 (operator persona), E113 (bridge QoS profiles),
+- **Assumptions (A):** E4 (operator persona),
   E131 (single-threaded superloop execution model) — plausible, derived from
   spec intent, but not literally stated.
 - **Unknowns (U):** E71 (deadband temperature drift), E101 (physical e-stop

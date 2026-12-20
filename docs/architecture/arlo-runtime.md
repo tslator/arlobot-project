@@ -71,6 +71,10 @@ during a row write [E80].
 - The bridge detects link loss at 500 ms of telemetry silence, zeroes
   `cmd_vel`, and marks status stale; board-side safety is the MCU's own
   watchdogs, not the host [E24], [E25].
+- On transport loss the bridge retries with bounded backoff (0.5 s → 1 s → 2 s,
+  cap 5 s); on return it re-acquires `flock`, re-runs `HELLO` (§2.2 handover
+  lands the board in IDLE), and re-applies B6 — no session resumption, no
+  `cmd_vel` replay [E134].
 - Latched `fw_fault` forces IDLE (zero PWM, relay off) and blocks mode entry
   with `NACK(FW_FAULT)`; `FAULT` (0x50) is pushed on mask change [E27], [E29],
   [E50].
