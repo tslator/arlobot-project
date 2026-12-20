@@ -8,3 +8,19 @@
 
 # Frozen read-only vendor snapshot (own git repo)
 arlobot_freesoc/
+
+# Python / uv dev tool env (bead workspace-6zf.1.1)
+.venv/
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.ruff_cache/
+.mypy_cache/
+dist/
+*.egg-info/
+
+# Build artifacts (repo-plan-v0 §3: cmake -B build)
+build/
+CMakeCache.txt
+CMakeFiles/
+compile_commands.json
