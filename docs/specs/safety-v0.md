@@ -15,6 +15,14 @@ on the F4 relay verification (§4, §8.1 R3). No protocol, format, or
 firmware-behavior change. The §8.1 criteria are quantified in this amendment
 with explicit test conditions, pass/fail classifications, and crewed-use
 prohibition rules.
+**Amendment C17 (2026-12-20):** independent-review follow-up ([ADR-0023](../adr/0023-milestone-status-and-f4-report-requirements.md)):
+the F4 report content for the pre-existing on-target items (nvram T14/T16,
+safety S15, WDT prescaler) is frozen as §8.2 (V1–V5) — previously "attach a
+session report" was undefined for these items — the WDT prescaler check is
+upgraded from "math verified" to a **measured** timeout within ±10% of the
+configured nominal, and **real motor and encoder behavior** becomes a named
+F4 item (V5). No protocol, format, or firmware-behavior change; §8.2 adds
+verification-report requirements only.
 **Companions:** `arlobot-protocol-v0.md` (frozen), `nvram-blob-v0.md` (frozen,
 incl. A1 datasheet corrections: erased state 0x00, row write 10/20 ms, 500 ms
 save-ACK timeout, reset-during-write prohibition).
@@ -72,7 +80,9 @@ wire instead of silently resetting.
 - **Sim twin:** watchdog thread with the same timeout and gating rule; expiry =
   re-init sim to the boot-state table (§3) and record cause `wdt_reset`.
 - **Verification items at implementation** (datasheet): exact prescaler/match math
-  for 200 ms; enable/lock-bit semantics; reset-status register identity.
+  for 200 ms; enable/lock-bit semantics; reset-status register identity. The
+  prescaler check is discharged on-target as a **measured** timeout per §8.2 V4
+  (C17) — a desk calculation is not sufficient.
 
 ## 3. Boot / power-on state table
 
@@ -285,6 +295,32 @@ failure prohibits crewed use until the boot-table/relay-init design is
 corrected. R2 thermal/current behavior must be verified at the actual
 supply/load; no v0 protocol or firmware behavior change is implied.
 
+### 8.2 F4 on-target verification report requirements (C17, 2026-12-20)
+
+Before C17, the F4 acceptance for the pre-existing on-target items (nvram T14,
+nvram T16, safety S15, WDT prescaler) said only "hardware session report
+attached" — the report content was undefined, which is exactly the soft gate
+an independent review ([ADR-0023](../adr/0023-milestone-status-and-f4-report-requirements.md))
+flagged as a misleading-completion risk. This section freezes what the F4
+report must contain for each item. The §8.1 classifications apply verbatim:
+**VERIFIED** only with trigger, conditions, instrumentation, repetitions, raw
+trace, and measured result recorded; **DOCUMENTED GAP** requires a named
+operational consequence and approved mitigation; silent re-deferral is not
+allowed.
+
+| # | Item (source) | F4 verification (report content frozen here) |
+|---|---|---|
+| V1 | NVRAM golden-blob parity (nvram §10 T14) | Run one documented command sequence (config saves + cal-table writes) on the sim file backend and on PSoC EEPROM with the same firmware core. Report: the exact command sequence, both full blob images (or SHA-256 of each), and the byte-diff result. Pass = byte-identical images. |
+| V2 | Reset-during-write guard (nvram §10 T16) | Trigger each reset source — POR, WDT reset, `RESET` command, LVD event — during an in-flight row write, ≥ 3 repetitions per source. Report per source: trigger timing, post-boot slot state, and confirmation that no torn row was accepted (per §4 req. 7 / nvram T7 rules). Pass = no torn-row acceptance from any source. |
+| V3 | `RESET` while driving, on-target (this doc §9 S15) | With motor-rail and encoder instrumentation, `RESET` while PID driving at speed. Report: ACK received, reboot latency, measured relay-open time (≤ 100 ms, consistent with R3), boot-state-table hold, and raw trace. Pass = S15 observable behavior holds on hardware. |
+| V4 | WDT prescaler accuracy — **measured** (this doc §2) | Instrument and measure the **actual** WDT timeout (e.g. stop feeding, timestamp the reset via boot log or pin toggle) at the configured nominal (200 ms design value). Report: measurement method, measured timeout per repetition (≥ 3), and the configured prescaler/match values. Pass = measured timeout within **±10%** of the configured nominal **and** ≥ 10× the measured worst-case row-write time. A desk calculation of prescaler math is not sufficient. |
+| V5 | Real motor and encoder behavior | Drive the real motors in RAW and PID at moderate duty in both directions. Report: commanded vs measured encoder counts (sign, proportionality), peak cps against the frozen 8000 cps plausibility bound, any `enc_spike_count`/`encoder_implausible` events (pass = none spurious), and odom vs measured travel over a straight run. A gap (e.g. direction inversion, implausible counts) is a **DOCUMENTED GAP** requiring a named disposition before further on-target work. |
+
+F4 closes only when §8.1 R1–R4 **and** §8.2 V1–V5 each carry a report entry
+with a recorded classification. A V1–V3 failure blocks F4 close; a V4/V5 gap
+requires an approved operational disposition. No CI step may substitute for
+these reports (ADR-0011).
+
 ## 9. Sim fault-injection test matrix
 
 | # | Injection | Expected observable behavior |
@@ -325,4 +361,6 @@ mirrored as nvram-blob T17); NaN/inf rejection without timeout refresh;
 immediate RESET except `NACK(BUSY)` during in-flight commit; no PWM output
 verify in v0; physical ESTOP interlock and motor-driver overcurrent cutoff are
 **F4 hardware requirements** with relay/motor-driver verification criteria
-R1–R4 (§8.1, C12; ADR-0017).
+R1–R4 (§8.1, C12; ADR-0017); F4 report content for T14/T16/S15, the measured
+WDT timeout (±10%), and real motor/encoder behavior is frozen as V1–V5
+(§8.2, C17; ADR-0023).

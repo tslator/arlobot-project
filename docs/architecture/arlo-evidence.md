@@ -202,6 +202,7 @@ the same IDs.
 | E124 | `docker/compose.dev.yaml` runs sim + bridge as the local dev loop (compose smoke: ROS cmd_vel → sim odom moves) | F | plan §2, §7 B3 |
 | E125 | `make test \| codegen \| sim \| ci \| sync-check` targets in the root Makefile | F | plan §2 |
 | E126 | On-target work is deferred: F3 (Creator build) is explicitly human-gated (no Windows/Creator in the acceptance environment, B9/D11); F4 (on-target verification: nvram T14/T16, safety S15, WDT prescaler math) is hardware-gated | F | plan D11, §7 F3–F4; ADR-0011 |
+| E139 | C17 amendment (ADR-0023): milestone tags are **code-complete markers only** — F3/F4 beads stay open until their session reports are attached, and no status surface may report PSoC parity or on-target completion from CI evidence alone; the F4 report content for the pre-existing items is frozen as safety §8.2 V1–V5 (T14 byte-identical images + hashes, T16 per-reset-source results, S15 on-target with measured relay-open time, **measured** WDT timeout within ±10% of nominal and ≥ 10× worst-case row write, real motor/encoder behavior); F4 closes only when R1–R4 and V1–V5 each carry a report entry | F | plan §6, §7 F3–F4 (C17); safety §8.2 (C17); ADR-0023 |
 
 ## Versioning and identity
 

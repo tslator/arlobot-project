@@ -63,7 +63,11 @@ explicitly **human-gated** — no Windows/Creator exists in the acceptance
 environment (plan D11, B9) — and on-target verification (bead **F4**: nvram
 T14/T16, safety S15, WDT prescaler math) is **hardware-gated**
 ([ADR-0011]). This is why the diagram draws the CI → PSoC Creator edge
-dashed: the gate only checks sync, it never builds on-target [E126].
+dashed: the gate only checks sync, it never builds on-target [E126]. The F4
+report content is frozen in safety §8.2 V1–V5 (C17) — including a *measured*
+WDT timeout (±10% of nominal) and real motor/encoder behavior — and the
+F3/F4 beads stay open until their session reports are attached; CI evidence
+alone never closes them [E139].
 
 ## The CI gate — `tools/ci.sh`
 
@@ -100,6 +104,10 @@ through the shared vectors (plan §4–§5).
   `m2-cal-config`, `m3-bridge`, `m4-psoc`, `m5-parity` cut on trunk commits;
   Conventional Commits with scopes `firmware:` `protocol:` `host:` `tools:`
   `plan:` (plan D12, §6, [ADR-0012]) [E123].
+- **Milestone status rule (C17):** tags mark **code-complete** work only.
+  `m4-psoc` / `m5-parity` may be cut while F3/F4 stay open; no status surface
+  may report PSoC parity or on-target behavior as complete from CI alone
+  (plan §6, [ADR-0023]) [E139].
 - **Design stamps:** every generated file and core module header carries
   `/* design: <doc-id> §N */` resolving to the frozen specs (plan §6).
 

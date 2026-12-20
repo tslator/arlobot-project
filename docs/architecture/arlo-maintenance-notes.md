@@ -73,7 +73,16 @@ policy ([E133]–[E136]).
   requirements R1–R4 — physical ESTOP interlock and motor-driver overcurrent
   cutoff verified or gap documented; relay backstop measured open on POR /
   WDT reset / LVD / RESET / aborted init; cutoff threshold measured
-  [E132]. → [nvram](arlo-nvram.md), [safety](arlo-safety.md)
+  [E132]. **Extended by C17:** the report content for the pre-existing items
+  is frozen as safety §8.2 V1–V5 — T14/T16/S15 report requirements, a
+  *measured* WDT timeout (±10% of nominal, ≥ 10× worst-case row write), and
+  real motor/encoder behavior; F4 closes only when R1–R4 and V1–V5 each
+  carry a report entry [E139]. → [nvram](arlo-nvram.md), [safety](arlo-safety.md)
+- **Milestone tags are code-complete markers only (C17)** [E139]:
+  `m4-psoc` / `m5-parity` may be cut while F3/F4 beads remain open, and no
+  status surface may report PSoC parity or on-target behavior as complete
+  from CI evidence alone ([ADR-0023](../adr/0023-milestone-status-and-f4-report-requirements.md),
+  plan §6).
 - **Physical e-stop and motor-driver cutoff remain hardware-gated until F4**
   [E101], [E102] — they are **F4 hardware requirements** (R1/R2, C12), not
   optional enhancements: F4 must classify each result VERIFIED or DOCUMENTED
@@ -109,6 +118,9 @@ policy ([E133]–[E136]).
       failure prohibits crewed use, and no silent re-deferral is allowed [E132].**
 - [ ] The CRC-16/CCITT-FALSE known-answer test (`"123456789"` → 0x29B1)
       passes in every C, Python, and PSoC codec [E10].
+- [ ] When `m4-psoc` / `m5-parity` tags are cut, the tag message and any
+      status report state **code-complete** explicitly, and the F3/F4 beads
+      remain open until their session reports are attached (C17) [E139].
 
 ## 6. History note — contamination repair (2026-12-20)
 

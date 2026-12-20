@@ -64,7 +64,12 @@ requirements**. R1 requires ≤ 100 ms independent isolation, R2 requires
 measured cutoff/thermal behavior, R3 requires relay opening in ≤ 100 ms across
 five reset/abort repetitions, and R4 requires ten init-abort repetitions.
 R1–R3 failure reopens C6; R4 failure prohibits crewed use until corrected
-[E132], [E101], [E102].
+[E132], [E101], [E102]. **C17 report requirements:** the F4 report content
+for the pre-existing on-target items is frozen in safety §8.2 V1–V5 — T14
+golden-blob parity, T16 reset-during-write guard, S15 on-target, a *measured*
+WDT timeout (±10% of nominal, ≥ 10× worst-case row write), and real motor and
+encoder behavior; F4 closes only when R1–R4 and V1–V5 each carry a report
+entry [E139].
 
 ## ROM bounds — a guard on the command path, not a time layer
 

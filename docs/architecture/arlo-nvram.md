@@ -80,7 +80,10 @@ Timing is why the two save commands are special:
 | Reset during a row write | prohibited — WDT feeds between rows, LVD interrupts instead of resetting | [E80], `nvram §4`, `safety §2` |
 
 Power loss anywhere in the write leaves at most one torn slot, which reads
-INVALID; the previous commit (or FACTORY) survives [E81], [E77].
+INVALID; the previous commit (or FACTORY) survives [E81], [E77]. The
+hardware halves of this guard (nvram T16) and the Sim↔PSoC golden-blob parity
+(T14) are hardware-gated at bead F4, with report content frozen in
+safety §8.2 V1–V2 (C17) [E139].
 
 ## ROM bounds at every boundary
 
