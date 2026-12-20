@@ -73,11 +73,14 @@ policy ([E133]–[E136]).
   requirements R1–R4 — physical ESTOP interlock and motor-driver overcurrent
   cutoff verified or gap documented; relay backstop measured open on POR /
   WDT reset / LVD / RESET / aborted init; cutoff threshold measured
-  [E132]. **Extended by C17:** the report content for the pre-existing items
-  is frozen as safety §8.2 V1–V5 — T14/T16/S15 report requirements, a
-  *measured* WDT timeout (±10% of nominal, ≥ 10× worst-case row write), and
-  real motor/encoder behavior; F4 closes only when R1–R4 and V1–V5 each
-  carry a report entry [E139]. → [nvram](arlo-nvram.md), [safety](arlo-safety.md)
+  [E132]. **Extended by C17/C18:** the report content for the pre-existing items
+  is frozen as safety §8.2 V1–V6 — T14/T16/S15 report requirements, a
+  *measured* WDT timeout (±10% of nominal, ≥ 10× worst-case row write),
+  real motor/encoder behavior, and (C18) measured LVD trip behavior against
+  the frozen §2 DLVI configuration with interrupt-not-reset evidence and a
+  timestamped trip→IDLE→relay chain; F4 closes only when R1–R4 and V1–V6 each
+  carry a report entry, and a V6 trip that resets the device is UNSAFE
+  [E139], [E140]. → [nvram](arlo-nvram.md), [safety](arlo-safety.md)
 - **Milestone tags are code-complete markers only (C17)** [E139]:
   `m4-psoc` / `m5-parity` may be cut while F3/F4 beads remain open, and no
   status surface may report PSoC parity or on-target behavior as complete

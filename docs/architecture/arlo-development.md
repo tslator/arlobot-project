@@ -64,10 +64,11 @@ environment (plan D11, B9) — and on-target verification (bead **F4**: nvram
 T14/T16, safety S15, WDT prescaler math) is **hardware-gated**
 ([ADR-0011]). This is why the diagram draws the CI → PSoC Creator edge
 dashed: the gate only checks sync, it never builds on-target [E126]. The F4
-report content is frozen in safety §8.2 V1–V5 (C17) — including a *measured*
-WDT timeout (±10% of nominal) and real motor/encoder behavior — and the
+report content is frozen in safety §8.2 V1–V6 (C17/C18) — including a *measured*
+WDT timeout (±10% of nominal), real motor/encoder behavior, and (C18) measured
+LVD trip behavior against the frozen §2 DLVI configuration — and the
 F3/F4 beads stay open until their session reports are attached; CI evidence
-alone never closes them [E139].
+alone never closes them [E139], [E140].
 
 ## The CI gate — `tools/ci.sh`
 

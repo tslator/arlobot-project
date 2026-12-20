@@ -111,7 +111,7 @@ set describes the frozen design ahead of the first commit).
   [ADR-0023](../adr/0023-milestone-status-and-f4-report-requirements.md)).
 - **Beads** — project tasks tracked with `bd` per [`AGENTS.md`](../../AGENTS.md);
   F3 = human-gated PSoC Creator build, F4 = deferred on-target hardware work
-  (report content frozen in safety §8.1 R1–R4 and §8.2 V1–V5).
+  (report content frozen in safety §8.1 R1–R4 and §8.2 V1–V6).
 
 ## Cross-view identity table
 
