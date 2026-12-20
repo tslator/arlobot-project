@@ -35,6 +35,12 @@ rule's unquantified "own loop deadline" is pinned to **200 ms, non-configurable*
 envelope), with a stall-safe check rule and contract test T9 added. No other
 §7.1 content changes. Driven by independent architecture review follow-up of
 2026-12-20; see [ADR-0021](../adr/0021-bridge-loop-deadline.md).
+**Amendment C16 (2026-12-20):** test-only addition — the §7.1 contract test
+table gains **T10**, a telemetry-flood overload test (control/ACK path
+unaffected, telemetry relay best-effort, every bridge loop iteration under the
+C15 200 ms deadline). No semantic change; the C15 decision is unchanged.
+Driven by independent architecture review follow-up of 2026-12-20; see
+[ADR-0022](../adr/0022-telemetry-flood-test.md).
 **Scope:** repository layout, build topology, codegen pipeline, Python packaging,
 versioning/branching, CI gate, and the beads-ready milestone→issue breakdown for the
 clean-slate ArloBot core reimplementation in `/workspace`.
@@ -338,7 +344,7 @@ Suggested `bd` prefix: `ARLO`.
 | ID | Title | Dep | Acceptance criteria |
 |---|---|---|---|
 | B1 | Bridge core: flock, raw-COBS relay, link-loss zeroing, reconnect | H0 | protocol §2: bridge holds flock, relays raw COBS frames over local TCP, session-blind relay; 500 ms link-loss → zero cmd_vel + status stale; flock-acquisition failure → immediate non-zero exit (v0.6 §2); transport-loss reconnect per v0.6 §3.2 (backoff 0.5→1→2 s cap 5 s, re-flock + re-HELLO + B6 re-apply, no replay) |
-| B2 | ROS2 Humble node | B1 | ROS contract §7.1 (topic names/types/QoS, stale representation, overload rule) + `/emergency_stop` std_msgs/Bool rising-edge→ESTOP (safety §8); bridge contract test T1–T9 (§7.1) green; rclpy lazy; tests run inside `ros:humble` Docker image (D11); bridge smoke test runs under the image's Python 3.10 against the installed `arlobot` dist (A7, 2026-12-20) |
+| B2 | ROS2 Humble node | B1 | ROS contract §7.1 (topic names/types/QoS, stale representation, overload rule) + `/emergency_stop` std_msgs/Bool rising-edge→ESTOP (safety §8); bridge contract test T1–T10 (§7.1) green; rclpy lazy; tests run inside `ros:humble` Docker image (D11); bridge smoke test runs under the image's Python 3.10 against the installed `arlobot` dist (A7, 2026-12-20) |
 | B3 | Docker image + dev compose | B2 | `docker/compose.dev.yaml` runs sim + bridge; compose smoke: ROS cmd_vel → sim odom moves; image builds `ros/arlobot_msgs` (§7.1, C14) |
 
 #### 7.1 Bridge ROS contract (frozen — amendment C14, 2026-12-20)
@@ -397,6 +403,7 @@ the ROS-side mirror of safety §9 S12):**
 | T7 | Second bridge instance exits non-zero with "port busy — use --via-bridge"; flock released cleanly on exit (v0.6 §2) |
 | T8 | Drop sim transport → zero + stale, backoff retry; on return: flock + `HELLO` + B6 re-applied, board in IDLE per protocol §2.2, no stale `cmd_vel` replay (v0.6 §3.2) |
 | T9 | Inject a 250 ms stall into the bridge loop → next iteration zeroes `cmd_vel` and sets `status.stale=true`; forwarding resumes only via the link-loss recovery path (C15) |
+| T10 | Telemetry flood — all `telem.*` keys at their ROM caps (STATUS 50 Hz, ODOM 100 Hz, ENCODERS + SAMPLE at cap): (a) control/ACK path unaffected — commands keep ACKing within the 100 ms budget and `ESTOP` is accepted immediately; (b) telemetry relay is best-effort — ROS-side drops are permitted, the serial RX path is never back-pressured (MCU-side caps are the flow control); (c) every bridge loop iteration stays under the 200 ms deadline (C15) — no self-zero, no stale flag (C16) |
 
 ### M4 — PSoC5LP bring-up (no hardware; D11)
 
