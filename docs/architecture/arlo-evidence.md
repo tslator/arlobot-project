@@ -183,6 +183,7 @@ the same IDs.
 | E135 | B6 teardown edge cases: abnormal teardown persists the raised live `telem.status_hz` until board reset (accepted; next session re-reads and re-applies); restore-on-teardown only writes back if the live value still equals the bridge's value — a third-party change is left untouched and logged | F | protocol §3.2 (v0.6); ADR-0020 |
 | E136 | ROS-side stale representation: on link loss the bridge stops `odom`, keeps publishing `status` at ≥ 1 Hz with `stale=true`, zeroes `cmd_vel` once and ignores input until the link returns; STATUS fault bits map verbatim onto `Status.flags`; bridge loop deadline miss is fail-safe (zero + stale, same as link loss) | F | plan §7.1 (C14); ADR-0020 |
 | E137 | Bridge loop deadline pinned: **200 ms, non-configurable** (same design value as the frozen RAW watchdog, inside the [50, 500] ms safe-stop envelope); checked at the start of each loop iteration against the previous iteration's wall time (stall-safe — the check rides the recovery path); violation → zero `cmd_vel` once + stale, forwarding resumes only via the link-loss recovery path; test T9 | F | plan §7.1 (C15); safety §2; ADR-0021 |
+| E138 | Telemetry-flood conformance (T10): with all `telem.*` keys at ROM caps, the control/ACK path is unaffected (ACKs within budget, `ESTOP` immediate), telemetry relay is best-effort (drops permitted, serial RX never back-pressured), and every loop iteration stays under the 200 ms deadline — no self-zero, no stale flag | F | plan §7.1 (C16); ADR-0022 |
 
 ## Build, codegen, CI
 
