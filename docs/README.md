@@ -55,7 +55,7 @@ Architecture Decision Records, one per locked decision. Index:
 | [0021](adr/0021-bridge-loop-deadline.md) | Plan amendment C15: bridge loop deadline pinned to 200 ms, non-configurable (§7.1, test T9) | Accepted 2026-12-20 |
 | [0022](adr/0022-telemetry-flood-test.md) | Plan amendment C16: telemetry-flood overload test T10 added to §7.1 (test-only) | Accepted 2026-12-20 |
 | [0023](adr/0023-milestone-status-and-f4-report-requirements.md) | Plan/safety amendment C17: milestone tags are code-complete markers; F4 report content frozen as safety §8.2 V1–V5 | Accepted 2026-12-20 |
-| [0024](adr/0024-lvd-on-target-report-item.md) | Proposed safety §8.2 item V6: measured LVD threshold, interrupt-not-reset evidence, trip-to-IDLE timing (proposed C18) | **Proposed 2026-12-20** |
+| [0024](adr/0024-lvd-on-target-report-item.md) | Proposed safety §8.2 item V6: frozen DLVI threshold + measured trip behavior, interrupt-not-reset evidence, timestamped trip-to-IDLE/relay chain (proposed C18; revised per independent review) | **Proposed 2026-12-20** |
 
 Raw interview inputs behind the specs: [`adr/context/`](adr/context/) (`context-brief`,
 audit trail only).
