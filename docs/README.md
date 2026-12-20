@@ -21,8 +21,8 @@ Change rules: [ADR-0016](adr/0016-spec-change-process.md).
 | [arlobot-protocol-v0.md](specs/arlobot-protocol-v0.md) | Host ↔ MCU link: framing, session, messages, config keys, cal tables | Frozen 2026-12-19; amendments v0.1–v0.6 |
 | [nvram-blob-v0.md](specs/nvram-blob-v0.md) | Persistent storage: blob format, slot state machines, torn-write safety | Frozen 2026-12-19; amendments A1, A2 + safety amendment |
 | [cal-capture-v0.md](specs/cal-capture-v0.md) | Host-side `arlo cal capture` procedure and MCU interpretation conventions | Frozen 2026-12-19 |
-| [safety-v0.md](specs/safety-v0.md) | Layered safety model: watchdogs, FAULT, init order, estop policy | Agreed 2026-12-19; amendment C12 |
-| [repo-plan-v0.md](specs/repo-plan-v0.md) | Repo layout, build topology, codegen, CI gate, 34-bead breakdown | Frozen 2026-12-19/20; D9 revised by [ADR-0015](adr/0015-frozen-specs-home-docs-specs.md); amendments C12–C16 |
+| [safety-v0.md](specs/safety-v0.md) | Layered safety model: watchdogs, FAULT, init order, estop policy | Agreed 2026-12-19; amendments C12, C17, C18 |
+| [repo-plan-v0.md](specs/repo-plan-v0.md) | Repo layout, build topology, codegen, CI gate, 34-bead breakdown | Frozen 2026-12-19/20; D9 revised by [ADR-0015](adr/0015-frozen-specs-home-docs-specs.md); amendments C12–C18 |
 
 Design stamps in code (`/* design: <doc-id> §N */`) resolve to these files.
 
@@ -55,7 +55,7 @@ Architecture Decision Records, one per locked decision. Index:
 | [0021](adr/0021-bridge-loop-deadline.md) | Plan amendment C15: bridge loop deadline pinned to 200 ms, non-configurable (§7.1, test T9) | Accepted 2026-12-20 |
 | [0022](adr/0022-telemetry-flood-test.md) | Plan amendment C16: telemetry-flood overload test T10 added to §7.1 (test-only) | Accepted 2026-12-20 |
 | [0023](adr/0023-milestone-status-and-f4-report-requirements.md) | Plan/safety amendment C17: milestone tags are code-complete markers; F4 report content frozen as safety §8.2 V1–V5 | Accepted 2026-12-20 |
-| [0024](adr/0024-lvd-on-target-report-item.md) | Proposed safety §8.2 item V6: frozen DLVI threshold + measured trip behavior, interrupt-not-reset evidence, timestamped trip-to-IDLE/relay chain (proposed C18; revised per independent review) | **Proposed 2026-12-20** |
+| [0024](adr/0024-lvd-on-target-report-item.md) | Safety §8.2 item V6 + frozen §2 DLVI configuration: measured trip behavior, interrupt-not-reset evidence, timestamped trip-to-IDLE/relay chain (stamped as C18; revised per independent review) | Accepted 2026-12-20 |
 
 Raw interview inputs behind the specs: [`adr/context/`](adr/context/) (`context-brief`,
 audit trail only).
@@ -64,7 +64,7 @@ audit trail only).
 
 | Template | Purpose |
 |---|---|
-| [f4-hardware-session-report-template.md](templates/f4-hardware-session-report-template.md) | C12 hardware evidence report for F4 R1–R4 and C6 disposition |
+| [f4-hardware-session-report-template.md](templates/f4-hardware-session-report-template.md) | C12/C17/C18 hardware evidence report for F4 R1–R4, V1–V6, and C6 disposition |
 
 ## Guides — derived from the specs
 
