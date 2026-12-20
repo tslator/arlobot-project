@@ -12,6 +12,7 @@ commit messages. Section citations point into [specs/](README.md#specs--specs-so
 | **HELLO gate** | No command is honored before a successful `HELLO`; pre-HELLO commands get `NACK(NOT_READY)`. Major version mismatch → `NACK(VERSION_MISMATCH)`; minor mismatch never rejects (protocol §2). |
 | **window-1 dispatch** | At most one un-ACKed command in flight; the command window applies to the controlling client only (protocol §3.1). |
 | **control transfer** | Sim multi-client rule: the controlling client holds control; commands from non-controlling clients are `NACK(BUSY)` until they re-send `HELLO` (protocol §2). |
+| **control handover (repeated HELLO)** | A repeated `HELLO` forces IDLE (zero PWM, relay off), disarms the RAW watchdog, and frees the command window; safety latches, live config, and NVRAM state survive; a failed `HELLO` changes nothing (protocol §2.2, amendment v0.4). |
 | **flock port ownership** | Host-side serialization: the bridge holds an `flock` on the serial device and relays raw COBS frames; other tools report "port busy — use --via-bridge" (protocol §2). |
 | **golden / negative vectors** | Committed hex conformance cases in `protocol/vectors/`: one golden per message ID plus negatives (bad CRC, truncated, unknown ID, oversized). C and Python suites replay the same files (repo-plan §4). |
 | **parity gate** | The rule that C (`test_vectors.c`) and Python (`test_vectors.py`) replay identical vector files. |

@@ -13,7 +13,9 @@ ACK and timeout rules?
 HELLO_ACK carrying board_id, firmware version and caps; a window-1 reliable
 exchange with ACK/NACK echoing ref_id and ref_seq; CFG_SAVE under the
 extended 500 ms timeout for its NVRAM row write; fire-and-forget RAW_MOTOR
-and FAULT traffic; and link-loss behavior on both ends](arlo-session.svg)
+and FAULT traffic; link-loss behavior on both ends; and the repeated-`HELLO`
+control handover (force IDLE; latches, config, and NVRAM survive, protocol
+§2.2)](arlo-session.svg)
 Source: [`src/arlo-session.puml`](src/arlo-session.puml)
 
 ## Transport and framing
@@ -51,9 +53,12 @@ Source: [`src/arlo-session.puml`](src/arlo-session.puml)
   fails with "port busy — use --via-bridge" [E110]. In sim, control transfers
   to the client that most recently completed `HELLO` (C7); commands from
   non-controlling clients are `NACK(BUSY)` until they re-send `HELLO` [E26].
-  Full session-state reset semantics on a repeated `HELLO` are **assumption**
-  (A) — the control-transfer rule is spec'd, the reset behavior is inferred
-  [E26].
+- **Repeated `HELLO` = control handover, not safety reset** (amendment v0.4,
+  protocol §2.2): the MCU forces IDLE (zero PWM, relay off — same path as the
+  RAW watchdog), disarms the RAW watchdog, frees the window-1 slot, and flushes
+  a partially received frame. Safety latches (`estop_latched`, `fw_fault`,
+  `nvm_error`), live config (incl. `telem.*`), NVRAM contents, and in-flight
+  NVRAM commits are **not** affected; a failed `HELLO` changes nothing [E26].
 
 ## Sequencing and ACK rules
 
@@ -113,8 +118,6 @@ it is accepted in every mode (v0.2) [E33].
 
 ## Assumptions and unknowns on this view
 
-- **A** — session-state reset semantics on a repeated `HELLO` (control
-  transfer is spec'd, full reset behavior inferred) [E26].
 - **A** — bridge QoS profiles on the ROS side of the link are not pinned
   (topic names/types are) [E113].
 - No **U** rows apply to the link protocol itself; hardware-side unknowns

@@ -38,7 +38,7 @@ B -> H : FAULT event (never ACKed) [E27]
 == Link loss [E24,E25] ==
 B -> B : RAW: watchdog 200 ms -> zero motors -> IDLE [E46]
 H -> H : 500 ms silence -> bridge zeroes cmd_vel,\nmarks status stale (E24,E25)
-H -> B : HELLO (re-send takes control, sim C7) [E26]
+H -> B : HELLO re-send = control handover (protocol §2.2):\nforce IDLE; latches/config/NVRAM survive [E26]
 
 legend right
 |= Border |= Meaning |

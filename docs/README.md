@@ -18,7 +18,7 @@ Change rules: [ADR-0016](adr/0016-spec-change-process.md).
 
 | Document | Question it answers | Status |
 |---|---|---|
-| [arlobot-protocol-v0.md](specs/arlobot-protocol-v0.md) | Host ↔ MCU link: framing, session, messages, config keys, cal tables | Frozen 2026-12-19; amendments v0.1, v0.2, v0.3 |
+| [arlobot-protocol-v0.md](specs/arlobot-protocol-v0.md) | Host ↔ MCU link: framing, session, messages, config keys, cal tables | Frozen 2026-12-19; amendments v0.1, v0.2, v0.3, v0.4 |
 | [nvram-blob-v0.md](specs/nvram-blob-v0.md) | Persistent storage: blob format, slot state machines, torn-write safety | Frozen 2026-12-19; amendments A1, A2 + safety amendment |
 | [cal-capture-v0.md](specs/cal-capture-v0.md) | Host-side `arlo cal capture` procedure and MCU interpretation conventions | Frozen 2026-12-19 |
 | [safety-v0.md](specs/safety-v0.md) | Layered safety model: watchdogs, FAULT, init order, estop policy | Agreed 2026-12-19; amendment C12 |
@@ -49,6 +49,7 @@ Architecture Decision Records, one per locked decision. Index:
 | [0015](adr/0015-frozen-specs-home-docs-specs.md) | Frozen specs home: `docs/specs/` (revises D9) | Accepted 2026-12-20 |
 | [0016](adr/0016-spec-change-process.md) | Spec change process: amendment + ADR; derived docs follow | Accepted 2026-12-20 |
 | [0017](adr/0017-f4-hardware-safety-requirements.md) | F4 hardware safety requirements: ESTOP interlock, overcurrent cutoff, relay verification (C12) | Accepted 2026-12-20 |
+| [0018](adr/0018-repeated-hello-reset-semantics.md) | Protocol amendment v0.4: repeated-HELLO reset semantics — forced IDLE, latches survive (new §2.2) | Accepted 2026-12-20 |
 
 Raw interview inputs behind the specs: [`adr/context/`](adr/context/) (`context-brief`,
 audit trail only).

@@ -22,10 +22,13 @@ Each needs confirmation (promote to F) or correction once code exists.
 | ID | Assumption | What could change it | Viewpoint affected |
 |---|---|---|---|
 | [E4] | Operator is a student/hobbyist persona driving the CLI | An enumerated operator/audience list in the plan | [overview](arlo-overview.md) (external actor) |
-| [E26] | Full session-state reset semantics on a repeated `HELLO` (control transfer itself **is** spec'd, C7) | A protocol amendment pinning what a repeated `HELLO` resets; until then treat reset behavior as inferred | [protocols](arlo-protocols.md), [runtime](arlo-runtime.md) |
 | [E70] | Exact cps → chassis v/w conversion formula (the `kin.*` keys exist; the formula is inferred) | The m1 odometer implementation pinning the formula, or a spec amendment | [modules](arlo-modules.md), [runtime](arlo-runtime.md) |
 | [E113] | Bridge QoS profiles on the ROS side (topic names/types **are** spec'd) | QoS pinned in a bridge bead deliverable or plan amendment | [overview](arlo-overview.md), [protocols](arlo-protocols.md) |
 | [E131] | Core runs as a single-threaded superloop — control tick, link RX, watchdog feeding, NVRAM writes are sequential steps, no preemption inside the core (the 1 kHz timer ISR only increments a tick counter) | A spec amendment stating the execution model as a requirement, or the implementation pinning it | [runtime](arlo-runtime.md) |
+
+**Resolved:** [E26] (repeated-`HELLO` reset semantics) was promoted A → F by protocol
+amendment v0.4, new protocol §2.2 ([ADR-0018](../adr/0018-repeated-hello-reset-semantics.md),
+2026-12-20): handover forces IDLE; safety latches, live config, and NVRAM state survive.
 
 ## 2. Unknowns (grade U) — open questions with next steps
 
@@ -45,7 +48,7 @@ Each needs confirmation (promote to F) or correction once code exists.
 | C5 | `tmo.raw_watchdog_ms` ROM bound tightened to [50, 500] ms (was 2000 ms) | Layer 3 is a safety envelope, not a free knob; the old bound let an operator stretch the timeout 10× past the frozen 200 ms design value | safety §7; [E103] |
 | B6 | Safety layer 1 (500 ms link-loss detector) depends on the bridge forcing `telem.status_hz ≥ 1` (live `CFG_SET`, never `CFG_SAVE`) for the session's duration | Guarantees a ≥ 1 Hz STATUS heartbeat always exists to watch; a muted heartbeat with live ACKs is re-raised before declaring loss | protocol §3.2; [E30], [E109] |
 | B2 | `RAW_MOTOR` (0x34) is exempt from ACK scope and window-1 serialization (fire-and-forget) | The 20 Hz cal-capture heartbeat would otherwise serialize on an ACK per frame; liveness is covered by the 200 ms RAW watchdog that `RAW_MOTOR` itself feeds | protocol §3.4, cal §4; [E19], [E47] |
-| C7 | In sim, control transfers atomically to the client that most recently completed `HELLO`; others get `NACK(BUSY)` | Sim-only session-management rule; the residual uncertainty (full reset semantics) is tracked as assumption [E26] | protocol §2; [E26] |
+| C7 | In sim, control transfers atomically to the client that most recently completed `HELLO`; others get `NACK(BUSY)` | Sim-only session-management rule; the residual uncertainty (full reset semantics) was **resolved** by protocol amendment v0.4 (protocol §2.2, [ADR-0018](../adr/0018-repeated-hello-reset-semantics.md)) — [E26] is now F | protocol §2, §2.2; [E26] |
 
 ## 4. Deferred work — gated, not forgotten
 
@@ -72,8 +75,10 @@ Each needs confirmation (promote to F) or correction once code exists.
 
 - [ ] Ledger gains `file:line` evidence columns beside the spec-section
       citations ([index deviation 1](arlo-index.md#deviations-from-the-template)).
-- [ ] A rows [E4], [E26], [E70], [E113] are promoted to F or corrected as the
-      implementation pins each fact.
+- [ ] A rows [E4], [E70], [E113] are promoted to F or corrected as the
+      implementation pins each fact. ([E26] was promoted by protocol amendment
+      v0.4 / [ADR-0018](../adr/0018-repeated-hello-reset-semantics.md); the §8
+      v0.4 session conformance item is its test hook.)
 - [ ] S1–S18 sim fault-injection results are recorded against safety §9
       ([E99]); CI steps 5–6 (sim smoke, cal acceptance) exercise them
       continuously [E121].

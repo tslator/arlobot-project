@@ -26,6 +26,16 @@ header-only v0.2 items remain.
 false, refout false, xorout 0x0000) with a known-answer test in new §1.4; §6 and
 `nvram-blob-v0.md` §3 reference it. No framing or semantics change for codecs already
 using this variant.
+**Amendment v0.4 (2026-12-20):** semantic clarification — pins the previously
+unspecified session-state reset semantics of a repeated `HELLO` in new §2.2. Control
+transfer was already spec'd (§2, C7); what a repeated `HELLO` *also* resets was not.
+Ruled: a successful repeated `HELLO` forces IDLE (zero PWM, relay off), disarms the
+RAW watchdog, frees the window-1 command slot, and flushes a partially received frame;
+safety latches (`estop_latched`, latched `fw_fault`, `nvm_error`), live config
+(including `telem.*`), NVRAM contents, and in-flight NVRAM commits are **not**
+affected; a failed `HELLO` changes nothing. No framing, message, key, or error-code
+changes. Driven by independent architecture review of 2026-12-20; see
+[ADR-0018](../adr/0018-repeated-hello-reset-semantics.md).
 **Provenance:** open-item-1 discussion brief reconstructed 2026-12-20 (C4) — see `open-item-1-protocol-brief.md`.
 **Scope:** communication between the ArloBot MCU firmware core and host-side tools
 (ROS2 bridge, console/calibration CLI). Firmware update is **out of scope**
@@ -146,6 +156,49 @@ additive growth without a major bump. Minor policy (v0.2): the MCU accepts **any
 host `minor` — including `minor` > fw `minor` — because additive compatibility is
 already bounded by the unknown-ID NACK (§3.3) and the host learns the firmware
 versions from `HELLO_ACK`; only a `major` mismatch is rejected (§2).
+
+### 2.2 Repeated `HELLO` — control handover and reset semantics (amendment v0.4)
+
+A successful `HELLO` after the first is a **control handover**, not a safety reset.
+The rules below apply identically on hardware and in sim, and identically whether the
+sender is a new client or the current controlling client (one rule, no client-identity
+comparison). A failed `HELLO` (major mismatch → `NACK(VERSION_MISMATCH)`, §2) changes
+nothing.
+
+- **Ordering (ACK-then-act).** The MCU sends `HELLO_ACK` first, then applies the
+  effects below before executing any later command — the same ACK-then-act order as
+  `RESET`/`NVM_ERASE` (§4). Handover never interrupts an in-flight NVRAM commit (last
+  bullet).
+- **Mode state.** If the mode is PID or RAW, the MCU **forces IDLE**: zero PWM
+  (1500 µs center), relay off — identical to the RAW-watchdog forced-IDLE path
+  (§3.2; `safety-v0.md` §4). Rationale: the new controlling client does not know the
+  robot's state, and the board must not keep executing motion commanded by the
+  previous controller. The forced IDLE is observable in `STATUS.mode`; no new
+  protocol surface is added.
+- **RAW watchdog.** Disarmed by the forced IDLE; RAW re-entry re-arms it. A late
+  `RAW_MOTOR` from the previous controller is rejected until RAW is re-entered
+  (§5.2; `safety-v0.md` S2).
+- **Safety latches are never cleared.** `estop_latched`, latched `fw_fault`, and
+  `nvm_error` survive a repeated `HELLO`. Their release paths are unchanged:
+  `ESTOP_CLEAR` (magic), `RESET` (magic), power cycle. The new controller learns
+  latch state from `STATUS.flags` / `FAULT_GET` after `HELLO_ACK`.
+- **Telemetry and config.** Live config (all `CFG_*` keys, including `telem.*`) is
+  board state, not session state: `HELLO` does not change it. The bridge B6 rule
+  (§3.2) is unchanged — it raises `telem.status_hz ≥ 1` at HELLO time and restores
+  the previous value on session teardown.
+- **Command window and sequences.** On `HELLO_ACK` the window-1 slot is freed (no
+  command is pending) and the decoder flushes any partially received frame (same
+  flush as §1.3 resync). The host-side `seq` counter is free-running and is **not**
+  reset. The MCU never re-sends or re-ACKs the previous controller's commands;
+  commands received before the `HELLO` are processed and ACKed in order first (the
+  MCU processes frames strictly in arrival order).
+- **NVRAM commit state.** `HELLO` never aborts, rolls back, or alters NVRAM contents.
+  An in-flight `CFG_SAVE`/`CAL_WRITE_TABLE` commit runs to completion with its
+  read-back verify and its ACK is emitted normally (possibly near the 500 ms bound,
+  §3.2); `HELLO` processing is queued behind it.
+- **What `HELLO` never changes:** NVRAM contents, calibration tables, config values,
+  safety latches, diagnostic counters (`resync_count`, `FAULT` event counters),
+  `board_id`, firmware version fields.
 
 ---
 
@@ -460,6 +513,14 @@ Unknown key → `NACK(BAD_PAYLOAD)`. Out-of-range value (e.g. rate above cap) �
   session stays unestablished (the next non-`HELLO`/`PING` command still gets
   `NACK(NOT_READY)`); `HELLO` with the same major and host `minor` > fw `minor` →
   `HELLO_ACK` (§2, §2.1).
+- Session conformance (v0.4): the session tests in both suites must also cover a
+  repeated `HELLO` (§2.2): (a) repeated `HELLO` while in PID or RAW forces IDLE —
+  zero PWM, relay off, `STATUS.mode` = IDLE; (b) an `estop_latched` (or latched
+  `fw_fault`) survives a repeated `HELLO` — mode entry is still `NACK(ESTOP_ACTIVE)`
+  (resp. `NACK(FW_FAULT)`) until the normal release; (c) live config (`telem.*` and
+  other `CFG_*` keys) is unchanged across a repeated `HELLO`; (d) a `CFG_SAVE` in
+  flight completes with read-back verify and its ACK before `HELLO_ACK` is emitted;
+  (e) a `HELLO` rejected on major mismatch produces none of the §2.2 effects.
 
 ## 9. Timing summary
 

@@ -33,7 +33,10 @@ any other command gets `NACK(NOT_READY)` [E13]. HELLO_ACK carries `board_id`
 firmware version fields [E15], [E129], [E130]. A protocol **major**-version
 mismatch refuses the session [E127]. In sim, control transfers to the client
 that most recently completed `HELLO`; commands from non-controlling clients
-are `NACK(BUSY)` until they re-send `HELLO` [E26].
+are `NACK(BUSY)` until they re-send `HELLO` [E26]. A repeated `HELLO` is a
+control handover: the MCU forces IDLE (zero PWM, relay off), disarms the RAW
+watchdog, and frees the command window; safety latches, live config, and NVRAM
+state survive it (protocol §2.2, amendment v0.4) [E26].
 
 ## Periodic behavior and timing budgets
 

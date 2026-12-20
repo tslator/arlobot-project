@@ -53,7 +53,7 @@ the same IDs.
 | E23 | Extended ACK timeout 500 ms for `CFG_SAVE` and `CAL_WRITE_TABLE` only (amendment v0.1) | F | protocol §3.2, §9; nvram §4 step 6 |
 | E24 | Host link-loss detection: no telemetry for 500 ms → bridge zeroes `cmd_vel`, marks status stale | F | protocol §3.2 |
 | E25 | On link loss the bridge zeroes `cmd_vel` and marks status stale; board-side safety is handled by the MCU's own watchdogs, not the host | F | protocol §3.2; safety §1 |
-| E26 | A host may re-send `HELLO` to take control (sim multi-client rule, C7); full session-state reset semantics on a repeated `HELLO` are not spec'd | A | protocol §2 (control-transfer rule stated; reset semantics inferred) |
+| E26 | A host may re-send `HELLO` to take control (sim multi-client rule, C7); a repeated `HELLO` is a control handover, not a safety reset: forces IDLE (zero PWM, relay off), disarms the RAW watchdog, frees the window-1 slot, flushes a partial frame; safety latches (`estop_latched`, `fw_fault`, `nvm_error`), live config, NVRAM contents, and in-flight NVRAM commits survive; a failed `HELLO` changes nothing (amendment v0.4) | F | protocol §2, §2.2 (amendment v0.4, [ADR-0018](../adr/0018-repeated-hello-reset-semantics.md)) |
 | E27 | `FAULT` (0x50) is event-driven (pushed on active/latched mask change) + on-query, and never ACKed | F | safety §5.1; protocol amendment v0.2 |
 | E28 | `FAULT_GET` (0x51) polls the latched fault (MCU replies `FAULT`) | F | safety §5.1; protocol amendment v0.2 |
 | E29 | `fw_fault` = STATUS flags bit 9, error code 11 (`FW_FAULT`) | F | safety §5; protocol amendment v0.2 |
@@ -212,8 +212,7 @@ Rows graded **A** or **U** above are the authoritative list; the viewpoint
 diagrams mark those elements with dashed borders and the `<<A>>` / `<<U>>`
 stereotypes. Summary:
 
-- **Assumptions (A):** E4 (operator persona), E26 (full session-state reset
-  semantics on a repeated `HELLO`), E70 (exact cps → chassis v/w conversion
+- **Assumptions (A):** E4 (operator persona), E70 (exact cps → chassis v/w conversion
   formula), E113 (bridge QoS profiles), E131 (single-threaded superloop
   execution model) — plausible, derived from spec intent,
   but not literally stated.
