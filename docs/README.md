@@ -1,0 +1,85 @@
+# ArloBot Core — Documentation Index
+
+Documentation set for the clean-slate ArloBot core reimplementation (PSoC5LP firmware,
+link protocol, host tooling). Every document carries a **lifecycle label**; the labels
+define which documents are authoritative and which are derived.
+
+| Label | Meaning | Authority |
+|---|---|---|
+| `frozen-spec` / `frozen-plan` | Agreed design, changed only by stamped amendment + ADR | **Source of truth** |
+| `derived-guide` | Written from the specs; cites spec sections | Follows specs; never overrides |
+| `context-brief` | Raw interview input, kept for provenance | Superseded by the spec it fed |
+| `current-state` | Reverse-engineered description of the legacy reference | Evidence, not design |
+| `proposed` | Not yet agreed | Non-binding |
+
+Change rules: [ADR-0016](adr/0016-spec-change-process.md).
+
+## Specs — `specs/` (source of truth)
+
+| Document | Question it answers | Status |
+|---|---|---|
+| [arlobot-protocol-v0.md](specs/arlobot-protocol-v0.md) | Host ↔ MCU link: framing, session, messages, config keys, cal tables | Frozen 2026-12-19; amendments v0.1, v0.2, v0.3 |
+| [nvram-blob-v0.md](specs/nvram-blob-v0.md) | Persistent storage: blob format, slot state machines, torn-write safety | Frozen 2026-12-19; amendments A1, A2 + safety amendment |
+| [cal-capture-v0.md](specs/cal-capture-v0.md) | Host-side `arlo cal capture` procedure and MCU interpretation conventions | Frozen 2026-12-19 |
+| [safety-v0.md](specs/safety-v0.md) | Layered safety model: watchdogs, FAULT, init order, estop policy | Agreed 2026-12-19 |
+| [repo-plan-v0.md](specs/repo-plan-v0.md) | Repo layout, build topology, codegen, CI gate, 34-bead breakdown | Frozen 2026-12-19/20; D9 revised by [ADR-0015](adr/0015-frozen-specs-home-docs-specs.md) |
+
+Design stamps in code (`/* design: <doc-id> §N */`) resolve to these files.
+
+## Decisions — `adr/`
+
+Architecture Decision Records, one per locked decision. Index:
+
+| ADR | Decision | Status |
+|---|---|---|
+| [0001](adr/0001-repo-root-top-level.md) | Repo root: top-level dirs directly in `/workspace` (D1) | Accepted |
+| [0002](adr/0002-manifest-driven-psoc-sync.md) | Manifest-driven PSoC source sync, `--check` in CI (D2) | Accepted |
+| [0003](adr/0003-codegen-yaml-parser-pyyaml.md) | PyYAML as codegen parser (D3) | Accepted |
+| [0004](adr/0004-protocol-v0-2-before-m1.md) | Protocol v0.2/v0.3 amendment before M1, bead P0 (D4) | Accepted |
+| [0005](adr/0005-python-naming.md) | `arlobot` / `arlo` / `arlo-bridge` naming (D5) | Accepted |
+| [0006](adr/0006-ci-substrate-tools-ci-sh.md) | `tools/ci.sh` sole authoritative gate (D6) | Accepted |
+| [0007](adr/0007-vendored-unity-cmock.md) | Vendored pinned Unity + CMock (D7) | Accepted |
+| [0008](adr/0008-bead-granularity.md) | Leaf-level ~34 beads, doc-cited acceptance (D8) | Accepted |
+| [0009](adr/0009-design-docs-home-plan-dir.md) | Design docs home: `plan/` (D9) | **Superseded by 0015** |
+| [0010](adr/0010-committed-generated-files.md) | Generated files committed; regen-diff gate (D10) | Accepted |
+| [0011](adr/0011-acceptance-environment-no-hw.md) | No HW/ROS; Docker `ros:humble`; on-target deferred (D11) | Accepted |
+| [0012](adr/0012-trunk-milestone-tags-commits.md) | Trunk + milestone tags; Conventional Commits scopes (D12) | Accepted |
+| [0013](adr/0013-no-libm-core-arlo-sincos.md) | No libm in core; `arlo_sincos` ≤ 5e-7 (A6) | Accepted |
+| [0014](adr/0014-python-floor-3-10.md) | `arlobot` dist requires Python ≥ 3.10 (A7) | Accepted |
+| [0015](adr/0015-frozen-specs-home-docs-specs.md) | Frozen specs home: `docs/specs/` (revises D9) | Accepted 2026-12-20 |
+| [0016](adr/0016-spec-change-process.md) | Spec change process: amendment + ADR; derived docs follow | Accepted 2026-12-20 |
+
+Raw interview inputs behind the specs: [`adr/context/`](adr/context/) (`context-brief`,
+audit trail only).
+
+## Guides — derived from the specs
+
+| Document | Audience |
+|---|---|
+| [getting-started.md](getting-started.md) | New contributor: prerequisites, layout, build/test/codegen commands |
+| [contributing.md](contributing.md) | Commit/bead/doc conventions, CI gate expectations |
+| [glossary.md](glossary.md) | Ubiquitous language shared by specs, code, and beads |
+
+## Reference material (read-only)
+
+| Path | Kind |
+|---|---|
+| [arlobot_freesoc/README.md](arlobot_freesoc/README.md) | `current-state` reverse-engineered reference of the legacy firmware, with PlantUML diagrams (`arlobot_freesoc/diagrams/`) |
+| `datasheets/` | Component datasheets (PSoC 5LP CY8C58LP) |
+| `templates/` | House templates (architecture index) |
+
+## Ownership rules
+
+- `arlobot_freesoc/` and the reference sub-folders here (`arlobot_freesoc/`,
+  `datasheets/`) are read-only: no build, codegen, or generated artifact ever writes
+  into them (repo-plan-v0 §2).
+- `specs/` and `adr/` are maintained through the amendment process only.
+- Guides are updated in the same change set as the amendment they follow.
+
+## Start here
+
+1. New to the project → [getting-started.md](getting-started.md), then
+   `specs/repo-plan-v0.md`.
+2. Implementing a bead → its acceptance criteria cite a spec section; open that spec.
+3. Questioning a design choice → find the ADR; raw inputs in `adr/context/`.
+4. Wondering what the legacy firmware did → `arlobot_freesoc/README.md`.

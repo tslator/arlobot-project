@@ -1,0 +1,100 @@
+# Getting Started
+
+**Kind:** `derived-guide` · Derived from [specs/repo-plan-v0.md](specs/repo-plan-v0.md).
+**Status note:** the implementation tree (`firmware/`, `protocol/`, `host/`, `tools/`,
+`docker/`) is **planned, not yet created** — work starts at beads P0/V0. This guide
+describes the target workflow; commands become live as milestones land.
+
+## What this project is
+
+A clean-slate reimplementation of the ArloBot robot core:
+
+- **Firmware** — pure C11 core (`firmware/core/`) with port headers as the only
+  hardware seam; two builds: a Linux **sim** (CMake) and a PSoC5LP image (PSoC
+  Creator, Windows, synced via manifest).
+- **Protocol** — `protocol/spec.yaml` is the single source of truth; C codec, Python
+  codec, rendered reference, and conformance vectors are all generated from it.
+- **Host tools** — Python dist `arlobot`: `arlo` console (status/mode/cmd/cal) and
+  `arlo-bridge` (ROS2 Humble, lazy `rclpy`).
+
+Authoritative designs: [specs/](README.md#specs--specs-source-of-truth).
+
+## Prerequisites
+
+| Tool | Version | Used for |
+|---|---|---|
+| CMake, gcc, clang | distro-current | firmware + sim build, CTest (both compilers) |
+| Python | ≥ 3.11 dev / ≥ 3.10 runtime | codegen (dev); `arlobot` dist floor per [ADR-0014](adr/0014-python-floor-3-10.md) |
+| PyYAML | pinned via codegen deps | `spec.yaml` parsing ([ADR-0003](adr/0003-codegen-yaml-parser-pyyaml.md)) |
+| Docker | any current | `ros:humble` bridge tests; `ci.sh` in-container runs ([ADR-0011](adr/0011-acceptance-environment-no-hw.md)) |
+| `bd` (beads) | installed | task tracking ([contributing.md](contributing.md)) |
+| PSoC Creator 4.x (Windows) | 4.x | firmware build only — human-gated, not in CI (bead F3) |
+
+Unity + CMock are vendored at pinned versions under `firmware/vendor/` — no network
+fetch at build time ([ADR-0007](adr/0007-vendored-unity-cmock.md)).
+
+## Repository layout
+
+See the annotated tree in [specs/repo-plan-v0.md §2](specs/repo-plan-v0.md). In brief:
+
+```
+arlobot_freesoc/   read-only legacy reference — never modified
+docs/              this documentation set (specs, ADRs, guides, datasheets)
+firmware/          C core + ports + sim/psoc5 adapters + vendored test deps + tests
+protocol/          spec.yaml (source of truth) + codegen + generated outputs
+host/              Python dist "arlobot" (CLI, cal, bridge)
+docker/            bridge image + dev compose (sim + bridge loop)
+tools/             ci.sh (the gate), sync_psoc_sources.py, check_codegen.py, format.sh
+```
+
+## Daily commands (target state)
+
+```bash
+make ci            # the ONLY authoritative gate (tools/ci.sh, 7 fail-fast steps)
+make test          # cmake -B build && cmake --build build && ctest --test-dir build
+make codegen       # regenerate codec/vectors/reference from protocol/spec.yaml
+make sim           # build + run the Linux sim binary
+make sync-check    # verify PSoC synced sources match the manifest
+```
+
+`tools/ci.sh` steps, in order: codegen regen-diff → sync `--check` → CMake+CTest
+(gcc **and** clang) → pytest → sim smoke → cal-capture headless acceptance → format
+checks. See [specs/repo-plan-v0.md §3.3](specs/repo-plan-v0.md).
+
+## Editing the protocol
+
+1. Amend the frozen doc first ([specs/arlobot-protocol-v0.md](specs/arlobot-protocol-v0.md))
+   per the amendment process ([ADR-0016](adr/0016-spec-change-process.md)) — never
+   edit generated files or derive `spec.yaml` backwards.
+2. Edit `protocol/spec.yaml` to match the amended doc.
+3. `make codegen` — outputs are **committed**; CI fails on any regen diff
+   ([ADR-0010](adr/0010-committed-generated-files.md)).
+4. Every message ID needs ≥ 1 golden vector in `protocol/vectors/`; C and Python test
+   suites replay the same files (parity gate).
+
+## Running the sim (once M1 lands)
+
+```bash
+arlobot_sim --tcp 127.0.0.1:PORT --nvm-file PATH   # missing file → 0x00-filled; wrong size → refuses to start
+arlo --tcp 127.0.0.1:PORT hello                    # session open
+arlo --tcp 127.0.0.1:PORT status                   # STATUS stream
+arlo --tcp 127.0.0.1:PORT mode PID && arlo --tcp 127.0.0.1:PORT cmd 0.1 0.0
+```
+
+The sim is a superloop twin: TCP link port, file-backed NVRAM twin (2048 B), first-order
+plant with encoder quantization, watchdog thread with the same gating rule as PSoC.
+
+## ROS2 bridge (once M3 lands)
+
+No native ROS needed: bridge tests run inside the `ros:humble` Docker image, and the
+dev compose (`docker/compose.dev.yaml`) runs sim + bridge together. The base `arlobot`
+install never requires `rclpy`.
+
+## Hard rules (learned the expensive way)
+
+- `firmware/core/` is pure C11: no OS/libc beyond `<stdint.h>`/`<string.h>`, **no
+  libm** ([ADR-0013](adr/0013-no-libm-core-arlo-sincos.md)), builds under `-Werror`.
+- Port headers are the only seam: core never includes a header naming TCP, file, or
+  PSoC APIs.
+- `arlobot_freesoc/` and `docs/` reference material are read-only to all tooling.
+- "Green" means `make ci` green — nothing else counts ([ADR-0006](adr/0006-ci-substrate-tools-ci-sh.md)).
