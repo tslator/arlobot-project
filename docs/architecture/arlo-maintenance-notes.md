@@ -25,12 +25,7 @@ Each needs confirmation (promote to F) or correction once code exists.
 | [E26] | Full session-state reset semantics on a repeated `HELLO` (control transfer itself **is** spec'd, C7) | A protocol amendment pinning what a repeated `HELLO` resets; until then treat reset behavior as inferred | [protocols](arlo-protocols.md), [runtime](arlo-runtime.md) |
 | [E70] | Exact cps → chassis v/w conversion formula (the `kin.*` keys exist; the formula is inferred) | The m1 odometer implementation pinning the formula, or a spec amendment | [modules](arlo-modules.md), [runtime](arlo-runtime.md) |
 | [E113] | Bridge QoS profiles on the ROS side (topic names/types **are** spec'd) | QoS pinned in a bridge bead deliverable or plan amendment | [overview](arlo-overview.md), [protocols](arlo-protocols.md) |
-
-**Ledger gap to reconcile:** [arlo-runtime.md](arlo-runtime.md) §Concurrency
-model describes the single-threaded superloop as an *assumption* ("implied by
-the frozen specs' single-loop timing budgets; not stated as a requirement"),
-but no ledger A row tracks it. When the ledger next changes, either add a row
-or reword the runtime doc.
+| [E131] | Core runs as a single-threaded superloop — control tick, link RX, watchdog feeding, NVRAM writes are sequential steps, no preemption inside the core (the 1 kHz timer ISR only increments a tick counter) | A spec amendment stating the execution model as a requirement, or the implementation pinning it | [runtime](arlo-runtime.md) |
 
 ## 2. Unknowns (grade U) — open questions with next steps
 
