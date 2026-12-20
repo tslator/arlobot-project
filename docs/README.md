@@ -18,11 +18,11 @@ Change rules: [ADR-0016](adr/0016-spec-change-process.md).
 
 | Document | Question it answers | Status |
 |---|---|---|
-| [arlobot-protocol-v0.md](specs/arlobot-protocol-v0.md) | Host ↔ MCU link: framing, session, messages, config keys, cal tables | Frozen 2026-12-19; amendments v0.1, v0.2, v0.3, v0.4 |
+| [arlobot-protocol-v0.md](specs/arlobot-protocol-v0.md) | Host ↔ MCU link: framing, session, messages, config keys, cal tables | Frozen 2026-12-19; amendments v0.1–v0.6 |
 | [nvram-blob-v0.md](specs/nvram-blob-v0.md) | Persistent storage: blob format, slot state machines, torn-write safety | Frozen 2026-12-19; amendments A1, A2 + safety amendment |
 | [cal-capture-v0.md](specs/cal-capture-v0.md) | Host-side `arlo cal capture` procedure and MCU interpretation conventions | Frozen 2026-12-19 |
 | [safety-v0.md](specs/safety-v0.md) | Layered safety model: watchdogs, FAULT, init order, estop policy | Agreed 2026-12-19; amendment C12 |
-| [repo-plan-v0.md](specs/repo-plan-v0.md) | Repo layout, build topology, codegen, CI gate, 34-bead breakdown | Frozen 2026-12-19/20; D9 revised by [ADR-0015](adr/0015-frozen-specs-home-docs-specs.md); amendment C12 |
+| [repo-plan-v0.md](specs/repo-plan-v0.md) | Repo layout, build topology, codegen, CI gate, 34-bead breakdown | Frozen 2026-12-19/20; D9 revised by [ADR-0015](adr/0015-frozen-specs-home-docs-specs.md); amendments C12–C14 |
 
 Design stamps in code (`/* design: <doc-id> §N */`) resolve to these files.
 
@@ -50,6 +50,8 @@ Architecture Decision Records, one per locked decision. Index:
 | [0016](adr/0016-spec-change-process.md) | Spec change process: amendment + ADR; derived docs follow | Accepted 2026-12-20 |
 | [0017](adr/0017-f4-hardware-safety-requirements.md) | F4 hardware safety requirements: ESTOP interlock, overcurrent cutoff, relay verification (C12) | Accepted 2026-12-20 |
 | [0018](adr/0018-repeated-hello-reset-semantics.md) | Protocol amendment v0.4: repeated-HELLO reset semantics — forced IDLE, latches survive (new §2.2) | Accepted 2026-12-20 |
+| [0019](adr/0019-odom-model-frozen-midpoint.md) | Protocol amendment v0.5: frozen odom model — conversions + midpoint integration (new §4.1) | Accepted 2026-12-20 |
+| [0020](adr/0020-bridge-session-link-rules.md) | Protocol v0.6 + plan C14: bridge session/link rules and frozen ROS bridge contract (§7.1, tests T1–T8) | Accepted 2026-12-20 |
 
 Raw interview inputs behind the specs: [`adr/context/`](adr/context/) (`context-brief`,
 audit trail only).
