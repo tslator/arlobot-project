@@ -23,6 +23,18 @@ upgraded from "math verified" to a **measured** timeout within ±10% of the
 configured nominal, and **real motor and encoder behavior** becomes a named
 F4 item (V5). No protocol, format, or firmware-behavior change; §8.2 adds
 verification-report requirements only.
+**Amendment C18 (2026-12-20):** independent-review follow-up ([ADR-0024](../adr/0024-lvd-on-target-report-item.md)):
+the LVD configuration is **frozen** in §2 (PSoC 5LP DLVI on VDDD,
+`LVI_D_SEL = 0101b`, trip window 2.87/2.95/3.04 V per datasheet Table 11-73,
+interrupt-not-reset) and its on-target verification becomes §8.2 item **V6** —
+measured trip voltage against the frozen window, interrupt-not-reset evidence,
+and a timestamped trip→ISR→IDLE→relay-command chain; V6 joins the F4-blocking
+group, and a V6 trip that resets the device is UNSAFE / CREWED USE PROHIBITED
+(nvram §4 req. 7 guard invalidated). V2's "reset source" wording is corrected
+to "disturbance source" (LVD must present as an interrupt per §2) and V2's LVD
+row must run under the frozen configuration. No protocol, format, or
+firmware-behavior change; §8.2 adds verification-report requirements and §2
+freezes the LVD configuration the F2 adapter must implement.
 **Companions:** `arlobot-protocol-v0.md` (frozen), `nvram-blob-v0.md` (frozen,
 incl. A1 datasheet corrections: erased state 0x00, row write 10/20 ms, 500 ms
 save-ACK timeout, reset-during-write prohibition).
@@ -62,7 +74,20 @@ wire instead of silently resetting.
   case) is irrelevant to the WDT as long as inter-row feeding holds.
 - **Low-voltage detect (LVD)** configured to **interrupt, not reset** (nvram-blob
   §4 req. 7): LVD must never reset mid-row-write. On LVD interrupt the core
-  forces IDLE (relay off) immediately.
+  forces IDLE (relay off) immediately. **Frozen configuration (C18):** the
+  PSoC 5LP configurable monitor is the **Digital Low-Voltage Interrupt (DLVI)**
+  on VDDD — "LVD" is the datasheet's umbrella term — with the interrupt output
+  enabled and the reset output **not** enabled, at `LVI_D_SEL = 0101b`, trip
+  window **2.87 / 2.95 / 3.04 V (min / typ / max, datasheet Table 11-73)** and
+  response time ≤ 1 µs (Table 11-74). Selection constraints the code must
+  satisfy: above the 2.0 V brown-out-detect floor (§11.8.1, regulated mode),
+  far enough below nominal VDDD (3.3 V) that normal operation never trips, and
+  far enough above the PRES reset band (1.62–1.68 V) that the ISR has a voltage
+  window to force IDLE before any reset. DLVI is disabled during
+  sleep/hibernate (periodically "buzzed"); req. 7's mid-write window occurs
+  only in active mode, so this does not weaken the guard. The datasheet
+  specifies **no LVI hysteresis** (only PRES has separate rising/falling trips,
+  Table 11-71). Verified on-target as §8.2 **V6** (C18).
 - **Feeding owner: adapter** (PSoC `main` / sim twin). Fed once per superloop
   iteration, **gated on control-task liveness** (last 50 Hz control pass within
   50 ms). A spinning-but-starved loop is not fed.
@@ -295,7 +320,7 @@ failure prohibits crewed use until the boot-table/relay-init design is
 corrected. R2 thermal/current behavior must be verified at the actual
 supply/load; no v0 protocol or firmware behavior change is implied.
 
-### 8.2 F4 on-target verification report requirements (C17, 2026-12-20)
+### 8.2 F4 on-target verification report requirements (C17/C18, 2026-12-20)
 
 Before C17, the F4 acceptance for the pre-existing on-target items (nvram T14,
 nvram T16, safety S15, WDT prescaler) said only "hardware session report
@@ -311,14 +336,22 @@ allowed.
 | # | Item (source) | F4 verification (report content frozen here) |
 |---|---|---|
 | V1 | NVRAM golden-blob parity (nvram §10 T14) | Run one documented command sequence (config saves + cal-table writes) on the sim file backend and on PSoC EEPROM with the same firmware core. Report: the exact command sequence, both full blob images (or SHA-256 of each), and the byte-diff result. Pass = byte-identical images. |
-| V2 | Reset-during-write guard (nvram §10 T16) | Trigger each reset source — POR, WDT reset, `RESET` command, LVD event — during an in-flight row write, ≥ 3 repetitions per source. Report per source: trigger timing, post-boot slot state, and confirmation that no torn row was accepted (per §4 req. 7 / nvram T7 rules). Pass = no torn-row acceptance from any source. |
+| V2 | Reset-during-write guard (nvram §10 T16) | Trigger each disturbance source — POR, WDT reset, `RESET` command, or LVD event (which must present as an **interrupt** per §2) — during an in-flight row write, ≥ 3 repetitions per source. The LVD row runs under the §2 frozen DLVI configuration and records, per repetition, that the event presented as an interrupt (unchanged reset-cause register, no reboot) — cross-reference V6. Report per source: trigger timing, post-boot slot state, and confirmation that no torn row was accepted (per §4 req. 7 / nvram T7 rules). Pass = no torn-row acceptance from any source. |
 | V3 | `RESET` while driving, on-target (this doc §9 S15) | With motor-rail and encoder instrumentation, `RESET` while PID driving at speed. Report: ACK received, reboot latency, measured relay-open time (≤ 100 ms, consistent with R3), boot-state-table hold, and raw trace. Pass = S15 observable behavior holds on hardware. |
 | V4 | WDT prescaler accuracy — **measured** (this doc §2) | Instrument and measure the **actual** WDT timeout (e.g. stop feeding, timestamp the reset via boot log or pin toggle) at the configured nominal (200 ms design value). Report: measurement method, measured timeout per repetition (≥ 3), and the configured prescaler/match values. Pass = measured timeout within **±10%** of the configured nominal **and** ≥ 10× the measured worst-case row-write time. A desk calculation of prescaler math is not sufficient. |
 | V5 | Real motor and encoder behavior | Drive the real motors in RAW and PID at moderate duty in both directions. Report: commanded vs measured encoder counts (sign, proportionality), peak cps against the frozen 8000 cps plausibility bound, any `enc_spike_count`/`encoder_implausible` events (pass = none spurious), and odom vs measured travel over a straight run. A gap (e.g. direction inversion, implausible counts) is a **DOCUMENTED GAP** requiring a named disposition before further on-target work. |
+| V6 | LVD configuration and behavior (§2 frozen DLVI config; nvram §4 req. 7) | With the board in an active mode and the motor rail energized, ramp the **PSoC supply rail feeding VDDD** slowly through the frozen DLVI threshold (≤ 0.1 V/s near the threshold) while recording the **motor rail** voltage on a separate channel throughout — the two rails are distinct: the motor rail de-energizes only because firmware forces IDLE and opens the relay, not because the DLVI trip cuts it. Report: the configured `LVI_D_SEL` code and its Table 11-73 min/typ/max window; the **measured** trip voltage for **≥ 3 descending ramps** and whether every trip fell within the Table 11-73 window; evidence each event was handled as an **interrupt** and **not** a reset (LVD ISR counter increment with an unchanged reset-cause register and no reboot); a **common timestamped trace per event** marking (a) threshold crossing, (b) ISR entry, (c) IDLE state assignment, (d) relay GPIO command, and optionally (e) motor-rail opening — the ISR counter alone proves interrupt delivery, not prompt IDLE forcing, so the IDLE/relay timestamps are required, not optional; the measured trip-to-IDLE and trip-to-relay-command times; and confirmation the motor rail de-energizes ≤ 100 ms after trip and stays open until mode entry (cross-reference the R3 LVD row). Pass = every trip within the Table 11-73 window of the frozen code, interrupt-not-reset classification holds on every trip, and IDLE is forced on every trip. Classification: threshold misconfiguration (any trip outside the window) = **DOCUMENTED GAP** with named disposition; correct threshold but interrupt-not-reset classification **not proven** = **F4 close blocked** until proven; a trip that **resets** the device = **UNSAFE / CREWED USE PROHIBITED** (invalidates the nvram §4 req. 7 mid-write guard — see V2 and the close rule below). The part specifies no LVI hysteresis, so no ascending-ramp pass criterion is defined; one ascending ramp is recorded as informational only. |
 
-F4 closes only when §8.1 R1–R4 **and** §8.2 V1–V5 each carry a report entry
-with a recorded classification. A V1–V3 failure blocks F4 close; a V4/V5 gap
-requires an approved operational disposition. No CI step may substitute for
+F4 closes only when §8.1 R1–R4 **and** §8.2 V1–V6 each carry a report entry
+with a recorded classification. A V1–V3 or **V6** failure blocks F4 close; a
+V4/V5 gap requires an approved operational disposition. A V6 trip that
+**resets** the device is additionally **UNSAFE / CREWED USE PROHIBITED** —
+same severity class as R1/R3 — because it invalidates the nvram §4 req. 7
+guard the C6/A1 risk acceptance depends on; the split against V2 (which stays
+"blocks F4 close") is that V2 measures the *consequence* (a torn row was
+accepted — a data-integrity failure, recoverable and diagnosable after boot),
+while a V6 reset-mode trip shows the *guard mechanism itself does not exist*,
+the same class as an R3 relay-backstop failure. No CI step may substitute for
 these reports (ADR-0011).
 
 ## 9. Sim fault-injection test matrix
@@ -348,7 +381,8 @@ these reports (ADR-0011).
 
 200 ms WDT, reset mode, adapter-fed gated on control liveness, NVRAM commit the
 only other feeder (between rows, gap ≤ 20 ms ≪ 200 ms); LVD → interrupt not reset,
-LVD interrupt forces IDLE; unlocked; reset-cause + `.noinit` hard-fault reporting
+LVD interrupt forces IDLE (C18: frozen DLVI-on-VDDD config, `LVI_D_SEL = 0101b`,
+trip window 2.87/2.95/3.04 V, §2); unlocked; reset-cause + `.noinit` hard-fault reporting
 at boot; boot-state table with relay-open-until-mode-entry and 500 ms compile-time
 settle hold; overrun rule 5×20 ms → `fw_fault` → IDLE, monitor suspended during
 in-flight NVRAM commit; `fw_fault` = STATUS bit9, latched until `RESET`; additive
@@ -362,5 +396,5 @@ immediate RESET except `NACK(BUSY)` during in-flight commit; no PWM output
 verify in v0; physical ESTOP interlock and motor-driver overcurrent cutoff are
 **F4 hardware requirements** with relay/motor-driver verification criteria
 R1–R4 (§8.1, C12; ADR-0017); F4 report content for T14/T16/S15, the measured
-WDT timeout (±10%), and real motor/encoder behavior is frozen as V1–V5
-(§8.2, C17; ADR-0023).
+WDT timeout (±10%), and real motor/encoder behavior is frozen as V1–V6
+(§8.2, C17/C18; ADR-0023, ADR-0024).
