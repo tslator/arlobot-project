@@ -182,6 +182,7 @@ the same IDs.
 | E134 | Reconnect policy: transport loss observed as link loss (zero `cmd_vel` + stale), then backoff 0.5 s → 1 s → 2 s cap 5 s; on return re-`flock` + re-`HELLO` (§2.2 forces IDLE) + B6 re-apply; no session resumption, no `cmd_vel` replay | F | protocol §3.2 (v0.6); ADR-0020 |
 | E135 | B6 teardown edge cases: abnormal teardown persists the raised live `telem.status_hz` until board reset (accepted; next session re-reads and re-applies); restore-on-teardown only writes back if the live value still equals the bridge's value — a third-party change is left untouched and logged | F | protocol §3.2 (v0.6); ADR-0020 |
 | E136 | ROS-side stale representation: on link loss the bridge stops `odom`, keeps publishing `status` at ≥ 1 Hz with `stale=true`, zeroes `cmd_vel` once and ignores input until the link returns; STATUS fault bits map verbatim onto `Status.flags`; bridge loop deadline miss is fail-safe (zero + stale, same as link loss) | F | plan §7.1 (C14); ADR-0020 |
+| E137 | Bridge loop deadline pinned: **200 ms, non-configurable** (same design value as the frozen RAW watchdog, inside the [50, 500] ms safe-stop envelope); checked at the start of each loop iteration against the previous iteration's wall time (stall-safe — the check rides the recovery path); violation → zero `cmd_vel` once + stale, forwarding resumes only via the link-loss recovery path; test T9 | F | plan §7.1 (C15); safety §2; ADR-0021 |
 
 ## Build, codegen, CI
 

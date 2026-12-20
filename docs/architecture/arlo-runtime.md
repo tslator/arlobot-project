@@ -75,6 +75,9 @@ during a row write [E80].
   cap 5 s); on return it re-acquires `flock`, re-runs `HELLO` (§2.2 handover
   lands the board in IDLE), and re-applies B6 — no session resumption, no
   `cmd_vel` replay [E134].
+- A bridge loop iteration exceeding the pinned 200 ms deadline (non-configurable,
+  checked at the start of the next iteration) zeroes `cmd_vel` and marks stale;
+  forwarding resumes only via the link-loss recovery path [E137].
 - Latched `fw_fault` forces IDLE (zero PWM, relay off) and blocks mode entry
   with `NACK(FW_FAULT)`; `FAULT` (0x50) is pushed on mask change [E27], [E29],
   [E50].

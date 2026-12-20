@@ -36,7 +36,7 @@ amendment v0.5, new protocol §4.1 ([ADR-0019](../adr/0019-odom-model-frozen-mid
 **Resolved:** [E113] (bridge ROS-side QoS/types) was promoted A → F by repo-plan amendment
 C14, new plan §7.1, with protocol amendment v0.6 ([ADR-0020](../adr/0020-bridge-session-link-rules.md),
 2026-12-20): frozen topic/type/QoS table, stale representation, overload rule, contract test
-T1–T8; plus bridge session rules — `flock`-failure policy, B6 teardown edge cases, reconnect
+T1–T9 (T9 added by C15); plus bridge session rules — `flock`-failure policy, B6 teardown edge cases, reconnect
 policy ([E133]–[E136]).
 
 ## 2. Unknowns (grade U) — open questions with next steps
