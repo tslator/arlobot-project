@@ -1,0 +1,102 @@
+> **Provenance** — Kind: `derived-guide` · Follows the frozen specs in
+> [`../specs/`](../specs/) and never overrides them. Set index:
+> [arlo-index.md](arlo-index.md). Evidence IDs `[E##]` →
+> [arlo-evidence.md](arlo-evidence.md).
+
+# ArloBot Core — Maintenance Notes
+
+**Viewpoint:** Maintenance / operations. **Question:** what must a maintainer
+keep honest as this design is implemented — hazards, accepted risks, open
+questions, and what to re-verify when beads m1+ land?
+
+This document rolls up the [evidence ledger](arlo-evidence.md)'s Assumption
+(A) and Unknown (U) rows, the accepted risks recorded as stamped spec
+amendments, and the deferred (gated) work. It changes nothing: every item
+traces to an `[E##]` row or a spec citation.
+
+## 1. Assumptions (grade A) — confirm during bring-up
+
+These are plausible and derived from spec intent, but not literally stated.
+Each needs confirmation (promote to F) or correction once code exists.
+
+| ID | Assumption | What could change it | Viewpoint affected |
+|---|---|---|---|
+| [E4] | Operator is a student/hobbyist persona driving the CLI | An enumerated operator/audience list in the plan | [overview](arlo-overview.md) (external actor) |
+| [E26] | Full session-state reset semantics on a repeated `HELLO` (control transfer itself **is** spec'd, C7) | A protocol amendment pinning what a repeated `HELLO` resets; until then treat reset behavior as inferred | [protocols](arlo-protocols.md), [runtime](arlo-runtime.md) |
+| [E70] | Exact cps → chassis v/w conversion formula (the `kin.*` keys exist; the formula is inferred) | The m1 odometer implementation pinning the formula, or a spec amendment | [modules](arlo-modules.md), [runtime](arlo-runtime.md) |
+| [E113] | Bridge QoS profiles on the ROS side (topic names/types **are** spec'd) | QoS pinned in a bridge bead deliverable or plan amendment | [overview](arlo-overview.md), [protocols](arlo-protocols.md) |
+
+**Ledger gap to reconcile:** [arlo-runtime.md](arlo-runtime.md) §Concurrency
+model describes the single-threaded superloop as an *assumption* ("implied by
+the frozen specs' single-loop timing budgets; not stated as a requirement"),
+but no ledger A row tracks it. When the ledger next changes, either add a row
+or reword the runtime doc.
+
+## 2. Unknowns (grade U) — open questions with next steps
+
+| ID | Unknown | Owner / next step | Viewpoint affected |
+|---|---|---|---|
+| [E71] | Temperature drift of the cal deadband edge | Not addressed in any spec; observe during hardware bring-up (bead F4) | [nvram](arlo-nvram.md) (cal blob), [state-machines](arlo-state-machines.md) |
+| [E101] | Physical e-stop button / hardware interlock | Deferred to bead F4 ([ADR-0011](../adr/0011-acceptance-environment-no-hw.md)); safety §8 is protocol/bridge-level only | [safety](arlo-safety.md) |
+| [E102] | Motor-driver-level overcurrent cutoff | Board hardware, F4 territory; not in any frozen spec | [safety](arlo-safety.md) |
+| [E105] | Fault-log persistence across resets | Latches live in RAM only and `RESET` clears them (safety §5); an NVRAM fault log would need a spec amendment | [safety](arlo-safety.md), [nvram](arlo-nvram.md) |
+
+## 3. Accepted-risk register (stamped spec amendments)
+
+| Ref | Risk | Why accepted | Source |
+|---|---|---|---|
+| C6 | `ESTOP` during an in-flight NVRAM commit is handled at commit completion — worst-case added latency ≈ 200 ms (10 rows × 20 ms max) | Deferral never exceeds one commit; exposure is the same last-PWM hold already accepted for commits; the L6 relay backstop cuts motor power independently of firmware progress | safety §4, §8; [E96], [E73] |
+| C8 | `CFG_LOAD` ACKs identically for FACTORY (defaults) vs VALID (saved values) — host cannot tell "never saved" from "saved values" without reading all 19 keys (cal has `CAL_TABLES_PRESENT`, config has no caps bit) | Accepted for v0: no new protocol surface; revisit if a host need emerges; per-blob diagnosis still possible via `CFG_LOAD` NACK behavior | nvram §10; [E60] |
+| C5 | `tmo.raw_watchdog_ms` ROM bound tightened to [50, 500] ms (was 2000 ms) | Layer 3 is a safety envelope, not a free knob; the old bound let an operator stretch the timeout 10× past the frozen 200 ms design value | safety §7; [E103] |
+| B6 | Safety layer 1 (500 ms link-loss detector) depends on the bridge forcing `telem.status_hz ≥ 1` (live `CFG_SET`, never `CFG_SAVE`) for the session's duration | Guarantees a ≥ 1 Hz STATUS heartbeat always exists to watch; a muted heartbeat with live ACKs is re-raised before declaring loss | protocol §3.2; [E30], [E109] |
+| B2 | `RAW_MOTOR` (0x34) is exempt from ACK scope and window-1 serialization (fire-and-forget) | The 20 Hz cal-capture heartbeat would otherwise serialize on an ACK per frame; liveness is covered by the 200 ms RAW watchdog that `RAW_MOTOR` itself feeds | protocol §3.4, cal §4; [E19], [E47] |
+| C7 | In sim, control transfers atomically to the client that most recently completed `HELLO`; others get `NACK(BUSY)` | Sim-only session-management rule; the residual uncertainty (full reset semantics) is tracked as assumption [E26] | protocol §2; [E26] |
+
+## 4. Deferred work — gated, not forgotten
+
+- **F3 — PSoC Creator build: human-gated.** No Windows/Creator exists in the
+  acceptance environment (plan D11, B9); CI only checks the manifest sync, it
+  never builds on-target. The build happens on a Windows machine with a
+  session report [E126]. → [development](arlo-development.md)
+- **F4 — on-target verification: hardware-gated**
+  ([ADR-0011](../adr/0011-acceptance-environment-no-hw.md)): nvram T14
+  (golden-blob parity) and T16 (reset-during-write guard), safety S15
+  (`RESET` while driving → instant relay open), and WDT prescaler math
+  [E126], nvram §10, safety §9. → [nvram](arlo-nvram.md),
+  [safety](arlo-safety.md)
+- **Physical e-stop and motor-driver cutoff are out of scope pre-F4**
+  [E101], [E102]; the real `firmware/ports/` PSoC implementation also lands
+  with F4 (index glossary; plan §3.1).
+
+## 5. Re-verify when m1+ implementation lands
+
+- [ ] Ledger gains `file:line` evidence columns beside the spec-section
+      citations ([index deviation 1](arlo-index.md#deviations-from-the-template)).
+- [ ] A rows [E4], [E26], [E70], [E113] are promoted to F or corrected as the
+      implementation pins each fact.
+- [ ] S1–S18 sim fault-injection results are recorded against safety §9
+      ([E99]); CI steps 5–6 (sim smoke, cal acceptance) exercise them
+      continuously [E121].
+- [ ] Diagrams are re-checked against code **and** against the corrected
+      markdown: per the [index acceptance checklist](arlo-index.md#acceptance-checklist),
+      the `.puml` sources still contain pre-correction elements and must be
+      reworked — the markdown views are fixed, the sources are not.
+- [ ] The two unchecked boxes in the index acceptance checklist (diagram
+      element traceability; cross-view identity reconciliation) are flipped
+      only after the `.puml` rework.
+- [ ] U rows [E71], [E101], [E102], [E105] are resolved at F4 or explicitly
+      re-deferred with a note here.
+- [ ] The CRC-16/CCITT-FALSE known-answer test (`"123456789"` → 0x29B1)
+      passes in every C, Python, and PSoC codec [E10].
+
+## 6. History note — contamination repair (2026-12-20)
+
+A pre-repair draft of this set contained **fabricated protocol facts**
+(`MODE_SET`, `WDT_TEST` as a real feature, `link_epoch`, "115200 8N1 UART",
+`STATUS_SNAP`, `watchdog_fault`, `rom_violation`). The ledger was fully
+re-derived from the frozen specs on 2026-12-20; the fabricated entries were
+tombstoned — E14 (`link_epoch`) and E39 (`WDT_TEST`) carry no grade and each
+records the correct spec fact instead. The markdown views are corrected; the
+`.puml` sources remain the outstanding pre-correction artifact (§5).
+Maintenance rule: treat the corrected ledger as the source of truth and never
+reintroduce a tombstoned token as a fact.

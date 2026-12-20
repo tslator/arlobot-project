@@ -1,0 +1,118 @@
+> **Provenance** — Kind: `derived-guide` · Follows the frozen specs in
+> [`../specs/`](../specs/) and never overrides them. Set index:
+> [arlo-index.md](arlo-index.md). Evidence IDs `[E##]` →
+> [arlo-evidence.md](arlo-evidence.md).
+
+# ArloBot Core — Development
+
+**Viewpoint:** Development. **Question:** how is the system built, tested,
+and gated — build topology, codegen, the CI gate, versioning and milestones?
+
+![ArloBot Core build graph and CI gate — protocol YAML codegen emitting
+committed generated C and Python, arlobot_core static lib built into the sim
+executable and per-suite CTest binaries, manifest-synced PSoC Creator project
+checked (never built) by the gate, the tools/ci.sh seven-step gate cutting
+milestone tags on green trunk, docker compose dev loop driving sim + bridge](arlo-build.svg)
+Source: [`src/arlo-build.puml`](src/arlo-build.puml)
+
+## Build topology (host, CMake)
+
+One CMake root at `firmware/CMakeLists.txt` [E114]:
+
+| Target | Kind | Contents | Notes | Evidence |
+|---|---|---|---|---|
+| `arlobot_core` | STATIC | `core/*.c` + `gen/*.c`, `ports/` include-only | `-std=c11 -Wall -Wextra -Werror`; no libc beyond `<stdint.h>`/`<string.h>`; **no libm** — odometry trig via core-internal `arlo_sincos` (≤ 5e-7 abs error) | [E114], [E115] |
+| `arlobot_sim` | EXE | `arlobot_core` + `adapters/sim/*` | links pthread; the Sim board is a superloop twin running the same core code | [E111], [E114] |
+| test EXEs | one per `test_*.c` | `arlobot_core` + CMock mocks (sim-free) | registered with CTest via `add_test()` | [E114] |
+
+Port headers are the only seam: the core never includes a header naming TCP,
+file, or PSoC APIs; CMock generates mocks from `ports/*.h` [E114]. Fault
+injection compiles only under `-DARLO_FAULT_INJECTION=1` (test/smoke builds)
+(plan §3.1). `arlobot_freesoc/` and `docs/` are read-only — no build, codegen,
+or generated artifact ever writes into them [E2].
+
+## Codegen pipeline
+
+`protocol/spec.yaml` is the single source of truth and emits four committed
+outputs (plan D10, [ADR-0010]): `firmware/gen/arlobot_codec.{h,c}`,
+`host/src/arlobot/gen/codec.py`, `protocol/DESIGN.md`, and
+`protocol/vectors/*.json` [E116], [E117].
+
+- **Deps:** Python ≥ 3.11 + PyYAML only — dev-time only, never shipped
+  (plan D3, §5, [ADR-0003]) [E117]. The shipped `arlobot` dist keeps the
+  ≥ 3.10 floor for the `ros:humble` runtime ([ADR-0014]).
+- **Staleness gate:** `tools/check_codegen.py` regenerates all four outputs
+  and runs `git diff --exit-code`; the generator is deterministic — a double
+  run is byte-identical [E118].
+- **C↔Python parity:** `firmware/test/test_vectors.c` and
+  `host/tests/test_vectors.py` replay the identical `protocol/vectors/`
+  files (plan §4).
+- `spec.yaml` is derived from the amended protocol doc — never the reverse
+  (plan §6).
+
+## PSoC sync and deferred on-target build
+
+`tools/sync_psoc_sources.py` copies `core/`, `ports/`, `gen/`, and
+`adapters/psoc5/adapters/` into `adapters/psoc5/src/` per
+`sync-manifest.json`; the copy is idempotent and `--check` exits nonzero on
+drift as CI step 2 (plan D2, §3.2, [ADR-0002]) [E119]. The Creator project
+references only the synced `src/` tree (plan §3.2).
+
+On-target work is **deferred** [E126]: the Creator build (bead **F3**) is
+explicitly **human-gated** — no Windows/Creator exists in the acceptance
+environment (plan D11, B9) — and on-target verification (bead **F4**: nvram
+T14/T16, safety S15, WDT prescaler math) is **hardware-gated**
+([ADR-0011]). This is why the diagram draws the CI → PSoC Creator edge
+dashed: the gate only checks sync, it never builds on-target [E126].
+
+## The CI gate — `tools/ci.sh`
+
+`tools/ci.sh` is the sole authoritative gate, identical on a dev machine and
+in Docker, fail-fast; `make ci` is the only entry point (plan D6, §3.3,
+[ADR-0006]) [E120]. Steps in order [E121]:
+
+| # | Step | What it proves |
+|---|---|---|
+| 1 | `check_codegen.py` regen-diff | committed generated files match `spec.yaml` [E118] |
+| 2 | `sync_psoc_sources.py --check` | synced PSoC `src/` tree matches the manifest [E119] |
+| 3 | cmake + build + ctest (gcc **and** clang matrix) | core + sim + all CTest suites build and pass on both compilers [E114], [E121] |
+| 4 | `pytest host/` | codec vectors, link, CLI, cal; bridge tests skip without rclpy [E121] |
+| 5 | sim smoke | scripted `arlo` session over loopback TCP: hello → status stream → SET_MODE(PID) → cmd_vel → estop → clear [E121] |
+| 6 | cal-capture headless acceptance | clean-plant run within max(2 %, 50 cps) of ground truth; seeded-stall run exits code 2 (cal §10) [E121] |
+| 7 | ruff + black --check + clang-format | formatting/lint parity across Python and C [E121] |
+
+Root Makefile entry points: `make test | codegen | sim | ci | sync-check`
+(plan §2) [E125].
+
+## Test substrate
+
+Unity + CMock are **vendored at pinned versions** under `firmware/vendor/`
+(plan D7, [ADR-0007]) [E122]; one Unity binary per suite, CTest-registered
+[E114]. Host tests run under pytest in `host/tests/`, with codec parity
+through the shared vectors (plan §4–§5).
+
+## Dev loop, branching, milestones
+
+- **Local dev loop:** `docker/compose.dev.yaml` runs the Sim board + Bridge;
+  the compose smoke proves ROS `cmd_vel` → sim odom moves (plan §7 B3)
+  [E124].
+- **Branching:** single trunk `main` with Milestone tags `m1-sim-e2e`,
+  `m2-cal-config`, `m3-bridge`, `m4-psoc`, `m5-parity` cut on trunk commits;
+  Conventional Commits with scopes `firmware:` `protocol:` `host:` `tools:`
+  `plan:` (plan D12, §6, [ADR-0012]) [E123].
+- **Design stamps:** every generated file and core module header carries
+  `/* design: <doc-id> §N */` resolving to the frozen specs (plan §6).
+
+## Version and identity rules
+
+| Rule | Behavior | Evidence |
+|---|---|---|
+| Protocol version negotiation | HELLO/HELLO_ACK **major** mismatch refused both ways — host refuses to start; MCU replies `NACK(VERSION_MISMATCH)` (err 9), session stays unestablished; **minor** mismatch never rejects | [E127] |
+| NVRAM layout guard | `fmt_version` in the slot header; mismatch → slot INVALID, no auto-migration in v0 | [E128] |
+| `board_id` | u32 = CRC32 of the PSoC 96-bit unique ID; the Sim board reports the fixed constant `0x51C7_0001` | [E129] |
+| Firmware version report | HELLO_ACK carries `fw_maj`/`fw_min`/`fw_patch` plus `git_hash[8]` and `build_date` (0 for sim) | [E130] |
+
+Every development-view row in the ledger is graded **F** (frozen-spec
+requirement) [E114]–[E130]; the only dashed element in the diagram is the
+deferred on-target build path, marked so because F3/F4 are human- and
+hardware-gated respectively [E126].
