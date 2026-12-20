@@ -20,6 +20,15 @@ and report classifications are frozen in safety-v0 §8.1.
 and circular-trajectory criteria now cite protocol §4.1, and the midpoint
 integration rule (x, y integrated at theta + dtheta/2) replaces the reference
 firmware's right-endpoint behavior. The B10 fixed-per-tick-dt wording is unchanged.
+**Amendment C14 (2026-12-20):** frozen ROS bridge contract — new §7.1 pins the
+bridge's ROS-side topic contract (names, message types, QoS per direction,
+incl. the new `ros/arlobot_msgs/Status` message), the stale/invalid-status
+representation, the overload/liveness rule, and the bridge contract test T1–T8
+folded into B2 acceptance. Pairs with protocol amendment v0.6 (bridge
+session/link rules: `flock`-failure policy, B6 teardown edge cases, reconnect
+policy — [arlobot-protocol-v0.md](arlobot-protocol-v0.md) §2, §3.2). Driven by
+independent architecture review of 2026-12-20; see
+[ADR-0020](../adr/0020-bridge-session-link-rules.md).
 **Scope:** repository layout, build topology, codegen pipeline, Python packaging,
 versioning/branching, CI gate, and the beads-ready milestone→issue breakdown for the
 clean-slate ArloBot core reimplementation in `/workspace`.
@@ -128,6 +137,10 @@ explicit user go-ahead.
 │   │   ├── cal/                      # capture procedure (cal-capture-v0)
 │   │   └── bridge/                   # ROS2 Humble node; rclpy imported lazily (CLI works ROS-free)
 │   └── tests/                        # pytest; bridge tests skip cleanly without rclpy
+│
+├── ros/
+│   └── arlobot_msgs/                 # minimal ament_cmake msg pkg (C14): msg/Status.msg;
+│                                     # built into the bridge image only; host dist stays ROS-free
 │
 ├── docker/
 │   ├── Dockerfile.bridge             # ros:humble-based bridge image
@@ -318,9 +331,58 @@ Suggested `bd` prefix: `ARLO`.
 
 | ID | Title | Dep | Acceptance criteria |
 |---|---|---|---|
-| B1 | Bridge core: flock, raw-COBS relay, link-loss zeroing | H0 | protocol §2: bridge holds flock, relays raw COBS frames over local TCP, session-blind relay; 500 ms link-loss → zero cmd_vel + status stale |
-| B2 | ROS2 Humble node | B1 | odom/status/cmd_vel topics + `/emergency_stop` std_msgs/Bool rising-edge→ESTOP (safety §8); rclpy lazy; tests run inside `ros:humble` Docker image (D11); bridge smoke test runs under the image's Python 3.10 against the installed `arlobot` dist (A7, 2026-12-20) |
-| B3 | Docker image + dev compose | B2 | `docker/compose.dev.yaml` runs sim + bridge; compose smoke: ROS cmd_vel → sim odom moves |
+| B1 | Bridge core: flock, raw-COBS relay, link-loss zeroing, reconnect | H0 | protocol §2: bridge holds flock, relays raw COBS frames over local TCP, session-blind relay; 500 ms link-loss → zero cmd_vel + status stale; flock-acquisition failure → immediate non-zero exit (v0.6 §2); transport-loss reconnect per v0.6 §3.2 (backoff 0.5→1→2 s cap 5 s, re-flock + re-HELLO + B6 re-apply, no replay) |
+| B2 | ROS2 Humble node | B1 | ROS contract §7.1 (topic names/types/QoS, stale representation, overload rule) + `/emergency_stop` std_msgs/Bool rising-edge→ESTOP (safety §8); bridge contract test T1–T8 (§7.1) green; rclpy lazy; tests run inside `ros:humble` Docker image (D11); bridge smoke test runs under the image's Python 3.10 against the installed `arlobot` dist (A7, 2026-12-20) |
+| B3 | Docker image + dev compose | B2 | `docker/compose.dev.yaml` runs sim + bridge; compose smoke: ROS cmd_vel → sim odom moves; image builds `ros/arlobot_msgs` (§7.1, C14) |
+
+#### 7.1 Bridge ROS contract (frozen — amendment C14, 2026-12-20)
+
+The bridge's ROS side of the link, previously name-only. Pairs with protocol
+v0.6 (§2 flock-failure policy, §3.2 B6 teardown edge cases + reconnect policy).
+
+**Topic contract:**
+
+| Topic | Dir (bridge view) | Type | QoS (Humble) | Notes |
+|---|---|---|---|---|
+| `cmd_vel` | subscribe | `geometry_msgs/Twist` | reliable, keep-last(10) (default profile) | interops with nav2/cmd_vel_mux out of the box |
+| `odom` | publish | `nav_msgs/Odometry` | reliable, keep-last(1) | 50 Hz cap (protocol §4 telem rates); keep-last(1) bounds subscriber queue latency to one sample (overload rule) |
+| `status` | publish | `arlobot_msgs/Status` (`u16 flags, u16 packet_number, u32 t_ms, bool stale`) | reliable, keep-last(1) | ≥ 1 Hz while a session is active (B6 floor); `flags` = STATUS flag bits verbatim |
+| `/emergency_stop` | subscribe | `std_msgs/Bool` | reliable, keep-last(1) | rising edge → `ESTOP`; held `true` sends nothing further; `false` never auto-clears (safety §8) |
+
+`arlobot_msgs` lives in `ros/arlobot_msgs/` (minimal ament_cmake package,
+`msg/Status.msg`), built into the bridge Docker image only; the `arlobot`
+Python dist stays ROS-free (rclpy lazy, D5/D11 unchanged).
+
+**Stale/invalid status representation:** on link loss (500 ms silence, protocol
+§3.2) the bridge **stops publishing `odom`**, continues publishing `status` at
+≥ 1 Hz with `stale=true` (bridge liveness stays observable), zeroes `cmd_vel`
+once, and ignores `cmd_vel` input until the link returns. STATUS fault bits
+(`estop_latched`, `nvm_error`, `fw_fault`, `cmd_timeout_active`) map verbatim
+onto `Status.flags` — the bridge never filters or reinterprets them (board-side
+behavior frozen in safety §5). Undecodable frames are not a ROS-side concern:
+decoder resync is pinned (protocol §1.2/§1.3, `resync_count`); the bridge
+surfaces only decoded STATUS.
+
+**Overload/liveness rule:** MCU-side telemetry caps (STATUS ≤ 50 Hz, ODOM ≤
+100 Hz) are the serial flow control — the bridge never requests more. Control/
+ACK traffic always outranks telemetry relay inside the bridge loop. If the
+bridge's own loop cannot meet its deadline it zeroes `cmd_vel` and marks stale
+(fail-safe — same observable state as link loss).
+
+**Bridge contract test (B2 acceptance; runs inside `ros:humble` against the
+sim; consolidates the protocol §3.2 B6 test requirement, the B2/B3 smokes, and
+the ROS-side mirror of safety §9 S12):**
+
+| # | Assertion |
+|---|---|
+| T1 | Subscriber-observed topic names/types/QoS match the table above |
+| T2 | `/emergency_stop` `false→true` → `ESTOP` on the link (sim-observed latch); held `true` sends nothing further; `false` is a no-op; release only via `ESTOP_CLEAR` (CLI) |
+| T3 | Kill sim mid-session → `cmd_vel` zeroed within 500 ms, `status.stale=true`, `odom` stops (protocol §3.2 B6 test req) |
+| T4 | All `telem.*`=0 → session raises `telem.status_hz ≥ 1` via live `CFG_SET`, never `CFG_SAVE`; normal teardown restores previous value |
+| T5 | SIGKILL the bridge → raised value persists live; next session re-reads and re-applies (v0.6 §3.2) |
+| T6 | Concurrent client changes `telem.status_hz` mid-session → teardown does not clobber it (v0.6 §3.2) |
+| T7 | Second bridge instance exits non-zero with "port busy — use --via-bridge"; flock released cleanly on exit (v0.6 §2) |
+| T8 | Drop sim transport → zero + stale, backoff retry; on return: flock + `HELLO` + B6 re-applied, board in IDLE per protocol §2.2, no stale `cmd_vel` replay (v0.6 §3.2) |
 
 ### M4 — PSoC5LP bring-up (no hardware; D11)
 
