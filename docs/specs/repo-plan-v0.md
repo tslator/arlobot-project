@@ -29,6 +29,12 @@ session/link rules: `flock`-failure policy, B6 teardown edge cases, reconnect
 policy — [arlobot-protocol-v0.md](arlobot-protocol-v0.md) §2, §3.2). Driven by
 independent architecture review of 2026-12-20; see
 [ADR-0020](../adr/0020-bridge-session-link-rules.md).
+**Amendment C15 (2026-12-20):** numeric pinning — the §7.1 overload/liveness
+rule's unquantified "own loop deadline" is pinned to **200 ms, non-configurable**
+(matching the frozen RAW-watchdog design value, inside the [50, 500] ms safe-stop
+envelope), with a stall-safe check rule and contract test T9 added. No other
+§7.1 content changes. Driven by independent architecture review follow-up of
+2026-12-20; see [ADR-0021](../adr/0021-bridge-loop-deadline.md).
 **Scope:** repository layout, build topology, codegen pipeline, Python packaging,
 versioning/branching, CI gate, and the beads-ready milestone→issue breakdown for the
 clean-slate ArloBot core reimplementation in `/workspace`.
@@ -332,7 +338,7 @@ Suggested `bd` prefix: `ARLO`.
 | ID | Title | Dep | Acceptance criteria |
 |---|---|---|---|
 | B1 | Bridge core: flock, raw-COBS relay, link-loss zeroing, reconnect | H0 | protocol §2: bridge holds flock, relays raw COBS frames over local TCP, session-blind relay; 500 ms link-loss → zero cmd_vel + status stale; flock-acquisition failure → immediate non-zero exit (v0.6 §2); transport-loss reconnect per v0.6 §3.2 (backoff 0.5→1→2 s cap 5 s, re-flock + re-HELLO + B6 re-apply, no replay) |
-| B2 | ROS2 Humble node | B1 | ROS contract §7.1 (topic names/types/QoS, stale representation, overload rule) + `/emergency_stop` std_msgs/Bool rising-edge→ESTOP (safety §8); bridge contract test T1–T8 (§7.1) green; rclpy lazy; tests run inside `ros:humble` Docker image (D11); bridge smoke test runs under the image's Python 3.10 against the installed `arlobot` dist (A7, 2026-12-20) |
+| B2 | ROS2 Humble node | B1 | ROS contract §7.1 (topic names/types/QoS, stale representation, overload rule) + `/emergency_stop` std_msgs/Bool rising-edge→ESTOP (safety §8); bridge contract test T1–T9 (§7.1) green; rclpy lazy; tests run inside `ros:humble` Docker image (D11); bridge smoke test runs under the image's Python 3.10 against the installed `arlobot` dist (A7, 2026-12-20) |
 | B3 | Docker image + dev compose | B2 | `docker/compose.dev.yaml` runs sim + bridge; compose smoke: ROS cmd_vel → sim odom moves; image builds `ros/arlobot_msgs` (§7.1, C14) |
 
 #### 7.1 Bridge ROS contract (frozen — amendment C14, 2026-12-20)
@@ -365,9 +371,16 @@ surfaces only decoded STATUS.
 
 **Overload/liveness rule:** MCU-side telemetry caps (STATUS ≤ 50 Hz, ODOM ≤
 100 Hz) are the serial flow control — the bridge never requests more. Control/
-ACK traffic always outranks telemetry relay inside the bridge loop. If the
-bridge's own loop cannot meet its deadline it zeroes `cmd_vel` and marks stale
-(fail-safe — same observable state as link loss).
+ACK traffic always outranks telemetry relay inside the bridge loop. **Bridge
+loop deadline (C15): 200 ms, non-configurable** — the same design value as the
+frozen RAW watchdog (safety §2), inside the [50, 500] ms safe-stop envelope used
+across the plan family. The deadline is checked at the **start of each loop
+iteration** against the previous iteration's wall time (a stalled loop cannot
+run its own timer, so the check rides the recovery path): on violation the
+bridge zeroes `cmd_vel` once, marks status stale, and does not resume
+forwarding until the link-loss recovery path has run (protocol §3.2 reconnect
+rules — no replay of buffered `cmd_vel`). Fail-safe: same observable state as
+link loss.
 
 **Bridge contract test (B2 acceptance; runs inside `ros:humble` against the
 sim; consolidates the protocol §3.2 B6 test requirement, the B2/B3 smokes, and
@@ -383,6 +396,7 @@ the ROS-side mirror of safety §9 S12):**
 | T6 | Concurrent client changes `telem.status_hz` mid-session → teardown does not clobber it (v0.6 §3.2) |
 | T7 | Second bridge instance exits non-zero with "port busy — use --via-bridge"; flock released cleanly on exit (v0.6 §2) |
 | T8 | Drop sim transport → zero + stale, backoff retry; on return: flock + `HELLO` + B6 re-applied, board in IDLE per protocol §2.2, no stale `cmd_vel` replay (v0.6 §3.2) |
+| T9 | Inject a 250 ms stall into the bridge loop → next iteration zeroes `cmd_vel` and sets `status.stale=true`; forwarding resumes only via the link-loss recovery path (C15) |
 
 ### M4 — PSoC5LP bring-up (no hardware; D11)
 
