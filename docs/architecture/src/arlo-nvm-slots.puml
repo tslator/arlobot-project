@@ -1,0 +1,47 @@
+@startuml arlo-nvm-slots
+' Data view — NVRAM slot map and commit/read rules.
+!include style.puml
+
+title ArloBot Core — NVRAM Slot Map & Commit Logic\ndata level: flash layout (nvram §1-§4); 2048 B, 16 B rows, erased = 0x00 [E72]
+
+rectangle "CY8C58LP NVRAM — emulated EEPROM (2048 B) [E72]" {
+  rectangle "config slot A @ 0x0000 [E74]" as CA {
+    rectangle "16 B header\nmagic fmt_version payload_size\nseq crc16 reserved [E75]" as HA
+    rectangle "76 B config payload [E76]" as PA
+  }
+  rectangle "config slot B @ 0x0100 [E74]" as CB
+  rectangle "cal slot A @ 0x0200 [E74]" as KA
+  rectangle "cal slot B @ 0x0300 [E74]" as KB
+}
+
+database "RAM image\nvolatile CFG_SET [E53]" as RAM
+
+rectangle "commit rule [E77]" as CR {
+  rectangle "target = non-VALID slot\n(lower-seq if both VALID);\nseq = max(valid) + 1;\nnever erase the only VALID copy" as WR
+  rectangle "boot loads highest-seq VALID slot\n(header crc + range-check) [E79]" as RD
+  rectangle "torn write -> that slot INVALID,\nprevious commit survives [E81]" as TORN
+}
+
+RAM --> CA : CFG_SAVE writes\n6 rows (config) [E73,E76]
+RAM --> CB
+RD --> RAM : boot load [E77]
+WR ..> CA
+WR ..> CB
+TORN ..> RD
+
+note bottom of KB
+  Slot states: ERASED / VALID / INVALID [E78]
+  Blob states: FACTORY / VALID / INVALID [E78]
+  No VALID + >=1 INVALID config slot ->
+  defaults + blob fault -> nvm_error [E83]
+  Cal blob INVALID -> identity fallback +
+  nvm_error; SET_MODE(PID/RAW) -> NACK(NVM_ERROR) [E84]
+  No reset during row write [E80]; row write 10/20 ms [E73]
+end note
+
+legend right
+|= Border |= Meaning |
+| solid | frozen-spec requirement (F) |
+| dashed | assumption (A) / unknown (U) |
+endlegend
+@enduml

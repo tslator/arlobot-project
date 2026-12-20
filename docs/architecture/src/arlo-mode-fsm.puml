@@ -1,0 +1,47 @@
+@startuml arlo-mode-fsm
+' Runtime / behavioral view — mode and fault state machine.
+!include style.puml
+
+title ArloBot Core — Mode & Fault State Machine\nbehavioral level: firmware operating states (protocol §5.2, safety §3-§5,§8)
+
+[*] --> IDLE : boot / reset\n(INVALID blob -> defaults + nvm_error [E83])
+
+IDLE --> PID : SET_MODE(PID) (0x11)\nNACK if ESTOP/NVM/FW_FAULT latched [E32,E44,E84,E50]
+IDLE --> RAW : SET_MODE(RAW)\ntwo-step arm: energizes on first\nnonzero RAW_MOTOR [E32,E34]
+
+PID --> IDLE : SET_MODE(IDLE) [E32]
+PID --> PID : no fresh CMD_VEL 2 s ->\nramp to zero + cmd_timeout_active (bit1) [E48]
+RAW --> IDLE : SET_MODE(IDLE)
+RAW --> IDLE : RAW watchdog 200 ms:\nno RAW_MOTOR/PING -> zero motors [E46]
+
+state ESTOP {
+  ESTOP : entry: relay cut + PWM center + latch [E43]
+  ESTOP : estop_latched (bit0) [E45]
+}
+IDLE --> ESTOP : ESTOP (0x12) [E33]
+PID --> ESTOP : ESTOP (0x12)
+RAW --> ESTOP : ESTOP (0x12)
+ESTOP --> IDLE : ESTOP_CLEAR (0x13 magic)\nno auto-restart [E44]
+
+state FAULT {
+  FAULT : entry: zero PWM + fw_fault (bit9) [E50]
+  FAULT : FAULT event sent (never ACKed) [E27]
+}
+IDLE --> FAULT : firmware-internal fault [E50]
+PID --> FAULT : firmware-internal fault
+RAW --> FAULT : firmware-internal fault
+FAULT --> IDLE : RESET (magic) / reboot\nlatched until RESET [E98]
+
+note right of ESTOP
+  ESTOP accepted in ALL modes
+  including IDLE (E33).
+  Mode entry while latched ->
+  NACK(ESTOP_ACTIVE) (E45).
+end note
+
+legend right
+|= Border |= Meaning |
+| solid | frozen-spec requirement (F) |
+| dashed | assumption (A) / unknown (U) |
+endlegend
+@enduml

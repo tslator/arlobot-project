@@ -1,0 +1,53 @@
+@startuml arlo-safety-layers
+' Cross-cutting safety view — six time-ordered layers.
+!include style.puml
+
+title ArloBot Core — Layered Safety Model (time-ordered)\ncross-cutting level: response layers (safety §1)
+
+rectangle "L1 — Bridge link-loss (500 ms) [E90,E91]" as L1 {
+  rectangle "host-side telemetry-silence detector:\nzero cmd_vel + status stale;\nneeds STATUS >= 1 Hz heartbeat (B6) [E91,E30]" as L1a
+}
+rectangle "L2 — PID cmd timeout (2 s) [E90,E92]" as L2 {
+  rectangle "no fresh CMD_VEL 2 s (tmo.cmd_s) ->\nramp to zero via accel limiter;\ncmd_timeout_active (bit1) [E92,E48]" as L2a
+}
+rectangle "L3 — RAW watchdog (200 ms) [E90,E93]" as L3 {
+  rectangle "no RAW_MOTOR/PING 200 ms ->\nzero motors -> IDLE;\nbound [50,500] ms (C5) [E93,E46,E103]" as L3a
+}
+rectangle "L4 — Loop-health monitor (~100 ms) [E90,E94]" as L4 {
+  rectangle "5 missed 50 Hz ticks -> fw_fault(loop_overrun)\n-> force IDLE + latch;\nsuspended during NVRAM commit [E94,E50]" as L4a
+}
+rectangle "L5 — PSoC WDT (200 ms) [E90,E95]" as L5 {
+  rectangle "reset mode (not interrupt), fed per superloop\ngated on control liveness -> warm reset,\nHW pin states, relay open [E95,E97]" as L5a
+}
+rectangle "L6 — Relay backstop (ms) [E90,E96]" as L6 {
+  rectangle "relay de-energized = motor power cut —\nphysical backstop independent of\nfirmware progress [E96]" as L6a
+}
+
+L1 -down-> L2 : host crash on ROS side\nnot caught / bridge itself dead
+L2 -down-> L3 : stream stalled in RAW mode
+L3 -down-> L4 : control task starved
+L4 -down-> L5 : firmware wedged (stops feeding)
+L5 -down-> L6 : reset pin states open the relay\n(physical cut regardless)
+
+note as NESTOP
+  ESTOP (0x12) in ALL modes -> relay cut +
+  PWM center + latch; ESTOP_CLEAR (magic)
+  is the only release (E33,E43,E44).
+  ROM bounds table guards the command path
+  at CFG_SET/save/load (E54) — a guard,
+  not a time-ordered layer.
+end note
+
+rectangle "Physical e-stop / motor-driver\ncurrent cutoff [E101,E102]" <<U>> as PHYS
+rectangle "S1-S18 sim test matrix\nproves each layer [E99]" as TESTS
+
+PHYS ..> L6 : out of scope pre-F4
+TESTS ..> L1
+TESTS ..> L5 : S5 fault injection proves\nthe WDT layer [E100]
+
+legend right
+|= Border |= Meaning |
+| solid | frozen-spec requirement (F) |
+| dashed | assumption (A) / unknown (U) |
+endlegend
+@enduml

@@ -1,0 +1,145 @@
+' ============================================================================
+' Shared style for the ArloBot Core architecture set (arlo-*.puml).
+' Renderer: PlantUML 1.2026.10, local CLI, smetana layout (no Graphviz).
+' Vendored locally; diagrams reference it as `!include style.puml`.
+' No remote includes (arch-plantuml).
+'
+' Grade legend convention (repeated in every diagram's legend):
+'   solid border  = frozen-spec requirement   (evidence grade F)
+'   dashed border = assumption (A) / unknown (U) — A/U is never drawn solid
+' Colour is always paired with the <<A>> / <<U>> stereotype text, never colour-only.
+' ============================================================================
+
+!pragma layout smetana
+
+skinparam defaultFontName "DejaVu Sans"
+skinparam defaultFontSize 12
+skinparam shadowing false
+skinparam roundCorner 8
+skinparam ArrowColor #445566
+skinparam ArrowFontSize 11
+skinparam LegendBorderColor #888888
+skinparam LegendBackgroundColor #FBFBFB
+skinparam TitleFontSize 16
+skinparam TitleFontStyle bold
+
+' ---- assumption <<A>> : dashed violet, tinted fill
+skinparam rectangle<<A>> {
+  BorderStyle dashed
+  BorderColor #7B68EE
+  BackgroundColor #F5F3FF
+}
+skinparam node<<A>> {
+  BorderStyle dashed
+  BorderColor #7B68EE
+  BackgroundColor #F5F3FF
+}
+skinparam artifact<<A>> {
+  BorderStyle dashed
+  BorderColor #7B68EE
+  BackgroundColor #F5F3FF
+}
+skinparam component<<A>> {
+  BorderStyle dashed
+  BorderColor #7B68EE
+  BackgroundColor #F5F3FF
+}
+skinparam database<<A>> {
+  BorderStyle dashed
+  BorderColor #7B68EE
+  BackgroundColor #F5F3FF
+}
+skinparam queue<<A>> {
+  BorderStyle dashed
+  BorderColor #7B68EE
+  BackgroundColor #F5F3FF
+}
+skinparam actor<<A>> {
+  BorderStyle dashed
+  BorderColor #7B68EE
+}
+skinparam agent<<A>> {
+  BorderStyle dashed
+  BorderColor #7B68EE
+  BackgroundColor #F5F3FF
+}
+skinparam participant<<A>> {
+  BorderStyle dashed
+  BorderColor #7B68EE
+  BackgroundColor #F5F3FF
+}
+skinparam state<<A>> {
+  BorderStyle dashed
+  BorderColor #7B68EE
+  BackgroundColor #F5F3FF
+}
+skinparam package<<A>> {
+  BorderStyle dashed
+  BorderColor #7B68EE
+}
+
+' ---- unknown <<U>> : dashed amber, tinted fill
+skinparam rectangle<<U>> {
+  BorderStyle dashed
+  BorderColor #D97706
+  BackgroundColor #FFF6E0
+}
+skinparam node<<U>> {
+  BorderStyle dashed
+  BorderColor #D97706
+  BackgroundColor #FFF6E0
+}
+skinparam artifact<<U>> {
+  BorderStyle dashed
+  BorderColor #D97706
+  BackgroundColor #FFF6E0
+}
+skinparam component<<U>> {
+  BorderStyle dashed
+  BorderColor #D97706
+  BackgroundColor #FFF6E0
+}
+skinparam database<<U>> {
+  BorderStyle dashed
+  BorderColor #D97706
+  BackgroundColor #FFF6E0
+}
+skinparam queue<<U>> {
+  BorderStyle dashed
+  BorderColor #D97706
+  BackgroundColor #FFF6E0
+}
+skinparam actor<<U>> {
+  BorderStyle dashed
+  BorderColor #D97706
+}
+skinparam agent<<U>> {
+  BorderStyle dashed
+  BorderColor #D97706
+  BackgroundColor #FFF6E0
+}
+skinparam participant<<U>> {
+  BorderStyle dashed
+  BorderColor #D97706
+  BackgroundColor #FFF6E0
+}
+skinparam state<<U>> {
+  BorderStyle dashed
+  BorderColor #D97706
+  BackgroundColor #FFF6E0
+}
+skinparam package<<U>> {
+  BorderStyle dashed
+  BorderColor #D97706
+}
+
+' ---- neutral groupings (subsystems / boundaries)
+skinparam package {
+  BorderColor #667788
+  BackgroundColor #F7F9FB
+  FontColor #334455
+}
+skinparam note {
+  BackgroundColor #FFFDE7
+  BorderColor #AAAAAA
+}

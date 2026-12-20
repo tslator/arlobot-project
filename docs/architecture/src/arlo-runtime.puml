@@ -1,0 +1,56 @@
+@startuml arlo-runtime
+' Runtime view — boot to first control tick, and the steady-state timing.
+' Sequence diagram: use --> for optional/deferred steps (dotted ..> unsupported here).
+!include style.puml
+
+title ArloBot Core — Runtime: boot, session start, steady state\nruntime level: processes and periodic tasks
+
+participant "Board / Sim board" as B
+participant "arlobot_core" as C
+participant "arlo CLI /\nbridge (host)" as H
+
+== Boot [E96,E97] ==
+B -> C : reset / power-on
+C -> C : read reset cause ->\nfw_fault(wdt_reset) if WDT [E97]
+C -> C : load newest valid config slot\n(ROM range-check) [E77,E79]
+C -> C : load newest valid cal slot [E77]
+C -> C : start HW watchdog feed loop\n(200 ms window, gated on control liveness) [E96]
+
+== Session start [E13] ==
+H -> C : HELLO (proto version)
+C -> H : HELLO_ACK (board_id, fw_maj/min/patch, caps) [E129,E130]
+note right of C
+  Pre-HELLO: only HELLO/PING accepted,
+  all other commands -> NACK(NOT_READY) (E13).
+end note
+
+== Steady state ==
+loop every control tick (50 Hz PID) [E48]
+  C -> C : PID step / RAW apply
+end
+loop telem.status_hz (bridge forces >= 1) [E30,E36]
+  C -> H : STATUS (0x20)
+end
+loop telem.odom_hz [E36]
+  C -> H : ODOM (0x21)
+end
+H -> C : RAW_MOTOR (20 Hz, never ACKed) [E34,E47]
+C --> H : ACK (100 ms rule) [E19,E22]
+H -> C : CFG_SAVE
+note right of C
+  Row write 10/20 ms ->
+  extended 500 ms ACK [E23,E73]
+end note
+C --> H : ACK (<= 500 ms)
+
+== Failure paths ==
+H -> C : link goes silent
+C -> C : RAW: zero motors -> IDLE at 200 ms [E46]\nPID: ramp to zero at 2 s [E48]
+H -> H : link loss at 500 ms ->\nzero cmd_vel + status stale [E24]
+
+legend right
+|= Border |= Meaning |
+| solid | frozen-spec requirement (F) |
+| dashed | assumption (A) / unknown (U) |
+endlegend
+@enduml

@@ -1,0 +1,55 @@
+@startuml arlo-modules
+' Logical / container view — how the target tree decomposes.
+!include style.puml
+
+title ArloBot Core — Logical / Container Decomposition\nstatic structure of the target tree (plan §2); one level: containers
+
+package "protocol/ (codegen source of truth) [E116]" {
+  artifact "protocol/spec.yaml\nmessages, config keys,\ncal schema [E116]" as YAML
+}
+
+package "firmware/" {
+  artifact "core/*.c\nmode FSM, control,\nprotocol, safety [E42,E51]" as COREC
+  artifact "gen/arlobot_codec.{h,c} (generated)\ncommit-only [E116,E117]" as GENC
+  artifact "ports/ (include-only)\nHW interface [E114]" as PORTS
+  artifact "adapters/sim/main.c\nSim board [E111]" as SIM
+  artifact "PSoC Creator project\nmanifest-copied [E119]" as PSOC
+}
+
+package "host/" {
+  artifact "arlo CLI\nhello | status | mode | cmd |\nestop | estop-clear | ping\ncal capture [E106]" as CLI
+  artifact "src/arlobot/gen/codec.py (generated) [E116,E117]" as HGEN
+  artifact "bridge/\nROS 2 Humble node [E108]" as BRIDGE
+}
+
+package "tools/" {
+  artifact "ci.sh (7-step gate) [E120]" as CI
+  artifact "sync_psoc_sources.py [E119]" as SYNC
+  artifact "check_codegen.py [E118]" as CHKCG
+}
+
+YAML --> GENC : codegen (PyYAML) [E117]
+YAML --> HGEN : codegen [E117]
+COREC --> GENC : compiled into
+COREC ..> PORTS : calls only via\nport interface [E114]
+COREC --> SIM : static lib\narlobot_core [E114]
+COREC ..> PSOC : manifest copy\n(bead F4) [E126]
+SYNC ..> PSOC
+CLI --> HGEN
+CLI ..> SIM : host link (TCP, TCP_NODELAY) [E16]
+CLI ..> BRIDGE : via bridge TCP relay\n(flock held by bridge) [E108,E110]
+BRIDGE ..> SIM : host link [E16]
+CHKCG --> YAML : regenerate +\ngit diff gate [E118]
+CI --> CHKCG : step 1
+
+note bottom of PORTS
+  Real PSoC port implementation is
+  deferred to bead F4 (E126).
+end note
+
+legend right
+|= Border |= Meaning |
+| solid | frozen-spec requirement (F) |
+| dashed | assumption (A) / unknown (U) |
+endlegend
+@enduml

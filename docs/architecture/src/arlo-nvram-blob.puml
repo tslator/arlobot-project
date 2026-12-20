@@ -1,0 +1,48 @@
+@startuml arlo-nvram-blob
+' Data view — slot header and payload byte layout.
+!include style.puml
+
+title ArloBot Core — Slot Header & Payload Layout\ndata level: on-flash byte structure (nvram §3, §5)
+
+rectangle "16 B slot header [E75]" {
+  rectangle "magic (u32, 4 B)\nCFG/CAL + version tag" as M
+  rectangle "fmt_version (u16, 2 B) [E128]" as FV
+  rectangle "payload_size (u16, 2 B)\nmust equal expected size" as PS
+  rectangle "seq (u32, 4 B)\nmonotonic commit number [E77]" as SQ
+  rectangle "crc16 (u16, 2 B)\nCCITT-FALSE over header 0..11\n+ payload [E86]" as CRC
+  rectangle "reserved (u16, 2 B)\n= 0x0000" as RS
+}
+
+rectangle "config payload = 76 B [E76]" as CFGP {
+  rectangle "19 × f32 in frozen key order:\npid.* kin.* lim.* tmo.* telem.*\n(keys per protocol §7) [E52,E87]" as CFGK
+  rectangle "ROM bounds enforced at CFG_SET,\nsave, AND load [E54,E79]" as ROMB
+}
+
+rectangle "cal payload = 134 B [E76]" as CALP {
+  rectangle "protocol §6 body verbatim:\nn_left, n_right, reserved ×2,\n4 × i16[16] arrays, table_crc [E57,E87]" as PTS
+  rectangle "validator: pwm in [1500,2000],\ncps in [0,8000], strict monotonic [E58,E59]" as VAL
+}
+
+rectangle "payload layouts frozen:\nconfig = 19 × f32 in §7 key order;\ncal = §6 verbatim (one codec for\nwire and NVRAM) [E87]" as OFF
+
+M -right-> FV
+FV -right-> PS
+PS -right-> SQ
+SQ -right-> CRC
+CRC -right-> RS
+SQ ..> CFGP : header precedes
+CFGP ..> CALP : alternative payload
+
+note bottom of OFF
+  Sizes are frozen (76 B / 134 B);
+  key order IS the config schema —
+  reordering keys bumps fmt_version;
+  no auto-migration in v0 [E88].
+end note
+
+legend right
+|= Border |= Meaning |
+| solid | frozen-spec requirement (F) |
+| dashed | assumption (A) / unknown (U) |
+endlegend
+@enduml

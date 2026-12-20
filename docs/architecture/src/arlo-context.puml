@@ -1,0 +1,40 @@
+@startuml arlo-context
+' Context (C4 L1) — what ArloBot Core is and what it talks to.
+' Plain-rectangle C4 variant: macro library not vendored (see index tooling record).
+!include style.puml
+
+title ArloBot Core — System Context (C4 L1)\nnew implementation only; no arlobot_freesoc detail
+
+left to right direction
+
+rectangle "ArloBot Core\n(firmware + host tools)" as CORE #D6EAF8 {
+  rectangle "Board firmware\n(arlobot_core on CY8C58LP) [E1,E72]" as FW
+  rectangle "Sim board\n(board_id 0x51C7_0001) [E15,E111]" as SIM
+  rectangle "arlo console CLI\nPython >= 3.10 [E106,E107]" as CLI
+  rectangle "ROS 2 bridge [E108]" as BR
+}
+
+actor "Operator\n(student / hobbyist) [E4]" <<A>> as OP
+rectangle "ROS 2 Humble\nsubscriber [E5]" as ROS
+rectangle "PSoC Creator\n(Cypress IDE) [E6]" as CREATOR
+rectangle "CY8C58LP hardware\n+ motor rig [E8]" as HW
+database "CY8C58LP NVRAM\n2048 B emulated EEPROM [E72]" as NVRAM
+rectangle "docker compose dev loop\nsim + bridge [E124]" as DEV
+
+OP --> CLI : commands, ESTOP
+CLI --> FW : host link\nUSB CDC / TCP, nominal 1 Mbps [E12]
+CLI ..> SIM : same framing over TCP\n(TCP_NODELAY, dev) [E16]
+BR --> ROS : cmd_vel / odom / status
+BR --> FW : host link\nUSB CDC (flock held) [E12,E110]
+FW --> NVRAM : config + cal slots [E74]
+CREATOR ..> FW : on-target build\n(deferred to bead F4) [E126]
+FW ..> HW : real motors\n(deferred to bead F4) [E3,E8]
+DEV --> SIM
+DEV --> BR
+
+legend right
+|= Border |= Meaning |
+| solid | frozen-spec requirement (F) |
+| dashed | assumption (A) / unknown (U) |
+endlegend
+@enduml

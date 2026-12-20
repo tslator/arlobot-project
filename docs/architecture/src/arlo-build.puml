@@ -1,0 +1,40 @@
+@startuml arlo-build
+' Development view — build topology and the CI gate.
+!include style.puml
+
+title ArloBot Core — Build, Codegen & CI Gate\ndevelopment level: build graph and gates (plan §3)
+
+artifact "protocol/spec.yaml [E116]" as YAML
+artifact "firmware/gen/arlobot_codec.{h,c} +\nhost/src/arlobot/gen/codec.py\n(committed, ADR-0010) [E116,E117]" as GEN
+
+rectangle "CMake (host) [E114]" {
+  artifact "arlobot_core.a\n-std=c11 -Wall -Wextra -Werror\nno libm [E115,E51]" as CORE
+  artifact "arlobot_sim [E114]" as SIM
+  artifact "unit tests\nUnity + CMock (vendored) [E122]" as UT
+}
+
+rectangle "tools/ci.sh — THE gate (7 steps) [E120]" as CI {
+  rectangle "1 codegen regen-diff | 2 sync --check\n3 cmake + build + ctest (gcc & clang)\n4 pytest host/ | 5 sim smoke\n6 cal-capture headless | 7 ruff+black+clang-format [E121]" as STEPS
+}
+
+artifact "PSoC Creator project\nmanifest copy (bead F4) [E119,E126]" as PSOC
+rectangle "docker compose dev loop\nsim + bridge [E124]" as DEV
+rectangle "trunk milestone tags\nm1-sim-e2e .. m5-parity [E123]" as TAGS
+
+YAML --> GEN : codegen (PyYAML)
+GEN --> CORE
+CORE --> SIM
+CORE --> UT
+SIM --> UT : integration
+UT --> CI
+SIM --> CI
+CI --> TAGS : milestones cut on green trunk [E123]
+CI ..> PSOC : sync check only\n(no on-target build) [E126]
+DEV --> SIM
+
+legend right
+|= Border |= Meaning |
+| solid | frozen-spec requirement (F) |
+| dashed | assumption (A) / unknown (U) |
+endlegend
+@enduml

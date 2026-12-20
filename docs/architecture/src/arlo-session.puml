@@ -1,0 +1,48 @@
+@startuml arlo-session
+' Data / protocol view — session handshake and reliable exchange.
+!include style.puml
+
+title ArloBot Core — Link Session & Reliability\nprotocol level: one host<->board session (protocol §2-§3)
+
+participant "Host\n(arlo CLI / bridge)" as H
+participant "Board / Sim board" as B
+
+== HELLO gate [E13] ==
+H -> B : HELLO {proto_ver} (seq 0)
+B --> H : HELLO_ACK {board_id, fw_maj/min/patch, caps} [E129,E130]
+note over H, B
+  Before HELLO: only HELLO/PING accepted,
+  all other commands -> NACK(NOT_READY) (E13).
+  Major version mismatch -> session refused (E127).
+end note
+
+== Reliable exchange (window = 1) [E17,E18] ==
+H -> B : CFG_SET (seq n)
+B --> H : ACK {ref_id, ref_seq n} [E20]
+H -> B : CMD_VEL while in IDLE (seq n+1)
+B --> H : NACK {err 3 WRONG_MODE} (seq n+1) [E21]
+
+== Timeout & retry [E22] ==
+H -> B : CFG_SAVE (seq m)
+note right of B
+  NVRAM row write 10/20 ms (E73)
+  -> extended ACK timeout 500 ms (E23)
+end note
+B --> H : ACK (within 500 ms)
+... 100 ms timeout, retransmit x3, then report link fault (E22) ...
+
+== Fire-and-forget [E19,E27] ==
+H -> B : RAW_MOTOR (20 Hz, never ACKed) [E47]
+B -> H : FAULT event (never ACKed) [E27]
+
+== Link loss [E24,E25] ==
+B -> B : RAW: watchdog 200 ms -> zero motors -> IDLE [E46]
+H -> H : 500 ms silence -> bridge zeroes cmd_vel,\nmarks status stale (E24,E25)
+H -> B : HELLO (re-send takes control, sim C7) [E26]
+
+legend right
+|= Border |= Meaning |
+| solid | frozen-spec requirement (F) |
+| dashed | assumption (A) / unknown (U) |
+endlegend
+@enduml
