@@ -44,6 +44,17 @@ semantics. Formulas only — no golden numeric test vectors in the spec (explici
 decision; vectors live in the test suite). No framing, message, key, or
 error-code changes. Driven by independent architecture review of 2026-12-20; see
 [ADR-0019](../adr/0019-odom-model-frozen-midpoint.md).
+**Amendment v0.6 (2026-12-20):** additive — bridge session/link rules on the
+host side of the link, previously unspecified: `flock` acquisition failure at
+bridge startup is terminal (§2); link-loss **reconnect policy** — zero + stale,
+bounded backoff, re-`flock` + re-`HELLO` + B6 re-application, no replay (§3.2);
+and B6 **teardown edge cases** — abnormal teardown persists the raised live
+`telem.status_hz` until board reset (accepted; next session re-applies), and
+restore-on-teardown carries a concurrent-modification guard (§3.2). No framing,
+message, key, or error-code changes; MCU-side behavior is untouched — repeated-
+`HELLO` semantics of §2.2 already make the reconnect landing safe. Driven by
+independent architecture review of 2026-12-20; see
+[ADR-0020](../adr/0020-bridge-session-link-rules.md).
 **Provenance:** open-item-1 discussion brief reconstructed 2026-12-20 (C4) — see `open-item-1-protocol-brief.md`.
 **Scope:** communication between the ArloBot MCU firmware core and host-side tools
 (ROS2 bridge, console/calibration CLI). Firmware update is **out of scope**
@@ -148,7 +159,11 @@ All three CRC16 uses — the frame `crc16` (§1.1/§1.2), the cal-table
   `0x51C7_0001` (C1, 2026-12-20: a valid u32 fixed sim constant chosen by this
   plan, not derived from a real PSoC ID; replaces the previously invalid literal).
 - Host-side port ownership: the bridge holds an `flock` on the serial device;
-  a direct-connect CLI fails with "port busy — use --via-bridge". The bridge
+  a direct-connect CLI fails with "port busy — use --via-bridge". **`flock`
+  acquisition failure at bridge startup is terminal (v0.6):** the bridge exits
+  immediately with a non-zero exit code and the same "port busy — use
+  --via-bridge" diagnostic — no silent retry loop; restart is the operator's
+  or supervisor's call. The bridge
   relays **raw COBS frames** to console clients over a local TCP socket; the
   MCU remains session-blind. Sim allows multiple TCP clients: control transfers
   atomically to the client that most recently completed `HELLO` (C7, 2026-12-20);
@@ -227,6 +242,7 @@ command. All commands are idempotent (absolute setpoints/writes), so retry is sa
 | PID command timeout | 2.0 s (config key `tmo.cmd_s`) → ramp command to zero through accel limiter | MCU |
 | Byte-gap decoder flush | 50 ms | both |
 | Host link-loss detection | no telemetry for 500 ms → bridge zeroes `cmd_vel`, marks status stale | host |
+| Transport reconnect backoff (v0.6) | 0.5 s → 1 s → 2 s, cap 5 s; re-`flock` + re-`HELLO` + B6 re-apply on return | host |
 
 **B6 (2026-12-20) — link-loss detection with telemetry disabled.** Every
 `telem.*` key may legitimately be `0` (off), which would silence the 500 ms
@@ -246,6 +262,30 @@ detector change). *Test requirement (bridge beads, repo-plan B1/B2):* with
 all `telem.*` keys set to 0, starting a bridge session must raise
 `telem.status_hz` to ≥ 1, and killing the sim mid-session must still
 trigger the 500 ms link-loss zeroing of `cmd_vel`.
+
+**B6 teardown edge cases (v0.6).** Two cases the original B6 rule left open:
+
+- **Abnormal teardown.** If the bridge dies before restoring (crash, `SIGKILL`),
+  the raised live `telem.status_hz ≥ 1` persists until board reset. Ruled:
+  **accepted** — a 1 Hz live telemetry rate is harmless, never persisted (B6
+  never sends `CFG_SAVE`), and the next bridge session re-reads the live config
+  at `HELLO` time and re-applies B6 as normal. No special recovery path exists.
+- **Concurrent-modification guard.** Restore-on-teardown writes back the bridge's
+  saved previous value **only if** the live value still equals the value the
+  bridge set during the session. If another client changed `telem.status_hz`
+  mid-session, the third-party value is left untouched and the bridge logs the
+  divergence. A teardown must never clobber a value the bridge did not own.
+
+**Link-loss and reconnect policy (v0.6).** Serial device loss (USB unplug) or
+transport error is observed identically to link loss: the bridge zeroes
+`cmd_vel` and marks status stale (row above). Afterwards the bridge retries the
+transport with **bounded backoff: 0.5 s → 1 s → 2 s, capped at 5 s**, until the
+port returns. On reconnect the bridge **must** re-acquire the `flock`, re-run
+`HELLO`, and re-apply B6; the repeated-`HELLO` semantics of §2.2 apply, so the
+board lands in IDLE — the safe landing state after a link drop. A pre-drop
+session is never resumed and buffered `cmd_vel` is never replayed. While
+disconnected the bridge publishes no fresh telemetry on the ROS side (see
+repo-plan §7.1 for the stale representation).
 
 ### 3.3 Unknown message IDs
 
@@ -606,6 +646,12 @@ Unknown key → `NACK(BAD_PAYLOAD)`. Out-of-range value (e.g. rate above cap) �
   other `CFG_*` keys) is unchanged across a repeated `HELLO`; (d) a `CFG_SAVE` in
   flight completes with read-back verify and its ACK before `HELLO_ACK` is emitted;
   (e) a `HELLO` rejected on major mismatch produces none of the §2.2 effects.
+- Bridge session conformance (v0.6): the host test suite must cover the §3.2
+  teardown edge cases and reconnect policy — abnormal teardown (raised value
+  persists live, next session re-applies), the concurrent-modification restore
+  guard, and reconnect (zero + stale, backoff, re-`flock` + re-`HELLO` → board
+  IDLE per §2.2, no `cmd_vel` replay). Acceptance hook: repo-plan §7.1 bridge
+  contract tests T4–T6, T8.
 
 ## 9. Timing summary
 
@@ -617,6 +663,7 @@ Unknown key → `NACK(BAD_PAYLOAD)`. Out-of-range value (e.g. rate above cap) �
 | PID cmd timeout | 2 s (configurable) |
 | Decoder byte-gap flush | 50 ms |
 | Host link-loss (bridge zeroes cmd_vel) | 500 ms |
+| Transport reconnect backoff (v0.6) | 0.5 s → 1 s → 2 s, cap 5 s |
 | Telemetry `t_ms` | u32 ms since boot, wrap-safe delta math |
 
 ## 10. Explicitly out of scope (v0)
