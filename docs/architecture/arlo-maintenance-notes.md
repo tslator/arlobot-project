@@ -47,6 +47,7 @@ policy ([E133]–[E136]).
 | [E101] | Physical e-stop button / hardware interlock | **F4 hardware requirement R1 (C12)** — verify ≤ 100 ms independent isolation or classify it UNSAFE / CREWED USE PROHIBITED ([ADR-0017](../adr/0017-f4-hardware-safety-requirements.md), safety §8.1) | [safety](arlo-safety.md) |
 | [E102] | Motor-driver-level overcurrent cutoff | **F4 hardware requirement R2 (C12)** — verify the measured cutoff/thermal behavior and 125%-load trip within 100 ms; unresolved R2 needs approved operational disposition (safety §8.1) | [safety](arlo-safety.md) |
 | [E105] | Fault-log persistence across resets | Latches live in RAM only and `RESET` clears them (safety §5); an NVRAM fault log would need a spec amendment | [safety](arlo-safety.md), [nvram](arlo-nvram.md) |
+| [E142] | Robot deployment topology — onboard SBC (option A) vs. off-board host laptop | [ADR-0025](../adr/0025-robot-deployment-topology.md): **B assumed** (host laptop, USB, M1–M4 + F4 rig), **A open** with named criteria (battery budget, WiFi control-path acceptability vs frozen timers, SBC imaging ownership, F4-rig impact), **C rejected for now**; decide in the F4 timeframe | [deployment](arlo-deployment.md), [ADR-0025](../adr/0025-robot-deployment-topology.md) |
 
 ## 3. Accepted-risk register (stamped spec amendments)
 

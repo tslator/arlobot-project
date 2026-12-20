@@ -42,6 +42,7 @@ set describes the frozen design ahead of the first commit).
 |---|---|---|
 | [arlo-overview.md](arlo-overview.md) | Context (C4 L1) | What ArloBot Core is, who operates it, what external systems it talks to, over what links |
 | [arlo-modules.md](arlo-modules.md) | Logical / container | How the firmware core, sim, host tools, bridge, and codegen decompose, and where each behavior lives |
+| [arlo-deployment.md](arlo-deployment.md) | Deployment | On which machine each process runs, over which network, and who owns the MCU link — sim/dev loop vs. physical robot ([ADR-0025](../adr/0025-robot-deployment-topology.md)) |
 | [arlo-runtime.md](arlo-runtime.md) | Runtime | What runs when: boot, session start, control ticks, watchdogs, timing budgets |
 | [arlo-state-machines.md](arlo-state-machines.md) | Runtime / behavioral | Which modes and fault states exist and what moves the board between them |
 | [arlo-protocols.md](arlo-protocols.md) | Data / protocol | Framing, session handshake, message classes, ACK/timeout rules on the link |
@@ -50,6 +51,20 @@ set describes the frozen design ahead of the first commit).
 | [arlo-development.md](arlo-development.md) | Development | Build topology, codegen, tests, the CI gate, versioning and milestones |
 | [arlo-maintenance-notes.md](arlo-maintenance-notes.md) | — | Maintenance-critical findings, hazards, and open questions |
 | [arlo-evidence.md](arlo-evidence.md) | — | Evidence ledger: facts, assumptions, unknowns with spec citations |
+| [arlo-traceability.md](arlo-traceability.md) | — | Trace chains for the highest-risk behaviors: spec section → component design → plan bead → test → evidence class (sim / F3 / F4) |
+
+### Component designs ([`docs/design/`](../design/))
+
+Nine-section derived design docs (purpose/scope · responsibilities ·
+decomposition · interfaces · behavior/concurrency · error/safety · resources ·
+verification · unresolved decisions):
+
+| Design | Component |
+|---|---|
+| [mcu-firmware.md](../design/mcu-firmware.md) | `arlobot_core` + port seam + sim/PSoC adapters |
+| [host-link-cli-cal.md](../design/host-link-cli-cal.md) | link client, `arlo` console, `arlo cal capture` |
+| [ros-bridge-deployment.md](../design/ros-bridge-deployment.md) | ROS 2 bridge node, `arlobot_msgs`, container/deployment runtime |
+| [protocol-shared-data.md](../design/protocol-shared-data.md) | `protocol/spec.yaml` codegen pipeline, vectors parity, versioning, shared blob codec |
 
 ## Shared glossary (names used identically across all views)
 
@@ -141,7 +156,9 @@ Done-criteria for this set (`arch-acceptance-criteria`):
       [arlo-evidence.md](arlo-evidence.md); A/U rows drawn dashed.
       *(Re-checked 2026-12-20 after the set-wide repair: the ledger was fully
       re-derived from the frozen specs and all nine `.puml` sources were
-      reworked against it; pre-correction elements no longer appear.)*
+      reworked against it; pre-correction elements no longer appear. The
+      deployment view added the tenth source, derived against the same
+      ledger.)*
 - [x] Legend in every diagram: solid = frozen-spec requirement, dashed =
       assumption/unknown; color paired with stereotype, never color-only.
 - [x] Parse gate passes: `plantuml -checkonly src/arlo-*.puml` (via

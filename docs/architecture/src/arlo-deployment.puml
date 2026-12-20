@@ -1,0 +1,64 @@
+@startuml arlo-deployment
+' Deployment view — which process runs on which machine, over which network,
+' and who owns the MCU link. Sim/dev loop is frozen (plan D11, §7.1); the
+' physical-robot views follow ADR-0025 (B assumed, A open, C rejected).
+!include style.puml
+
+title ArloBot Core — Deployment\nsim/dev loop (frozen) · robot B off-board host (assumed) · robot A onboard SBC (open)
+
+left to right direction
+
+package "Sim / dev loop — frozen [E124]" as P0 {
+  node "Dev host\n(Linux + Docker) [E124]" as DH {
+    artifact "arlobot_sim\n(--tcp, TCP_NODELAY) [E16]" as SIM
+    artifact "ROS 2 bridge\n(ros:humble image) [E5,E108]" as B0
+    artifact "ROS 2 graph\ncmd_vel / odom / status [E136]" as R0
+    artifact "arlo CLI / arlo cal\n(ROS-free dist) [E106]" as C0
+  }
+  C0 --> SIM : TCP link
+  B0 --> SIM : TCP link
+  B0 --> R0 : topics (§7.1)
+}
+
+package "Robot — Option B: off-board host\nassumed for M1–M4 + F4 rig [E141]" as PB <<A>> {
+  node "Robot\n(CY8C58LP + motor rig) [E8]" as RB {
+    artifact "arlobot_core\n(USB CDC device) [E12]" as FWB
+  }
+  node "Host laptop\n(Linux) [E141]" as HB <<A>> {
+    artifact "ROS 2 bridge\n(flock holder) [E110]" as BB
+    artifact "arlo CLI / arlo cal" as CB
+    artifact "ROS 2 graph" as RB2
+  }
+  FWB <-down-> BB : USB CDC\nflock held (terminal on busy)
+  CB ..> BB : --via-bridge relay\n(port busy path, §2)
+  CB ..> FWB : direct USB\nonly when bridge down
+  BB --> RB2 : topics (§7.1)
+}
+
+package "Robot — Option A: onboard SBC\nOPEN decision, criteria in ADR-0025 [E142]" as PA <<U>> {
+  node "Robot\n(CY8C58LP + motor rig)" as RA {
+    artifact "arlobot_core\n(USB CDC device) [E12]" as FWA
+    node "Onboard SBC\n(power + boot order open)" as SB <<U>> {
+      artifact "ROS 2 bridge\n(flock holder)" as BA
+      artifact "ROS 2 graph" as RA2
+    }
+  }
+  node "Lab / fleet network\n(WiFi — control-path\nacceptability open)" as NET <<U>>
+  FWA <-down-> BA : USB CDC on SBC\nflock held
+  BA ..> NET : cmd_vel / odom / status\n(WiFi jitter vs frozen timers)
+}
+
+note bottom of PA
+  Option C (network-attached MCU, TCP over radio)
+  rejected for now: radio hop in the safety-relevant
+  control path (ADR-0025 decision 3).
+  Invariant everywhere: one flock link owner;
+  ADR-0020 session rules unchanged.
+end note
+
+legend right
+|= Border |= Meaning |
+| solid | frozen-spec requirement (F) |
+| dashed | assumption (A) / unknown (U) |
+endlegend
+@enduml

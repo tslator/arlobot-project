@@ -51,7 +51,7 @@ passes if the rail drops for any reason, and V2 only samples mid-write
 windows. That is the same class of soft gate C17 closed for the WDT
 ("verified math" → measured timeout, V4).
 
-## Decision (proposed)
+## Decision
 
 1. **Freeze the LVD configuration itself (new — review concern 1).** C18
    amends safety §2 to name the mechanism and the threshold, not just the
@@ -60,7 +60,7 @@ windows. That is the same class of soft gate C17 closed for the WDT
    - Mechanism: **DLVI on VDDD** (the PSoC digital supply rail), interrupt
      output enabled, reset output **not** enabled.
    - Threshold: `LVI_D_SEL = 0101b` — trip window **2.87 / 2.95 / 3.04 V
-     (min / typ / max, datasheet Table 11-73)** — proposed for a nominal
+     (min / typ / max, datasheet Table 11-73)** — selected for a nominal
      3.3 V VDDD. Selection constraints, both of which the frozen code must
      satisfy: (a) above the 2.0 V brown-out-detect floor (datasheet §11.8.1,
      regulated mode); (b) far enough below the nominal VDDD that normal
@@ -76,7 +76,7 @@ windows. That is the same class of soft gate C17 closed for the WDT
      voltages, Table 11-71) — see concern 6 below.
 
 2. **Add §8.2 item V6 — LVD configuration and behavior (this doc §2;
-   nvram §4 req. 7).** Proposed table row, copy-ready for the C18 stamp:
+   nvram §4 req. 7).** Table row as stamped into safety §8.2 by C18:
 
    > | V6 | LVD configuration and behavior (§2 frozen DLVI config; nvram §4 req. 7) |
    > With the board in an active mode and the motor rail energized, ramp the

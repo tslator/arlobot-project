@@ -26,6 +26,8 @@ the same IDs.
 | E6 | Cypress/PSoC Creator 4.x (Windows-only) is an external tool dependency for on-target builds | F | plan §3.2, D2 |
 | E7 | Datasheet (CY8C58LP, 001-84932 Rev *O) is the hardware ground truth for flash/NVRAM facts | F | nvram §1 (A1) |
 | E8 | Physical board / motor rig is out of scope until bead F4 | F | plan §7 F4, §8, ADR-0011 |
+| E141 | Deployment (M1–M4 and the F4 rig): **off-board host** — one Linux host runs bridge + CLI, USB CDC to the PSoC, ROS graph on the host, single `flock` link owner; the compose dev loop is its sim analog | A | ADR-0025 (decision 1); plan D11, §7.1; protocol §2 |
+| E142 | **Onboard-SBC deployment is an open decision**: intended operational target, deferred to the F4 timeframe; criteria named in ADR-0025 (battery budget, WiFi control-path acceptability, SBC imaging ownership, F4 rig impact); network-attached-MCU (TCP over radio) rejected for now — radio hop in the control path | U | ADR-0025 (decisions 2–3) |
 
 ## Transport and framing
 
@@ -222,13 +224,15 @@ diagrams mark those elements with dashed borders and the `<<A>>` / `<<U>>`
 stereotypes. Summary:
 
 - **Assumptions (A):** E4 (operator persona),
-  E131 (single-threaded superloop execution model) — plausible, derived from
-  spec intent, but not literally stated.
+  E131 (single-threaded superloop execution model),
+  E141 (off-board-host deployment assumed for M1–M4/F4 rig) — plausible,
+  derived from spec intent, but not literally stated.
 - **Unknowns (U):** E71 (deadband temperature drift), E101 (physical e-stop
   interlock), E102 (motor-driver overcurrent cutoff), E105 (fault log
   persistence) — deferred by the specs (mostly to bead F4 / hardware bring-up)
   or not addressed. E101/E102 are **F4 hardware requirements** (R1/R2) per the
-  C12 amendment [E132], not optional enhancements.
+  C12 amendment [E132], not optional enhancements. E142 (onboard-SBC
+  deployment decision) is open with named criteria per ADR-0025.
 - **Tombstones:** E14 (`link_epoch` — fabricated) and E39 (`WDT_TEST` —
   fabricated) carry no grade; each row records the correct spec fact instead.
 
