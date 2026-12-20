@@ -54,8 +54,8 @@ are `NACK(BUSY)` until they re-send `HELLO` [E26].
 
 The core is a single-threaded superloop on the board: control tick, link RX,
 watchdog feeding, and NVRAM writes are sequential steps — there is no
-preemption inside the core (**assumption**: implied by the frozen specs'
-single-loop timing budgets; not stated as a requirement). NVRAM row writes
+preemption inside the core (**assumption** [E131]: implied by the frozen
+specs' single-loop timing budgets; not stated as a requirement). NVRAM row writes
 (10 ms typ / 20 ms max) block the loop, which is exactly why the two save
 commands got the 500 ms ACK timeout [E23], [E73]. A reset must never occur
 during a row write [E80].
