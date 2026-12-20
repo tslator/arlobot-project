@@ -1,0 +1,453 @@
+> **Provenance** — Kind: `frozen-spec` · Imported 2026-12-20 from the planning workspace
+> (`/app/.opencode/plan/arlobot-protocol-v0.md`) into this repository as the source of truth.
+> Change rule: this document is edited only through a stamped amendment recorded here
+> and as an ADR in [`../adr/`](../adr/) — see [ADR-0016](../adr/0016-spec-change-process.md).
+> Set index: [docs/README.md](../README.md).
+
+# ArloBot Link Protocol — v0 (Frozen)
+
+**Status:** frozen design, agreed 2026-12-19 across four review rounds.
+**Amendment v0.1 (2026-12-19):** additive timeout clarification only — extended ACK
+timeout (500 ms) for `CFG_SAVE`/`CAL_WRITE_TABLE`, driven by the PSoC 5LP datasheet
+row-write budget (see `nvram-blob-v0.md` §4). No framing, message, or semantics change.
+**Amendment v0.2 (2026-12-20):** safety surface — STATUS flags bit9
+(`fw_fault`), new 0x5x-class messages 0x50 `FAULT` / 0x51 `FAULT_GET` with event-driven
+send policy, error code 11 (`FW_FAULT`), driven by `safety-v0.md` §5; plus one semantic
+correction — `ESTOP` (0x12) is accepted in **all** modes including IDLE (§5.2;
+`safety-v0.md` §8: `ESTOP` in IDLE latches), so `NACK(WRONG_MODE)` never applies to
+`ESTOP`; plus MCU-side `HELLO` version-mismatch behavior — `NACK(VERSION_MISMATCH)`
+(err 9) on major mismatch, minor mismatch never rejects (§2, §2.1). No framing or key
+changes.
+**Amendment v0.3 (2026-12-20):** additive parameter pinning only — the unspecified
+"CRC16-CCITT" is pinned to **CRC-16/CCITT-FALSE** (poly 0x1021, init 0xFFFF, refin
+false, refout false, xorout 0x0000) with a known-answer test in new §1.4; §6 and
+`nvram-blob-v0.md` §3 reference it. No framing or semantics change for codecs already
+using this variant.
+**Provenance:** open-item-1 discussion brief reconstructed 2026-12-20 (C4) — see `open-item-1-protocol-brief.md`.
+**Scope:** communication between the ArloBot MCU firmware core and host-side tools
+(ROS2 bridge, console/calibration CLI). Firmware update is **out of scope**
+(PSoC programmer only).
+**Supersedes:** the I²C register-map interface of `arlobot_freesoc` (reference, read-only).
+
+Implementation home: `protocol/spec.yaml` (codegen source of truth) will be generated
+from this document during the implementation phase.
+
+Companion frozen doc: `nvram-blob-v0.md` (NVRAM blob design, agreed 2026-12-19).
+Its §10 records the agreed interpretations of `nvm_error`, `caps` bit1, `CFG_LOAD`,
+save-ACK timing, and `NVM_ERASE` scope on the messages defined here. The only
+protocol change it forced is the v0.1 save-ACK-timeout clarification above; the v0.2
+safety additive surface above comes from `safety-v0.md`, not from this companion doc.
+
+---
+
+## 1. Transport & wire layer
+
+| Property | Value |
+|---|---|
+| Physical transport | USB CDC virtual COM (hardware) or TCP socket (sim) |
+| Nominal baud | 1 Mbps (CDC-ignored; framing is baud-independent) |
+| Flow control | None. MCU TX policy: **drop-oldest telemetry, never block control replies** |
+| Framing | COBS-encoded payload, terminated by `0x00` delimiter |
+| Integrity | **CRC-16/CCITT-FALSE** over the payload (pre-COBS), appended to payload — exact parameters pinned in §1.4 |
+| Max payload | **160 bytes** (post-CRC, pre-COBS) |
+| Byte order | Little-endian integers; IEEE-754 float32 |
+
+### 1.1 Frame layout
+
+```
+COBS( msg_id | seq | body… | crc16 ) 0x00
+ └── crc16 = CRC-16/CCITT-FALSE over (msg_id | seq | body) — parameters §1.4
+```
+
+### 1.2 Envelope
+
+| Offset | Field | Type | Notes |
+|---|---|---|---|
+| 0 | `msg_id` | u8 | see §4 |
+| 1 | `seq` | u8 | host commands: free-running counter (wraps); telemetry: 0 (unused) |
+| 2..N-3 | `body` | per-message | |
+| N-2..N-1 | `crc16` | u16 LE | |
+
+### 1.3 Desync recovery
+
+Either side, on **CRC failure, delimiter flood, or byte gap > 50 ms**:
+flush the COBS decoder, discard any partial frame, resync on the next `0x00`.
+No re-handshake is required (telemetry is stateless; commands are idempotent).
+MCU increments `resync_count` and sets `resynced` flag in STATUS (§5.1).
+
+**TCP_NODELAY requirement (B7, 2026-12-20):** the sim `link_tcp` adapter and the
+Python host TCP transport **must** set `TCP_NODELAY` on every link socket, both
+ends, before any frame traffic. Rationale: Nagle batching (with delayed-ACK
+interaction) can coalesce small COBS frames beyond the 50 ms byte-gap window,
+producing spurious decoder flushes and `resync_count` noise on loopback — which
+would make the gap rule and CI flaky. The 50 ms gap rule itself is unchanged and
+applies to both CDC and TCP transports; `TCP_NODELAY` is what makes it safe over
+TCP. **CI-smoke expectation (requirement on the sim/host implementation beads):**
+sim smoke runs must show **zero spurious `resync_count` increments** — any
+resync on loopback with healthy delivery is a defect in the transport setup.
+
+### 1.4 CRC-16 definition (pinned — amendment v0.3, 2026-12-20)
+
+All three CRC16 uses — the frame `crc16` (§1.1/§1.2), the cal-table
+`table_crc` (§6), and the NVRAM slot `crc16` (`nvram-blob-v0.md` §3) — use
+**one** variant, computed identically:
+
+**CRC-16/CCITT-FALSE** (RevEng catalog name):
+
+| Parameter | Value |
+|---|---|
+| width | 16 |
+| poly | 0x1021 (x¹⁶+x¹²+x⁵+1; MSB-first, no reflection) |
+| init | 0xFFFF |
+| refin | false |
+| refout | false |
+| xorout | 0x0000 |
+
+- **Known-answer test (conformance gate):** the CRC over the 9 ASCII bytes
+  `123456789` (0x31…0x39) **must equal 0x29B1**. Every C, Python, and PSoC
+  codec must pass this KAT before `protocol/vectors/` parity is trusted.
+- On the wire the u16 result is stored **little-endian** (§1.2 `crc16`
+  field); the CRC itself is computed MSB-first per the table above.
+- This pins what earlier drafts called "CRC16-CCITT": explicitly **not** the
+  XModem (init 0x0000) or Kermit (reflected) CCITT relatives, which are
+  mutually incompatible with CCITT-FALSE.
+
+---
+
+## 2. Session & handshake
+
+- MCU accepts only `HELLO` and `PING` until a successful `HELLO` exchange;
+  all other commands → `NACK(NOT_READY)`.
+- Host (bridge) **refuses to start** on protocol **major** version mismatch.
+- MCU-side mirror (v0.2): a `HELLO` whose `major` ≠ firmware `major` →
+  `NACK(VERSION_MISMATCH)` (err 9); the session stays unestablished, so the
+  pre-`HELLO` rule above keeps applying (only `HELLO`/`PING` accepted). A `minor`
+  mismatch never rejects — see §2.1.
+- `board_id` = CRC32 of the PSoC 96-bit unique ID; sim reports fixed
+  `0x51C7_0001` (C1, 2026-12-20: a valid u32 fixed sim constant chosen by this
+  plan, not derived from a real PSoC ID; replaces the previously invalid literal).
+- Host-side port ownership: the bridge holds an `flock` on the serial device;
+  a direct-connect CLI fails with "port busy — use --via-bridge". The bridge
+  relays **raw COBS frames** to console clients over a local TCP socket; the
+  MCU remains session-blind. Sim allows multiple TCP clients: control transfers
+  atomically to the client that most recently completed `HELLO` (C7, 2026-12-20);
+  the §3.1 command window applies to the controlling client only, and commands
+  from non-controlling clients are `NACK(BUSY)` (err 7) until they re-send `HELLO`
+  and become controlling.
+
+### 2.1 Version policy
+
+`major` changes only on incompatible framing/semantics; `minor` for additive
+messages/keys (unknown IDs are NACK'd, §3.3). Reserved ID space (§4) allows
+additive growth without a major bump. Minor policy (v0.2): the MCU accepts **any**
+host `minor` — including `minor` > fw `minor` — because additive compatibility is
+already bounded by the unknown-ID NACK (§3.3) and the host learns the firmware
+versions from `HELLO_ACK`; only a `major` mismatch is rejected (§2).
+
+---
+
+## 3. Flow control & reliability
+
+### 3.1 Command window
+
+**Window = 1.** The host must receive `ACK`/`NACK` before sending the next
+command. All commands are idempotent (absolute setpoints/writes), so retry is safe.
+
+### 3.2 Timeouts & retries
+
+| Parameter | Value | Owner |
+|---|---|---|
+| ACK timeout | 100 ms; **500 ms for `CFG_SAVE`/`CAL_WRITE_TABLE`** (v0.1: NVRAM commit ≤ 200 ms worst case, see `nvram-blob-v0.md` §4) | host |
+| Command retries | ≤ 3, then report link fault | host |
+| RAW-mode watchdog | 200 ms without `RAW_MOTOR`/`PING` → zero motors → IDLE | MCU |
+| PID command timeout | 2.0 s (config key `tmo.cmd_s`) → ramp command to zero through accel limiter | MCU |
+| Byte-gap decoder flush | 50 ms | both |
+| Host link-loss detection | no telemetry for 500 ms → bridge zeroes `cmd_vel`, marks status stale | host |
+
+**B6 (2026-12-20) — link-loss detection with telemetry disabled.** Every
+`telem.*` key may legitimately be `0` (off), which would silence the 500 ms
+telemetry-silence detector above. Rule: **the bridge forces
+`telem.status_hz ≥ 1` for the entire duration of an active session.** At
+HELLO time the bridge reads the live config (`CFG_GET`) and, if
+`telem.status_hz = 0`, raises it to 1 Hz with `CFG_SET` (live only — the
+bridge never sends `CFG_SAVE`); it restores the previous value on session
+teardown. If the bridge observes STATUS silence > 500 ms while its own
+commands are still ACKed (link alive, telemetry muted by another client),
+it re-raises `telem.status_hz` to ≥ 1 **before** declaring link loss —
+silent STATUS with live ACKs is a muted heartbeat, not a dead link.
+Consequence: `STATUS` at ≥ 1 Hz is the guaranteed minimum link heartbeat,
+so the 500 ms detector always works. A `PING`/`PONG` keepalive fallback was
+considered and rejected (host-side scheduler and extra traffic for no
+detector change). *Test requirement (bridge beads, repo-plan B1/B2):* with
+all `telem.*` keys set to 0, starting a bridge session must raise
+`telem.status_hz` to ≥ 1, and killing the sim mid-session must still
+trigger the 500 ms link-loss zeroing of `cmd_vel`.
+
+### 3.3 Unknown message IDs
+
+MCU replies `NACK(UNKNOWN_MSG)`. Deliberately loud during development.
+
+### 3.4 ACK scope
+
+ACKed: all System (except ACK/NACK/PONG), Control, Calibration, Config commands.
+Never ACKed: telemetry (0x2x), `PONG`, and `RAW_MOTOR` (0x34) — **B2 amendment,
+2026-12-20**: `RAW_MOTOR` is exempt from ACK scope and from §3.1 window-1
+serialization (fire-and-forget). Rationale: the cal-capture 20 Hz heartbeat
+(cal-capture-v0 §4) would otherwise serialize on an ACK for every heartbeat
+frame; liveness is already covered by the 200 ms RAW-mode watchdog (§3.2),
+which `RAW_MOTOR` itself feeds. The MCU does not queue or track `RAW_MOTOR`;
+the post-expiry rejection rule for late frames is unchanged.
+
+---
+
+## 4. Message map
+
+High nibble = class. `Dir`: H = host→MCU, M = MCU→host.
+
+### 0x0 — System
+
+| ID | Name | Dir | Body |
+|---|---|---|---|
+| 0x01 | `HELLO` | H | `u8 major, u8 minor, char host_id[16]` |
+| 0x02 | `HELLO_ACK` | M | `u8 major, u8 minor, u8 fw_maj, u8 fw_min, u8 fw_patch, u32 board_id, u16 caps, u8 max_sample_hz, char git_hash[8], u32 build_date` |
+| 0x03 | `PING` | both | `u32 t_ms` |
+| 0x04 | `PONG` | both | `u32 t_ms` (echo) |
+| 0x06 | `ACK` | M | `u8 ref_id, u8 ref_seq` |
+| 0x07 | `NACK` | M | `u8 ref_id, u8 ref_seq, u8 err_code` |
+| 0x08 | `RESET` | H | `u32 magic = 0xDEADBEEF` — ACK, then reboot |
+| 0x09 | `NVM_ERASE` | H | `u32 magic = 0xC0FFEE00` — ACK, erase cal + config blobs, reboot |
+
+`caps` bits: bit0 `SIM`, bit1 `CAL_TABLES_PRESENT`, bit2 `HIGH_RATE_SAMPLE`.
+`build_date` = YYYYMMDD, 0 for sim.
+
+### 0x1 — Control
+
+| ID | Name | Dir | Body |
+|---|---|---|---|
+| 0x10 | `CMD_VEL` | H | `f32 v_m_s, f32 w_rad_s` — PID mode only; refreshes cmd timeout |
+| 0x11 | `SET_MODE` | H | `u8 mode` (0 IDLE, 1 PID, 2 RAW) |
+| 0x12 | `ESTOP` | H | — (empty) |
+| 0x13 | `ESTOP_CLEAR` | H | `u32 magic = 0x53544F50` ("STOP") |
+| 0x14 | `ODOM_CLEAR` | H | — (empty) |
+| 0x15 | `ENC_CLEAR` | H | — (empty) |
+
+### 0x2 — Telemetry (never ACKed; MCU→host)
+
+| ID | Name | Body | Default rate | Cap |
+|---|---|---|---|---|
+| 0x20 | `STATUS` | §5.1 | 10 Hz | 50 Hz |
+| 0x21 | `ODOM` | `f32 x, y, theta, v, w; i32 enc_l, enc_r; u32 t_ms` | 50 Hz | 100 Hz |
+| 0x22 | `ENCODERS` | `i32 enc_l, enc_r, cps_l, cps_r; u32 t_ms` | off | 100 Hz |
+| 0x23 | `SAMPLE` | `u32 t_ms; i16 pwm_l_us, pwm_r_us, cps_l, cps_r, tgt_cps_l, tgt_cps_r` | off | 100 Hz |
+
+`SAMPLE` is the single high-rate stream used for both PID tuning and
+calibration capture (replaces the reference's debug-flag JSON lines / `atune.py`).
+Chassis pose comes only from `ODOM`.
+Rates are set via `CFG_SET` on `telem.*` keys; over-cap requests → `NACK(RATE_LIMIT)`.
+Worst-case traffic ≈ 10 kB/s (C9, 2026-12-20: recomputed with envelope +
+COBS + delimiter — STATUS 50 Hz × 35 B + ODOM/ENCODERS/SAMPLE 100 Hz ×
+(38 + 26 + 22) B ≈ 10.3 kB/s; the earlier ~9 kB/s omitted framing overhead) —
+trivial for CDC; caps exist to bound MCU work.
+
+### 0x3 — Calibration
+
+| ID | Name | Dir | Body |
+|---|---|---|---|
+| 0x30 | `CAL_GET_TABLE` | H | — → MCU replies `0x31` |
+| 0x31 | `CAL_TABLE` | M | §6 layout |
+| 0x32 | `CAL_WRITE_TABLE` | H | §6 layout (same as 0x31, embedded CRC) |
+| 0x33 | `CAL_CLEAR` | H | `u32 magic = 0x43414C30` ("CAL0") → identity fallback tables |
+| 0x34 | `RAW_MOTOR` | H | `i16 pwm_l_us, pwm_r_us` — RAW mode only; also feeds the RAW watchdog |
+| 0x35–0x37 | **reserved** | | (future MCU-run calibration profiles) |
+
+### 0x4 — Config
+
+| ID | Name | Dir | Body |
+|---|---|---|---|
+| 0x40 | `CFG_GET` | H | `u16 key` (`0xFFFF` = full snapshot) |
+| 0x41 | `CFG_SNAPSHOT` | M | `u16 key, f32 value` — one frame per key; snapshot ends with a frame with `key = 0xFFFF` |
+| 0x42 | `CFG_SET` | H | `u16 key, f32 value` — applies live, does **not** persist |
+| 0x43 | `CFG_SAVE` | H | `u32 magic = 0x43464753` ("CFGS") |
+| 0x44 | `CFG_LOAD` | H | `u32 magic = 0x4346474C` ("CFGL") |
+| 0x45 | `CFG_CLEAR` | H | `u32 magic = 0x43464743` ("CFGC") |
+
+Class **0x5x reserved** (unassigned). Firmware update has no message class.
+
+---
+
+## 5. Payload details
+
+### 5.1 STATUS (0x20)
+
+```
+u8  mode            0=IDLE 1=PID 2=RAW
+u16 flags           bit0 estop_latched   bit1 cmd_timeout_active  bit2 cal_valid
+                    bit3 nvm_error       bit4 motor_relay_on     bit5 pid_enabled
+                    bit6 new_cmd_pending bit7 sim_active         bit8 resynced
+u16 cmd_age_ms      ms since last accepted CMD_VEL
+f32 v_cmd, w_cmd    last accepted command
+f32 v_meas, w_meas  current measured chassis velocity
+u32 uptime_ms
+u16 packet_number   free-running telemetry counter (freshness)
+u16 resync_count    decoder resync events since boot
+```
+Total body: 29 bytes.
+
+### 5.2 Mode state machine
+
+```
+            SET_MODE(PID) ◄──────────────┐
+      ┌────►─────────────┐               │
+      │                  ▼               │
+   ┌──┴───┐          ┌───────┐    SET_MODE(IDLE)
+   │ IDLE │          │  PID  │ ◄─── CMD_VEL; 2 s timeout → ramp to zero
+   └──┬───┘          └───────┘
+      │ SET_MODE(RAW)      both active modes: ESTOP → IDLE + latch
+      └───────────►┌───────┐  RAW: two-step arm (see below); 200 ms watchdog
+                   │  RAW  │       → zero motors → IDLE
+                   └───────┘
+```
+
+- **IDLE**: relay off, PWM centered (1500 µs). Only System/Config/`SET_MODE`/
+  `ESTOP_CLEAR` accepted, plus `ESTOP` (v0.2: accepted in every mode; in IDLE it
+  latches — see `safety-v0.md` §8); other control messages → `NACK(WRONG_MODE)`.
+- **PID**: relay on, closed-loop rate tracking (2 wheel PIDs). `CMD_VEL` clamped
+  to `lim.v_max` / `lim.w_max`; timeout ramps the command to zero through the
+  accel limiter.
+- **RAW**: relay on, PID bypassed, PWM straight to motors (1500 µs center,
+  ±500 µs). **Two-step arm**: `SET_MODE(RAW)` only arms; motors energize on the
+  first `RAW_MOTOR` with nonzero PWM; any `RAW_MOTOR` after watchdog expiry is
+  rejected until RAW is re-entered.
+- Mode entry into PID/RAW is `NACK(ESTOP_ACTIVE)` while latched, `NACK(NVM_ERROR)`
+  on NVM fault.
+- **E-stop** (any mode): relay cut + PWM center + latch. Only `ESTOP_CLEAR`
+  (magic) releases it. Bridge maps a ROS stop topic → `ESTOP`.
+
+### 5.3 Error codes (`NACK.err_code`)
+
+| Code | Name |
+|---|---|
+| 1 | `UNKNOWN_MSG` |
+| 2 | `BAD_PAYLOAD` |
+| 3 | `WRONG_MODE` |
+| 4 | `ESTOP_ACTIVE` |
+| 5 | `NOT_CALIBRATED` |
+| 6 | `NVM_ERROR` |
+| 7 | `BUSY` |
+| 8 | `RATE_LIMIT` |
+| 9 | `VERSION_MISMATCH` (`HELLO` major mismatch, §2) |
+| 10 | `NOT_READY` (pre-HELLO) |
+
+---
+
+## 6. Calibration table format
+
+Fixed-layout payload (134 bytes body incl. header + CRC):
+
+```
+u8  n_left            0..16 (0 = identity fallback)
+u8  n_right           0..16
+u8  reserved ×2
+i16 pwm_l_us[16]      strictly monotonic increasing, within [1000, 2000]
+i16 cps_l[16]         within [0, 8000]
+i16 pwm_r_us[16]
+i16 cps_r[16]
+u16 table_crc         CRC-16/CCITT-FALSE (§1.4) over the four point arrays
+```
+
+- Only the **PWM→CPS direction is stored**; the CPS→PWM inverse is derived by
+  interpolation at load, so the two directions can never disagree.
+- `CAL_WRITE_TABLE` is **single-shot**: MCU validates (monotonicity, ranges,
+  CRC), applies to RAM, persists to NVRAM, ACKs; any rejection leaves the old
+  table active and returns `NACK(BAD_PAYLOAD)`. Validator range for the
+  `pwm_*_us` points is **[1500, 2000]** (B4, 2026-12-20): the stored table is a
+  magnitude curve mirrored about 1500 µs (cal-capture §2), so points below
+  1500 µs are ambiguous under mirroring and are rejected `NACK(BAD_PAYLOAD)` —
+  the [1000, 2000] layout bound above is the physical PWM range, not the
+  accepted validator domain.
+- Empty/never-calibrated tables fall back to a linear identity mapping
+  (robot still drives).
+- Capture procedure is entirely host-side: `SET_MODE(RAW)` → enable `SAMPLE`
+  at 100 Hz → step `RAW_MOTOR` setpoints → compute tables → `CAL_WRITE_TABLE`.
+
+---
+
+## 7. Config keys (19 × f32)
+
+Generic `u16 key + f32 value`. `CFG_SET` applies live; `CFG_SAVE` persists the
+whole config blob to NVRAM.
+
+| Key | Name | Default | Meaning |
+|---|---|---|---|
+| 0x0100 | `pid.kp_l` | 2.950 | left wheel PID Kp |
+| 0x0101 | `pid.ki_l` | 2.800 | left wheel PID Ki |
+| 0x0102 | `pid.kd_l` | 0.525 | left wheel PID Kd |
+| 0x0103 | `pid.kp_r` | 2.900 | right wheel PID Kp |
+| 0x0104 | `pid.ki_r` | 2.720 | right wheel PID Ki |
+| 0x0105 | `pid.kd_r` | 0.530 | right wheel PID Kd |
+| 0x0200 | `kin.wheel_radius` | 0.0775 | m |
+| 0x0201 | `kin.track_width` | 0.3968 | m |
+| 0x0202 | `kin.cpr` | 2000 | encoder counts/rev (×4 quadrature) |
+| 0x0300 | `lim.v_max` | 1.0 | m/s |
+| 0x0301 | `lim.w_max` | 3.0 | rad/s |
+| 0x0302 | `lim.accel` | 1.0 | m/s² per-sample accel limit |
+| 0x0303 | `lim.accel_w` | 3.0 | rad/s² per-sample accel limit |
+| 0x0400 | `tmo.cmd_s` | 2.0 | PID-mode command timeout, s |
+| 0x0401 | `tmo.raw_watchdog_ms` | 200 | RAW watchdog, ms; ROM bounds [50, 500] per safety-v0 §7 (C5, 2026-12-20) |
+| 0x0500 | `telem.status_hz` | 10 | 0 = off, cap 50; bridge forces ≥ 1 during an active session (B6, §3.2) |
+| 0x0501 | `telem.odom_hz` | 50 | 0 = off, cap 100 |
+| 0x0502 | `telem.enc_hz` | 0 | 0 = off, cap 100 |
+| 0x0503 | `telem.sample_hz` | 0 | 0 = off, cap 100 |
+
+**Default provenance (A3, 2026-12-20):** the eight previously-unpinned defaults are
+pinned from the reference firmware (`arlobot_freesoc`, read-only). PID gains are
+the legacy compiled-in wheel-PID constants: left `Kp=2.950, Ki=2.800, Kd=0.525`
+(`source/pidleft.c:62-64`), right `Kp=2.900, Ki=2.720, Kd=0.530`
+(`source/pidright.c:63-65`). Accel limits map the reference's 1 s velocity
+response-time ramp (`source/control.c:58-59`, `LINEAR_RESPONSE_TIME =
+ANGULAR_RESPONSE_TIME = 1.0` s, i.e. 0→max in 1 s) onto this protocol's
+per-sample accel clamp: with `lim.v_max = 1.0 m/s` and `lim.w_max = 3.0 rad/s`,
+1.0 s ramp ⇒ `lim.accel = 1.0 m/s²`, `lim.accel_w = 3.0 rad/s²`. All eight
+values lie inside the safety-v0 §7 ROM bounds table (`pid.* [0, 100]`,
+`lim.accel [0.05, 20]`, `lim.accel_w [0.05, 40]`). FACTORY boot (nvram-blob §6)
+loads these as concrete in-code defaults.
+
+Unknown key → `NACK(BAD_PAYLOAD)`. Out-of-range value (e.g. rate above cap) →
+`NACK(RATE_LIMIT)` for `telem.*`, `NACK(BAD_PAYLOAD)` otherwise.
+
+---
+
+## 8. Codegen & conformance
+
+- `protocol/spec.yaml` (YAML) is the single source of truth: messages
+  `{id, name, dir, fields[{name, type, array?}]}` plus enums for keys,
+  error codes, caps, flags.
+- Generated artifacts: C codec (header + sources for core/adapters), Python
+  codec (host package), documentation, and **golden hex↔message conformance
+  vectors**.
+- Conformance vectors run in both the C test suite (CMake/CTest/Unity) and the
+  Python test suite, guaranteeing codec parity.
+- Session conformance (v0.2): the session tests in both suites must cover `HELLO`
+  version negotiation — `HELLO` with `major + 1` → `NACK(VERSION_MISMATCH)` and the
+  session stays unestablished (the next non-`HELLO`/`PING` command still gets
+  `NACK(NOT_READY)`); `HELLO` with the same major and host `minor` > fw `minor` →
+  `HELLO_ACK` (§2, §2.1).
+
+## 9. Timing summary
+
+| Event | Value |
+|---|---|
+| ACK expected | ≤ 100 ms (≤ 500 ms for `CFG_SAVE`/`CAL_WRITE_TABLE`, v0.1) |
+| Command retries | 3 |
+| RAW watchdog | 200 ms |
+| PID cmd timeout | 2 s (configurable) |
+| Decoder byte-gap flush | 50 ms |
+| Host link-loss (bridge zeroes cmd_vel) | 500 ms |
+| Telemetry `t_ms` | u32 ms since boot, wrap-safe delta math |
+
+## 10. Explicitly out of scope (v0)
+
+- Firmware update over the link (programmer only)
+- CAL mode / MCU-run calibration profiles (IDs 0x35–0x37 reserved)
+- Sensor payloads (ultrasonic/IR)
+- Multi-session MCU-side link arbitration (host-side flock instead)

@@ -1,0 +1,279 @@
+> **Provenance** — Kind: `frozen-spec` · Imported 2026-12-20 from the planning workspace
+> (`/app/.opencode/plan/safety-v0.md`) into this repository as the source of truth.
+> Change rule: this document is edited only through a stamped amendment recorded here
+> and as an ADR in [`../adr/`](../adr/) — see [ADR-0016](../adr/0016-spec-change-process.md).
+> Set index: [docs/README.md](../README.md).
+
+# ArloBot Safety Design — safety-v0
+
+**Status:** design agreed 2026-12-19 across three grilling rounds.
+**Companions:** `arlobot-protocol-v0.md` (frozen), `nvram-blob-v0.md` (frozen,
+incl. A1 datasheet corrections: erased state 0x00, row write 10/20 ms, 500 ms
+save-ACK timeout, reset-during-write prohibition).
+**Protocol impact:** amendment v0.2 — additive surface (STATUS bit9, new 0x5x-class
+messages, error code 11) plus one semantic correction: `ESTOP` is accepted in all
+modes including IDLE (protocol §5.2; §8 below). No framing or key changes.
+**Reference:** `/workspace/docs/arlobot_freesoc/README.md` §4 (runtime), §7 (control) — read-only.
+
+---
+
+## 1. Layered safety model (time-ordered)
+
+| # | Layer | Latency | Catches |
+|---|---|---|---|
+| 1 | Bridge link-loss → zero `cmd_vel` (frozen) | 500 ms | host crash on ROS side |
+| 2 | PID cmd timeout → ramp to zero (frozen) | 2 s | host silence, frozen bridge |
+| 3 | RAW watchdog → zero + IDLE (frozen) | 200 ms | RAW-mode host loss |
+| 4 | Software loop-health monitor → `fw_fault` → force IDLE | ~100 ms | control-task starvation |
+| 5 | PSoC WDT → warm reset → HW initial pin states (relay open) | 200 ms | full CPU hang, hard fault |
+| 6 | Relay de-energized = motor power cut | ms | physical backstop for all of the above |
+
+Layer 4 fires before layer 5 deliberately: a recoverable overrun is reported on the
+wire instead of silently resetting.
+
+> **B6 (2026-12-20) cross-reference:** layer 1 depends on the host's 500 ms
+> telemetry-silence detector, which needs a live `STATUS` stream. Per
+> `arlobot-protocol-v0.md` §3.2 (B6 amendment) the bridge forces
+> `telem.status_hz ≥ 1` for the session's duration, so layer 1 always has a
+> heartbeat to watch even when all other telemetry is off.
+
+## 2. Hardware watchdog (PSoC5LP WDT)
+
+- Configured for **reset** (not interrupt), timeout **200 ms**. Constraint from
+  nvram-blob A1: the device must not reset during a row write (≤ 20 ms max per
+  row, datasheet §5.4); the commit routine feeds between rows, so the gap the
+  WDT sees is ≤ 20 ms ≪ 200 ms — the total commit duration (≤ ~250 ms worst
+  case) is irrelevant to the WDT as long as inter-row feeding holds.
+- **Low-voltage detect (LVD)** configured to **interrupt, not reset** (nvram-blob
+  §4 req. 7): LVD must never reset mid-row-write. On LVD interrupt the core
+  forces IDLE (relay off) immediately.
+- **Feeding owner: adapter** (PSoC `main` / sim twin). Fed once per superloop
+  iteration, **gated on control-task liveness** (last 50 Hz control pass within
+  50 ms). A spinning-but-starved loop is not fed.
+- The NVRAM commit routine and the `NVM_ERASE` erase loop are the **only** other
+  code permitted to feed, between row writes (A4: `NVM_ERASE` erases 64 rows,
+  ≈ 0.6 s typ / 1.3 s worst case per nvram-blob §4; feeding between rows keeps
+  every WDT gap ≤ 20 ms ≪ 200 ms, so total erase duration is irrelevant to the
+  WDT, exactly as with commits).
+- **Not locked** after enable (reconfigurable for debug/test).
+- **Reset-cause detection at boot:** read the PSoC reset-status register; a
+  WDT-caused boot latches `fw_fault(wdt_reset)`, reports it on the wire, and
+  stays IDLE.
+- **Hard-fault/NMI handler:** write a magic marker to a `.noinit` RAM word, then
+  spin without feeding → WDT resets → boot reports `fw_fault(hard_fault)`.
+- **Sim twin:** watchdog thread with the same timeout and gating rule; expiry =
+  re-init sim to the boot-state table (§3) and record cause `wdt_reset`.
+- **Verification items at implementation** (datasheet): exact prescaler/match math
+  for 200 ms; enable/lock-bit semantics; reset-status register identity.
+
+## 3. Boot / power-on state table
+
+| Phase | Relay pin | PWM pins | Motors |
+|---|---|---|---|
+| POR / any reset (HW initial config) | strong low → relay **open** | analog hi-Z | unpowered |
+| Firmware init | low | compare = 1500 µs programmed **before** PWM block start | unpowered |
+| Init complete → IDLE | low (relay off) | 1500 µs center | unpowered |
+| `SET_MODE(PID/RAW)` ACK | close relay | center, held ≥ **500 ms settle** before any off-center PWM | armed after settle |
+
+- Init order: clocks → pins (verify relay low) → PWM compare=1500 → PWM start →
+  encoders → 1 kHz tick timer → **WDT enable** → NVRAM load → link up.
+- The relay closes **only** on mode entry, never during init, and only if not
+  `estop_latched`, `nvm_error`, or latched `fw_fault`.
+- **Settle hold:** 500 ms, compile-time constant (deliberately *not* a config key —
+  a new key would break the frozen 76-byte config blob payload). Core-enforced:
+  the core refuses off-center PWM output until 500 ms after relay energizes.
+  HB-25 arming is adapter-owned hardware sequencing; HB-25 has no feedback line,
+  so init failure is undetectable and the settle hold is the mitigation.
+- **NVRAM load failure at boot:** per frozen nvram-blob §5 — defaults + blob fault
+  → `nvm_error` → PID/RAW `NACK(NVM_ERROR)`. Boot always terminates IDLE-safe.
+- **RESET (0x08) while driving:** immediate reboot (frozen "ACK, then reboot"
+  confirmed as *immediate*). Relay opens via reset pin states — instant power cut,
+  no ramp-down. RESET must remain trustworthy as an escape hatch when the loop is
+  wedged. **Exception:** while an NVRAM commit is in flight, `RESET` is
+  `NACK(BUSY)` — the reset-during-write prohibition (nvram-blob §4 req. 7)
+  outranks immediacy; commits are bounded ≤ ~250 ms so the deferral is short.
+
+## 4. Control-loop health
+
+- 1 kHz timer ISR increments a tick counter; the 50 Hz control task records
+  completion each pass.
+- **Missed tick:** control-task tick delta > 20. **5 consecutive missed (= 100 ms)**
+  → `fw_fault(loop_overrun)` → force IDLE (zero PWM, relay off) + latch.
+- **Near-miss:** main-loop gap > 50 ms without a missed-tick fault → counter only,
+  reported in FAULT message, no fault.
+- Jitter budget: control task starts within 2 ms of its tick. Telemetry TX is
+  bounded by the frozen drop-oldest policy. The NVRAM commit and the `NVM_ERASE`
+  erase loop are the only sanctioned blockers: commit worst case ≈ 200 ms
+  (cal: 10 rows × 20 ms max) + verify, ACK budget 500 ms per nvram-blob A1;
+  `NVM_ERASE` worst case ≈ 1.3 s (64 rows × 20 ms max, nvram-blob §4), but it
+  runs only from IDLE (see IDLE gating below), so no driving robot is starved.
+- **Overrun monitor vs NVRAM commit / `NVM_ERASE`:** the `loop_overrun` detector
+  is suspended while a commit or an `NVM_ERASE` erase loop is in flight (bounded,
+  sanctioned, feeds the WDT between rows per §2); near-miss counters still
+  increment for visibility. Without this rule a legitimate worst-case
+  `CAL_WRITE_TABLE` (≈ 200 ms) or `NVM_ERASE` (≈ 1.3 s) would falsely trip
+  `fw_fault`. Motors hold their last PWM for the commit window — acceptable: the
+  issuing host is blocked on the save ACK anyway.
+- **`NVM_ERASE` IDLE gating (A4 decision):** the core **forces IDLE** (zero PWM,
+  relay off) after the `NVM_ERASE` ACK and before the erase loop starts; the
+  motors are unpowered for the whole 0.6–1.3 s erase. Rationale: hold-then-cut is
+  **not** accepted as risk — letting PID/RAW hold last PWM through a ≥ 0.6 s block
+  and then hard-relay-cut at the reboot is exactly the hazard this gating removes.
+  Protocol ACK-then-act order is preserved (ACK, force IDLE, erase, reboot —
+  nvram-blob §4). An in-flight
+  commit is never preempted (nvram-blob §4 req. 7).
+- **Commit-blocking semantics (B10, 2026-12-20):** the nvram-blob §1 datasheet
+  quote ("CPU code execution can continue from flash during EEPROM writes") is
+  about the flash bus, not the control loop: the EEPROM write API is blocking,
+  so no new 50 Hz control tick starts during a commit and motors hold last PWM
+  for the commit window (as above) — both docs tell one story. Because PID and
+  odom integrate with a **fixed per-tick dt** (repo-plan E4), the stall
+  degrades to skipped ticks, not one giant integration step.
+- **ESTOP during an in-flight commit (C6, 2026-12-20, accepted risk):** an
+  `ESTOP` arriving while an NVRAM commit is in flight is handled after the
+  commit returns — the blocking write API does not yield and an in-flight
+  commit is never preempted (nvram-blob §4 req. 7). Worst-case added latency
+  ≈ **200 ms**, the full-commit budget above (10 rows × 20 ms max). Recorded
+  as an **accepted bounded risk**: the deferral never exceeds one commit, the
+  exposure during the window is the same last-PWM hold already accepted for
+  commits, and the physical relay backstop (§1 layer 6: relay de-energized =
+  motor power cut) cuts the motors independently of MCU firmware progress.
+
+## 5. Fault taxonomy and STATUS mapping
+
+`fw_fault` = **STATUS.flags bit9** (additive definition of the reserved slot).
+Semantics: an internal firmware-health fault, distinct from `estop_latched` (bit0)
+and `nvm_error` (bit3). Any latched fault forces IDLE and blocks PID/RAW entry with
+`NACK(FW_FAULT)` (new error code **11**).
+
+| Code | Name | Trigger | Effect |
+|---|---|---|---|
+| 1 | `loop_overrun` | 5 consecutive missed 50 Hz ticks | force IDLE, latch |
+| 2 | `wdt_reset` | boot after WDT reset | IDLE at boot, latch |
+| 3 | `hard_fault` | `.noinit` marker present at boot | IDLE at boot, latch |
+| 4 | `encoder_implausible` | §6 rule | force IDLE, latch |
+| 5 | `config_out_of_range` | not used in v0 — load-time range violations invalidate the slot instead (§7), surfacing as `nvm_error` | — |
+
+**Recovery:** latched until `RESET` (magic). No live clear command, no auto-clear.
+Boot re-validates everything; a persistent fault produces a visible boot loop with
+the relay open between attempts.
+
+### 5.1 New protocol surface (additive minor bump, reserved 0x5x class)
+
+| ID | Name | Dir | Body |
+|---|---|---|---|
+| 0x50 | `FAULT` | M | `u16 active_mask, u16 latched_mask, u16 event_count, u16 near_miss_count, u16 enc_spike_count, u16 cmd_reject_count, u32 t_ms` |
+| 0x51 | `FAULT_GET` | H | — (MCU replies `FAULT`) |
+
+- **Send policy: event-driven + on-query.** The MCU pushes one `FAULT` frame
+  whenever the active or latched mask changes (set or clear); the host may poll
+  `FAULT_GET` anytime. No periodic stream. Never ACKed (telemetry class).
+- Counters (near-miss, encoder spikes, command rejections) accumulate since boot.
+- `caps` gains no new bit: hosts probe by sending `FAULT_GET` (unknown-ID NACK on
+  older firmware is the negative probe).
+
+## 6. Encoder sanity
+
+- i32 cumulative counters with **wrap-safe delta math** (same rule as `t_ms`).
+  Overflow at physical max ≈ 3.4 days of continuous full-speed driving — a math
+  rule, never a fault.
+- Plausibility bound: `|cps| ≤ 8000` (matches the frozen cal-table cap).
+- **Single implausible sample** → substitute previous rate for that tick,
+  increment `enc_spike_count`. **≥ 5 consecutive** implausible →
+  `fw_fault(encoder_implausible)` → force IDLE, latch.
+- Encoder faults **never** set `nvm_error` (that bit is strictly blob faults per
+  frozen nvram-blob §5).
+
+## 7. Command-path guards
+
+- **`CMD_VEL` NaN/inf:** `NACK(BAD_PAYLOAD)`; command untouched; `cmd_age_ms`
+  **not** refreshed (a NaN-flooding host still times out at 2 s). Rejection
+  counted in `cmd_reject_count`.
+- **Absurd finite values:** clamped to `lim.v_max` / `lim.w_max` (frozen); the
+  accel limiter bounds the ramp. Clamping *is* the guard.
+- **Hard per-key bounds table in ROM**, enforced at three points: `CFG_SET` apply,
+  `CFG_SAVE` pre-commit, and **NVRAM load**. Load-time range violation ⇒ slot
+  treated **INVALID** → defaults + config-blob fault → `nvm_error` (extends the
+  frozen "VALID or nothing, no partial trust" rule from bytes to values).
+- Bounds (inclusive): `lim.v_max [0, 2.0]`, `lim.w_max [0, 6.0]`,
+  `lim.accel [0.05, 20]`, `lim.accel_w [0.05, 40]`, `pid.* [0, 100]`,
+  `kin.wheel_radius [0.01, 0.5]`, `kin.track_width [0.05, 2.0]`,
+  `kin.cpr [100, 10000]`, `tmo.cmd_s [0.2, 10]`, `tmo.raw_watchdog_ms [50, 500]`
+  (C5, 2026-12-20), `telem.*` per frozen caps (`NACK(RATE_LIMIT)`). Violation →
+  `NACK(BAD_PAYLOAD)`.
+- **Duplicate frames under window-1:** harmless by design (idempotent absolute
+  setpoints). A duplicate is re-ACKed and re-applied; `seq` is not deduplicated.
+- **No PWM output readback verify in v0:** PSoC5LP cannot meaningfully verify the
+  analog output; relay + center-default + settle hold are the mitigations.
+
+> **C5 (2026-12-20) amendment — RAW-watchdog bound tightened:**
+> `tmo.raw_watchdog_ms` is safety layer 3 (§1), so its ROM bound is a safety
+> envelope, not a convenience knob — the same reasoning that made the §3 settle
+> hold deliberately non-configurable. The previous upper bound (2000 ms) let an
+> operator stretch a safety timeout 10× past its frozen 200 ms design value.
+> Tightened to **[50, 500] ms**; the default stays 200 ms (2.5× headroom).
+> 500 ms is the safe-stop latency ceiling already used across the plan family
+> (layer-1 bridge link-loss 500 ms; save-ACK budget 500 ms), so the configurable
+> watchdog stays inside the documented safety latency envelope. When
+> `protocol/spec.yaml` is created (repo-plan P1), its bound for
+> `tmo.raw_watchdog_ms` **must** be [50, 500] — repo-plan §4 already requires
+> spec.yaml to carry "the safety-v0 ROM bounds table", so this tightening
+> propagates automatically.
+
+## 8. E-stop sources & wiring
+
+- **ROS bridge:** topic `/emergency_stop`, `std_msgs/Bool`. Rising edge
+  (`false→true`) → `ESTOP`. `false` is a no-op — never auto-clears.
+- **Bridge CLI:** `estop` / `estop-clear` verbs (clear sends `ESTOP_CLEAR` magic);
+  direct-connect console CLI offers the same verbs.
+- **Uniform semantics in every state:** `ESTOP` behaves identically in IDLE, PID,
+  RAW, mid-ramp, and during RAW pre-arm: relay cut + PWM center + latch. `ESTOP`
+  in IDLE still latches (blocks a surprise mode entry) — protocol amendment v0.2
+  adds `ESTOP` to the IDLE-accepted set in protocol §5.2, so `NACK(WRONG_MODE)`
+  never applies to `ESTOP` in any state. While latched, mode entry
+  → `NACK(ESTOP_ACTIVE)` (frozen).
+- `ESTOP_CLEAR` (magic) is the only release; it unblocks mode entry but does not
+  imply intent to move.
+- **Commit deferral (C6, 2026-12-20):** an `ESTOP` arriving during an in-flight
+  NVRAM commit is handled at commit completion (added latency ≈ 200 ms,
+  accepted risk — §4 C6 note); the uniform semantics above apply once handled.
+
+## 9. Sim fault-injection test matrix
+
+| # | Injection | Expected observable behavior |
+|---|---|---|
+| S1 | Link drop mid-`CMD_VEL` (PID) | ramp to zero at 2 s; `cmd_timeout_active` set; `cmd_age_ms` grows |
+| S2 | Link drop in RAW | 200 ms watchdog → zero motors → IDLE; late `RAW_MOTOR` rejected until RAW re-entry |
+| S3 | Block sim loop 150 ms | near-miss counter++ via FAULT message; no fault |
+| S4 | Block control task > 100 ms | `fw_fault(loop_overrun)`; forced IDLE; mode entry → `NACK(FW_FAULT)`; event-driven `FAULT` frame observed |
+| S5 | Sim watchdog expiry (full hang) | sim "resets" to boot table; `fw_fault(wdt_reset)`; relay never closed at any point |
+| S6 | Hard-fault marker injection | boot reports `fw_fault(hard_fault)` |
+| S7 | Torn NVRAM | per frozen nvram-blob T7 (no corrupt acceptance) |
+| S8 | VALID config slot with `lim.v_max=500` planted in sim file | slot INVALID → defaults + `nvm_error`; `SET_MODE(PID)` → `NACK(NVM_ERROR)` |
+| S9 | Encoder spike: single tick at 50 000 cps | rate substituted; `enc_spike_count`++; motion unaffected |
+| S10 | Encoder implausible ≥ 5 consecutive ticks | `fw_fault(encoder_implausible)` → IDLE + latch |
+| S11 | `CMD_VEL` NaN / inf | `NACK(BAD_PAYLOAD)`; `cmd_age_ms` keeps growing; 2 s timeout still fires |
+| S12 | `ESTOP` in each mode, incl. mid-ramp and RAW pre-arm | latch everywhere; `ESTOP_CLEAR` releases; mode entry blocked while latched |
+| S13 | Relay-on → immediate off-center `RAW_MOTOR` | output held at 1500 µs for the 500 ms settle window, then applied |
+| S14 | `CFG_SET` at each bound edge (in/out) | in-range applies + ACK; out-of-range `NACK(BAD_PAYLOAD)`, live config untouched |
+| S15 | `RESET` while PID driving at speed | ACK, immediate reboot, relay opens instantly, boot state table holds |
+| S16 | `FAULT_GET` against pre-bump firmware model | `NACK(UNKNOWN_MSG)` (probe behavior) |
+| S17 | `CAL_WRITE_TABLE` with worst-case row timing (10 × 20 ms) | no `fw_fault(loop_overrun)` (monitor suspended during commit); ACK ≤ 500 ms; `RESET` mid-commit → `NACK(BUSY)` |
+| S18 | `NVM_ERASE` with worst-case row timing (64 × 20 ms), issued from IDLE and from PID | erase completes with **no WDT reset** (fed between rows, §2) and no `fw_fault(loop_overrun)` (monitor suspended, §4); FACTORY reboot after ≈ 1.3 s. When issued in PID: IDLE forced **before** the erase starts (relay off, PWM centered) — no last-PWM hold through the erase, no hold-then-cut (§4) |
+
+## 10. Frozen decisions of record
+
+200 ms WDT, reset mode, adapter-fed gated on control liveness, NVRAM commit the
+only other feeder (between rows, gap ≤ 20 ms ≪ 200 ms); LVD → interrupt not reset,
+LVD interrupt forces IDLE; unlocked; reset-cause + `.noinit` hard-fault reporting
+at boot; boot-state table with relay-open-until-mode-entry and 500 ms compile-time
+settle hold; overrun rule 5×20 ms → `fw_fault` → IDLE, monitor suspended during
+in-flight NVRAM commit; `fw_fault` = STATUS bit9, latched until `RESET`; additive
+minor bump v0.2 (0x50 `FAULT` event-driven + 0x51 `FAULT_GET`, error code 11
+`FW_FAULT`); encoder substitute-previous + 8000 cps bound + 5-tick fault rule;
+ROM bounds table enforced at set/save/**load** (load violation ⇒ slot INVALID,
+mirrored as nvram-blob T17); NaN/inf rejection without timeout refresh;
+`/emergency_stop` `std_msgs/Bool` rising edge; uniform ESTOP in all states
+(protocol amendment v0.2 adds `ESTOP` to the IDLE-accepted set, protocol §5.2);
+immediate RESET except `NACK(BUSY)` during in-flight commit; no PWM output
+verify in v0.

@@ -1,0 +1,356 @@
+> **Provenance** — Kind: `frozen-plan` · Imported 2026-12-20 from the planning workspace
+> (`/app/.opencode/plan/repo-plan-v0.md`) into this repository as the source of truth.
+> **D9 revision (ADR-0015, 2026-12-20):** frozen design docs live in `docs/specs/`, not `plan/`. Where this document says `plan/`, read `docs/specs/`; design stamps resolve to `docs/specs/<doc-id>`. See [ADR-0015](../adr/0015-frozen-specs-home-docs-specs.md).
+> Change rule: this document is edited only through a stamped amendment recorded here
+> and as an ADR in [`../adr/`](../adr/) — see [ADR-0016](../adr/0016-spec-change-process.md).
+> Set index: [docs/README.md](../README.md).
+
+# ArloBot Core — Repo Plan v0 (Frozen)
+
+**Status:** frozen plan, agreed 2026-12-19/20 across three grilling rounds.
+**Scope:** repository layout, build topology, codegen pipeline, Python packaging,
+versioning/branching, CI gate, and the beads-ready milestone→issue breakdown for the
+clean-slate ArloBot core reimplementation in `/workspace`.
+**Depends on (frozen inputs):** `arlobot-protocol-v0.md` (incl. v0.1 save-ACK
+clarification), `nvram-blob-v0.md` (incl. A1 + safety amendment), `cal-capture-v0.md`,
+`safety-v0.md`.
+**Supersedes:** nothing — this is the first repo plan.
+**Bead creation:** deferred; the table in §7 is the source for `bd` issues only on
+explicit user go-ahead.
+
+---
+
+## 1. Locked decisions (round-by-round record)
+
+| # | Decision | Choice |
+|---|---|---|
+| D1 | Repo root | Top-level dirs directly in `/workspace` (no wrapper subdir) |
+| D2 | PSoC source sync | Manifest-driven copy script (`tools/sync_psoc_sources.py`), `--check` mode in CI; no symlinks/submodules |
+| D3 | Codegen YAML parser | PyYAML as a declared codegen dependency |
+| D4 | Protocol amendment timing | Protocol doc amended to v0.2 (STATUS bit9, 0x50/0x51, err 11, FAULT policy) **before** M1 — first bead P0 |
+| D5 | Python naming | Dist `arlobot`, import `arlobot`, console `arlo`, bridge `arlo-bridge` |
+| D6 | CI substrate | `tools/ci.sh` is the sole authoritative gate (local + Docker); no GHA yaml until a git host is chosen |
+| D7 | C test deps | Unity + CMock vendored at pinned versions under `firmware/vendor/` |
+| D8 | Bead granularity | Leaf-level, ~34 beads, each with doc-cited acceptance criteria |
+| D9 | Design docs home | Copied into repo `plan/`; code stamps resolve inside the repo |
+| D10 | Generated files | Committed; CI gate = regenerate + `git diff --exit-code` |
+| D11 | Environment for acceptance | No physical hardware, no native ROS: M3 tested against `ros:humble` Docker image; M4 accepts at build/sync/unit level; on-target checks deferred to bead F4 |
+| D12 | Branching/commits | Trunk `main` + milestone tags; Conventional Commits with scopes `firmware: protocol: host: tools: plan:` |
+
+---
+
+## 2. Directory tree
+
+```
+/workspace/
+├── arlobot_freesoc/                  # read-only reference — never modified
+├── docs/                             # reference docs + datasheets — never modified
+├── plan/                             # frozen design docs, copied in-repo (D9)
+│   ├── arlobot-protocol-v0.md        # incl. v0.2 amendment (bead P0)
+│   ├── nvram-blob-v0.md
+│   ├── cal-capture-v0.md
+│   ├── safety-v0.md
+│   └── repo-plan-v0.md               # this document
+│
+├── firmware/
+│   ├── CMakeLists.txt                # single CMake root
+│   ├── ports/                        # port headers only (no implementations):
+│   │   ├── link.h                    #   byte-stream TX/RX
+│   │   ├── nvm.h                     #   nvm_read / nvm_write_rows / nvm_erase_rows (nvram §9)
+│   │   ├── motor.h                   #   PWM µs set + relay enable
+│   │   ├── encoder.h                 #   raw counter read
+│   │   ├── time.h                    #   monotonic ms clock
+│   │   └── fault.h                   #   wdt feed, reset-cause query, hard-fault marker
+│   ├── core/                         # pure C11, no OS/libc deps beyond <stdint.h>/<string.h>
+│   │   ├── framing.c/.h              # COBS + CRC16-CCITT, desync flush (protocol §1)
+│   │   ├── session.c/.h              # HELLO gate, window-1 dispatch, ACK/NACK (§2, §3)
+│   │   ├── modectl.c/.h              # mode FSM, RAW arm/watchdog, estop, settle hold (§5.2, safety §3)
+│   │   ├── pid.c/.h                  # 2-wheel PID + accel limiter
+│   │   ├── odom.c/.h                 # differential-drive odometry, wrap-safe deltas
+│   │   ├── config.c/.h               # RAM config store + ROM bounds table (safety §7)
+│   │   ├── nvmcore.c/.h              # blob header, slot state machines, commit algo (nvram §3–§5)
+│   │   ├── safety.c/.h               # loop-health monitor, encoder sanity, FAULT (§4–§6)
+│   │   └── app.c/.h                  # superloop: poll link → dispatch → 50 Hz control → telemetry sched
+│   ├── gen/                          # GENERATED: C codec from spec.yaml (committed, D10)
+│   ├── adapters/
+│   │   ├── sim/                      # Linux sim binary
+│   │   │   ├── main.c                #   superloop twin, TCP server, CLI args (--nvm-file, --port)
+│   │   │   ├── link_tcp.c            #   link port over TCP socket
+│   │   │   ├── nvm_file.c            #   nvm port over 2048 B file (nvram §9 policy)
+│   │   │   ├── plant.c               #   first-order motor lag + encoder quantization
+│   │   │   ├── wdt_thread.c          #   watchdog thread, same gating rule as PSoC
+│   │   │   └── faultinj.c            #   S1–S17 injection hooks (test builds)
+│   │   └── psoc5/
+│   │       ├── firmware.cydsn/       # PSoC Creator project (Creator is Windows-only)
+│   │       ├── src/                  # GENERATED: vendored core/ports/gen + psoc adapters (D2)
+│   │       ├── adapters/             # hand-written PSoC adapters (checked in here, synced by manifest)
+│   │       │   ├── link_cdc.c  ├── nvm_eeprom.c  ├── motor_hw.c  ├── encoder_hw.c
+│   │       │   ├── time_hw.c   └── fault_hw.c    # WDT/LVD/reset-cause/.noinit marker
+│   │       └── sync-manifest.json    # source→dest copy manifest
+│   ├── vendor/
+│   │   ├── unity/                    # pinned (D7)
+│   │   └── cmock/                    # pinned (D7)
+│   └── test/                         # one Unity binary per suite, CTest-registered
+│       ├── test_vectors.c            # replays protocol/vectors/ (C↔Python parity gate)
+│       ├── test_framing.c  test_session.c  test_modectl.c  test_pid.c
+│       ├── test_odom.c     test_config.c   test_safety.c
+│       ├── test_nvmcore.c                # nvram T1–T13, T15, T17 (T14/T16 → F4)
+│       └── mocks/                        # CMock-generated port mocks
+│
+├── protocol/
+│   ├── spec.yaml                     # single source of truth (full v0.2)
+│   ├── codegen/                      # Python generator (PyYAML dep, D3)
+│   │   ├── pyproject.toml
+│   │   ├── gen.py                    # entry: python -m arlobot_codegen
+│   │   └── templates/                # c_codec.py.j2-free: plain f-string/emit modules (no extra deps)
+│   ├── vectors/                      # GENERATED: golden hex↔message vectors + negatives (committed)
+│   ├── DESIGN.md                     # GENERATED: human-readable protocol reference
+│   └── README.md                     # how to edit spec.yaml + regenerate
+│
+├── host/
+│   ├── pyproject.toml                # dist "arlobot" (D5)
+│   ├── src/arlobot/
+│   │   ├── gen/                      # GENERATED: Python codec (committed)
+│   │   ├── link/                     # framing, session client, retries, flock ownership, transports
+│   │   ├── cli/                      # `arlo` console (cal-capture §6 exit-code conventions)
+│   │   ├── cal/                      # capture procedure (cal-capture-v0)
+│   │   └── bridge/                   # ROS2 Humble node; rclpy imported lazily (CLI works ROS-free)
+│   └── tests/                        # pytest; bridge tests skip cleanly without rclpy
+│
+├── docker/
+│   ├── Dockerfile.bridge             # ros:humble-based bridge image
+│   └── compose.dev.yaml              # sim + bridge local dev loop
+│
+├── tools/
+│   ├── ci.sh                         # THE authoritative gate (D6)
+│   ├── sync_psoc_sources.py          # manifest copy + --check (D2)
+│   ├── check_codegen.py              # regenerate + git diff --exit-code (D10)
+│   └── format.sh                     # clang-format + ruff + black
+│
+├── Makefile                          # make test | codegen | sim | ci | sync-check
+├── .clang-format
+├── .gitignore
+└── AGENTS.md                         # existing bd instructions (unchanged)
+```
+
+Ownership rule: `arlobot_freesoc/` and `docs/` are read-only reference material; no
+build, codegen, or generated artifact ever writes into them.
+
+---
+
+## 3. Build topology
+
+### 3.1 CMake graph (host)
+
+```
+firmware/CMakeLists.txt
+├── arlobot_core      STATIC  ← core/*.c + gen/*.c ; ports/ as include-only
+│                               -std=c11 -Wall -Wextra -Werror ; no libc beyond stdint/string
+├── arlobot_sim       EXE     ← arlobot_core + adapters/sim/* ; links pthread
+└── arlobot_tests     EXEs    ← one per test_*.c ; arlobot_core + CMock mocks (sim-free)
+                                registered with add_test() (CTest)
+```
+
+- Port headers are the only seam: core never includes a header that names TCP, file,
+  or PSoC APIs. CMock generates mocks from `ports/*.h`.
+- **No-libc trig decision (A6):** `arlobot_core` does **not** link libm — the
+  stdint/string-only rule above stands. Odometry heading integration uses a
+  core-internal `arlo_sincos(float theta, float *s, float *c)` (in `odom.c`):
+  wrap θ to [−π, π] with explicit arithmetic (no `fmod`), fold to [0, π/2] by
+  symmetry, and evaluate a **7th-order odd minimax polynomial** for sin in
+  `float` (cos via `sin(π/2 − x)`). **Specified error bound: max absolute
+  error ≤ 5e-7 per component over the full domain** — at 1 m/s that is ≤ 2e-8 m
+  position error per 20 ms tick, negligible against encoder quantization.
+  Rationale: keeps the no-libc rule intact across both build topologies (the
+  Creator build's soft-float libm link/code-size stays a non-question) and
+  keeps the approximation host-testable. libm may be linked **only in host
+  test binaries** to verify the bound. The `-Werror` build above applies
+  unchanged: the approximation must compile warning-free under it.
+- Fault-injection hooks (`adapters/sim/faultinj.c`) compile only under
+  `-DARLO_FAULT_INJECTION=1` used by the test/smoke builds.
+- Sim binary contract: `arlobot_sim --tcp 127.0.0.1:PORT --nvm-file PATH`
+  (missing file → create 0x00-filled; wrong size → refuse start, nvram §9).
+
+### 3.2 PSoC build (not CMake)
+
+- `firmware/adapters/psoc5/firmware.cydsn` is a PSoC Creator 4.x project (Windows).
+- `tools/sync_psoc_sources.py` copies, per `sync-manifest.json`:
+  `core/`, `ports/`, `gen/`, and `adapters/psoc5/adapters/` → `adapters/psoc5/src/`.
+  Idempotent; `--check` exits nonzero on any drift and is a CI step.
+- Creator project files reference only the synced `src/` tree, so Creator never
+  reaches outside the `.cydsn` neighborhood.
+
+### 3.3 CI gate — `tools/ci.sh` (D6)
+
+Runs identically on a dev machine and in Docker; steps in order, fail-fast:
+
+1. `check_codegen.py` — regenerate all four outputs, `git diff --exit-code`.
+2. `sync_psoc_sources.py --check`.
+3. `cmake -B build && cmake --build build && ctest --test-dir build` (gcc **and** clang matrix).
+4. `pytest host/` (codec vectors, link, cli, cal; bridge tests skip without rclpy).
+5. Sim smoke: launch `arlobot_sim` on loopback TCP → scripted `arlo` session
+   (hello → status stream → SET_MODE(PID) → cmd_vel → estop → clear).
+6. Cal-capture headless acceptance (cal-capture §10): clean-plant run within
+   max(2 %, 50 cps) of ground truth, no PAVA merges, spin passes; seeded-stall
+   run exits code 2 with the failed point recorded.
+7. `ruff` + `black --check` + `clang-format --dry-run -Werror`.
+
+`make ci` is the only entry point anyone needs.
+
+---
+
+## 4. Codegen pipeline
+
+```
+protocol/spec.yaml ──(python -m arlobot_codegen)──►
+  ├── firmware/gen/arlobot_codec.{h,c}      C encode/decode, enums, config-key table
+  ├── host/src/arlobot/gen/codec.py         Python codec (dataclass messages, encode/decode)
+  ├── protocol/DESIGN.md                    rendered message/key/error reference
+  └── protocol/vectors/*.json               golden + negative conformance vectors
+```
+
+- `spec.yaml` content: messages `{id, name, dir, acked, fields[{name,type,array?}]}`,
+  enums (error codes incl. 11 `FW_FAULT`, caps, STATUS flags incl. bit9), the 19
+  config keys with defaults **and the safety-v0 ROM bounds table**, timing constants.
+- Vector format per case: `{message, fields, hex_payload (pre-COBS, incl. crc16),
+  hex_wire (COBS+delimiter)}` plus negative cases (bad CRC, truncated, unknown ID,
+  oversized payload). Every message ID in the spec has ≥ 1 golden vector.
+- Parity gate: `firmware/test/test_vectors.c` and `host/tests/test_vectors.py`
+  replay the identical vector files.
+- Staleness: outputs are committed (D10); CI step 1 regenerates and diffs.
+- Generator deps: Python ≥ 3.11 + PyYAML only (D3). No template-engine deps.
+
+---
+
+## 5. Python packaging
+
+- Distribution `arlobot` (src layout), version `0.1.0` at M1.
+- Python floor (A7, 2026-12-20): the `arlobot` dist **must** set
+  `requires-python = ">=3.10"` in `host/pyproject.toml` — its target runtime is
+  ROS2 Humble (`ros:humble` = Ubuntu 22.04, which ships Python 3.10; D11), so a
+  higher floor would make the bridge uninstallable on its own runtime.
+  Codegen keeps Python ≥ 3.11 (§4): dev-time only, not shipped.
+- Entry points: `arlo = arlobot.cli:main`, `arlo-bridge = arlobot.bridge:main`.
+- Base install: codec + link + CLI + cal — **no ROS dependency ever**; `rclpy` is
+  imported lazily inside `arlobot/bridge/` and bridge tests `pytest.skip` without it.
+- Optional extras: `[dev]` = pytest, ruff, black, PyYAML (codegen).
+- Lint/format: `ruff` + `black`, config pinned in `pyproject.toml`.
+- Tests: `host/tests/`, pytest; codec parity via shared `protocol/vectors/`.
+
+---
+
+## 6. Versioning, branching, doc references
+
+- Single trunk `main`; milestone tags `m1-sim-e2e`, `m2-cal-config`, `m3-bridge`,
+  `m4-psoc`, `m5-parity`.
+- Conventional Commits with scopes: `firmware:` `protocol:` `host:` `tools:` `plan:`.
+- Design stamps: every generated file and every core module header carries
+  `/* design: <doc-id> §N */` (e.g. `design: arlobot-protocol-v0.md §5.2`),
+  resolving to the copies in repo `plan/`.
+- Protocol doc amendment (D4): bead P0 stamps the safety-v0 additive surface into
+  `plan/arlobot-protocol-v0.md` as amendment **v0.2** (STATUS bit9 `fw_fault`,
+  messages 0x50 `FAULT` / 0x51 `FAULT_GET` with event-driven send policy, error
+  code 11 `FW_FAULT`; plus the semantic correction that `ESTOP` is accepted in
+  every mode including IDLE, §5.2) and amendment **v0.3** (CRC-16/CCITT-FALSE
+  parameter pinning with known-answer test, §1.4). `spec.yaml` is then derived
+  from the amended doc — never the reverse.
+- Cross-document requirements from cal-capture-v0 (mirror-reverse convention;
+  strict monotonicity agreement) are recorded as requirements inside beads E3 and
+  N3 respectively.
+
+---
+
+## 7. Beads-ready breakdown (34 issues)
+
+Acceptance criteria cite the frozen docs. `Dep` = bead that must close first.
+Suggested `bd` prefix: `ARLO`.
+
+### M0 — bookkeeping
+
+| ID | Title | Dep | Acceptance criteria |
+|---|---|---|---|
+| P0 | Protocol v0.2 amendment + copy docs to `plan/` | — | `plan/arlobot-protocol-v0.md` carries the full v0.2 stamp, each item tagged **[body]** = already in doc body or **[stamp]** = P0 must stamp into body (header-only or absent so far): STATUS bit9 `fw_fault` [stamp — header-only; §5.1 flags still bit0–bit8]; 0x50 `FAULT`/0x51 `FAULT_GET` + event-driven send policy [stamp — header-only; §4 still "Class 0x5x reserved (unassigned)"]; err 11 `FW_FAULT` [stamp — header-only; §5.3 table ends at 10]; `ESTOP` accepted in every mode incl. IDLE [body — §5.2]; FW_FAULT blocks PID/RAW entry via `NACK(FW_FAULT)` [stamp — §5.2 entry line lists only `ESTOP_ACTIVE`/`NVM_ERROR`; required by safety-v0 S4/§10]; §3.4 ACK-scope wording covering the 0x5x class [stamp — §3.4 omits FAULT class]; v0.2 numbering per A2 [stamp — §4 "Class 0x5x reserved (unassigned)" line must be replaced by the assigned FAULT-class entries]; carries v0.3 stamp: CRC-16/CCITT-FALSE pinned with known-answer test [body — §1.4]; all four docs + this plan present in `plan/` |
+| V0 | Repo skeleton + toolchain bootstrap | — | dirs per §2; CMake stub builds empty core; pyproject installs, with the `arlobot` dist setting `requires-python = ">=3.10"` (A7, 2026-12-20: ros:humble/Ubuntu 22.04 ships Python 3.10 — see §5); Unity/CMock vendored at pinned versions; `tools/ci.sh` + Makefile run green with empty suites |
+
+### M1 — sim end-to-end (protocol + core + sim + CLI)
+
+| ID | Title | Dep | Acceptance criteria |
+|---|---|---|---|
+| P1 | `protocol/spec.yaml` full v0.2 | P0 | all messages/enums/flags/keys/bounds/timings from frozen docs; schema self-review checklist vs protocol §4–§7 + safety §5,§7 |
+| P2 | Codegen tool + regen-diff checker | P1 | deterministic double-run byte-identical; `check_codegen.py` fails on hand-edit of any output |
+| P3 | Golden + negative vectors | P2 | ≥1 vector per message ID; negatives: bad CRC, truncated, unknown ID, oversized; vectors cover envelope seq wrap and CRC placement |
+| C1 | C codec + CTest vector replay | P2,P3,V0 | all vectors pass in C; codec exposes encode/decode per message + enums |
+| D1 | Python codec + pytest vector replay | P2,P3 | same vector files pass in Python (parity with C1) |
+| E1 | Core framing: COBS+CRC16, desync rules | C1 | protocol §1.1–§1.3: delimiter flush, byte-gap 50 ms flush, `resync_count` increments; unit tests incl. flood recovery |
+| E2 | Core session: HELLO gate, window-1, ACK/NACK | E1 | §2/§3: pre-HELLO NACK(NOT_READY), major-version reject, window=1 enforcement, ≤3 retries semantics host-side stubbed, unknown-ID NACK(UNKNOWN_MSG); sim multi-client control-transfer rule per §2 (C7): non-controlling clients NACK(BUSY) until re-HELLO |
+| E3 | Mode FSM + estop + watchdogs + settle hold | E2 | §5.2 + safety §3: two-step RAW arm, RAW 200 ms watchdog, PID 2 s ramp-to-zero, ESTOP uniform in all states incl. IDLE-latch, 500 ms compile-time settle hold blocks off-center PWM; mirror-reverse (cal-capture §2, B4): MCU mirrors stored table as \|pwm−1500\| ↔ \|cps\| for negative commanded CPS, and `CAL_WRITE_TABLE` validator rejects any `pwm` point < 1500 µs with `NACK(BAD_PAYLOAD)` (protocol §6) — unit tests cover sub-1500 rejection and the negative-CPS mirror lookup; sim cases S12, S13 pass |
+| E4 | PID + odometry + accel limiter | E3 | config-driven gains/limits (§7 keys); wrap-safe delta math; accel limiter bounds ramp incl. timeout ramp; heading trig via core-internal `arlo_sincos()` per the §3.1 A6 decision (no libm in core, `-Werror` build unchanged): `test_odom` sweeps θ over [−π, π] (fixed step ≤ 0.001 rad plus seeded random angles) asserting max abs error ≤ 5e-7 per component vs libm (libm linked in the test binary only), and integrates a circular reference trajectory compared against libm-computed ground truth; **fixed per-tick dt (B10):** PID and odom integration MUST use a fixed per-tick dt (nominal 20 ms), never a wall-clock-derived step, so a 120–200 ms NVRAM commit stall degrades to skipped ticks rather than one giant integration step; sim test: `CFG_SAVE` during PID driving shows no PID/odom jump beyond one tick's worth |
+| E5 | Config store + ROM bounds at CFG_SET | E2 | S14: bound-edge in/out per safety §7 table; out-of-range NACK(BAD_PAYLOAD), live config untouched |
+| E6 | Safety monitor + FAULT/FAULT_GET | E3 | S3–S6, S9–S11 pass in sim: near-miss counters, loop_overrun→IDLE+latch, encoder substitute/5-tick fault, NaN/inf reject without cmd_age refresh, event-driven FAULT frames on mask change |
+| S1 | Sim adapter: TCP link, clock, file-nvm stub, plant, WDT thread | E1 | S2 (RAW watchdog), S5 (sim WDT expiry → boot table + wdt_reset report) observable; plant = first-order lag + quantization per cal-capture §10 |
+| H0 | `arlobot.link` client library | D1 | framing/session/retry over TCP + pyserial transports; flock port ownership + "port busy — use --via-bridge" error; vector replay over live loopback socket |
+| H1 | `arlo` CLI v1 | H0,E3,S1 | verbs: hello, status (stream), mode, cmd, estop, estop-clear, ping; `--tcp`/`--port` connect; scripted session against sim green |
+| Z1 | Sim smoke E2E + full ci.sh | H1,E4,E5 | `make ci` green incl. smoke step 5 and cal-capture placeholder skip; README quickstart |
+
+### M2 — calibration + config persistence
+
+| ID | Title | Dep | Acceptance criteria |
+|---|---|---|---|
+| N1 | NVRAM blob core + sim file adapter | E5 | nvram T1–T13, T15, T17 pass (T14/T16 hardware halves → F4); exhaustive torn-write injection T7 automated over sim file backend |
+| N2 | CFG_* message wiring + save-timeout host support | N1,H0 | T10 (BUSY), T12 (CFG_LOAD matrix), 500 ms ACK timeout for CFG_SAVE/CAL_WRITE_TABLE only (v0.1) |
+| N3 | CAL_* messages + strict-monotonicity validator + caps bit1 | N1,E3 | protocol §6 validation (strict monotonicity per cal-capture §5.3 requirement); T11 fault-clears-on-good-save; caps bit1 per nvram §10 |
+| C2 | `arlo cal capture` procedure | N3,H1 | cal-capture §3–§9: ladder, timing table, watchdog heartbeat 20 Hz, deadband collapse, PAVA + plateau collapse, gates, merge semantics, JSONL artifact, exit codes 0–5 |
+| Z2 | CI cal-capture acceptance | C2,S1 | cal-capture §10 fully green in ci.sh step 6 (clean plant + seeded-stall fault case) |
+
+### M3 — ROS2 bridge + Docker
+
+| ID | Title | Dep | Acceptance criteria |
+|---|---|---|---|
+| B1 | Bridge core: flock, raw-COBS relay, link-loss zeroing | H0 | protocol §2: bridge holds flock, relays raw COBS frames over local TCP, session-blind relay; 500 ms link-loss → zero cmd_vel + status stale |
+| B2 | ROS2 Humble node | B1 | odom/status/cmd_vel topics + `/emergency_stop` std_msgs/Bool rising-edge→ESTOP (safety §8); rclpy lazy; tests run inside `ros:humble` Docker image (D11); bridge smoke test runs under the image's Python 3.10 against the installed `arlobot` dist (A7, 2026-12-20) |
+| B3 | Docker image + dev compose | B2 | `docker/compose.dev.yaml` runs sim + bridge; compose smoke: ROS cmd_vel → sim odom moves |
+
+### M4 — PSoC5LP bring-up (no hardware; D11)
+
+| ID | Title | Dep | Acceptance criteria |
+|---|---|---|---|
+| F1 | `.cydsn` scaffold + sync script + CI check | Z1 | `sync_psoc_sources.py --check` green in ci.sh; `.cydsn` references only synced `src/` |
+| F2 | PSoC adapters: CDC UART, EEPROM nvm, PWM/enc/timer, WDT/LVD, boot table | F1,N1 | code review vs safety §2/§3 (init order, relay-open-until-mode-entry, LVD→interrupt-not-reset, WDT feed gating, `.noinit` marker, reset-cause read); unit-level adapter tests against mocked Creator APIs where possible |
+| F3 | cydsn build gate + Creator build docs | F2 | *(manual-gated build step — B9, 2026-12-20; D11: no Windows/Creator in this environment; same pattern as F4)* Automated-checkable: the documented Creator build procedure is present and complete (Creator 4.x, Windows-only per §3.2) and sync-check stays green. The actual `firmware.elf` build on a Windows/Creator machine is an explicitly human-gated step: performed when a Windows machine is available, with a build session report recorded in the issue; no CI step (§3.3) claims this build |
+| F4 | *(deferred, HW-gated)* on-target verification | F3 + hardware | nvram T14 (golden-blob parity), T16 (reset-during-write guard), safety S15 on-target, WDT prescaler math verified; hardware session report attached |
+
+### M5 — deferred parity (coarse placeholders)
+
+| ID | Title | Notes |
+|---|---|---|
+| X1 | PID tuning capture workflow | SAMPLE-stream based (replaces reference `atune.py`) |
+| X2 | Motion-validation profiles | reference validation-profile parity |
+| X3 | Sensor payloads (ultrasonic/IR) | protocol §10 out-of-scope item |
+| X4 | MCU-run calibration profiles | reserved IDs 0x35–0x37 |
+
+### Critical path
+
+```
+P0 → P1 → P2 → P3 → C1 → E1 → E2 → E3 → S1 → H1 → Z1
+```
+
+Parallelizable off the path after C1/E1: D1/H0 (host side), E5, and (after E3) E4/E6.
+M2–M4 are strictly sequential per milestone except N2∥N3 and B2→B3.
+
+---
+
+## 8. Explicitly out of scope for repo-plan-v0
+
+- GitHub Actions or any hosted CI config (D6: revisit when a git remote is chosen).
+- Firmware-update tooling (protocol §10: programmer only).
+- On-hardware acceptance as a gating item (D11; isolated in F4).
+- Publishing `arlobot` to PyPI.
+- Creating the actual beads (awaiting explicit user go-ahead).
+
+---
+
+*Frozen decisions of record: D1–D12 (§1); directory tree (§2); CMake graph +
+manifest-sync + ci.sh seven-step gate (§3); committed-generated codegen with
+vector parity gate (§4); arlobot/arlo packaging with lazy rclpy (§5); trunk +
+conventional commits + design stamps + P0-first amendment (§6); 34-bead
+breakdown with doc-cited acceptance and critical path (§7).*
