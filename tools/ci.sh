@@ -1,0 +1,161 @@
+#!/bin/sh
+# tools/ci.sh — seven-step CI gate (bead workspace-6zf.1.5, repo-plan-v0 §3.3/D6)
+#
+# Runs identically on a dev machine and in this pilot sandbox; steps run in
+# §3.3 order and fail fast (any real-step failure exits nonzero immediately).
+# Steps whose inputs land in later beads are explicit SKIPPED stubs that
+# print the bead that replaces them.
+#
+# POSIX sh on purpose (like tools/bootstrap.sh): the pilot sandbox has no
+# bash. `set -o pipefail` is enabled where the shell supports it (bash/zsh)
+# and ignored on dash.
+#
+# Gate order (§3.3):
+#   1. codegen regen check        — SKIPPED (spec.yaml + codegen land in P1/D10)
+#   2. psoc sync-check            — SKIPPED (sync_psoc_sources.py lands in B1/D2)
+#   3. cmake configure + build + ctest          [REAL]
+#   4. pytest host/                             [REAL]
+#   5. sim smoke                                — SKIPPED (arlobot_sim lands in S1)
+#   6. cal-capture headless acceptance          — SKIPPED (lands later)
+#   7. ruff + black --check + clang-format      [REAL]
+#
+# Toolchain policy:
+#   * cmake/ctest and clang-format: prefer the system binaries (real machines,
+#     where §3.3 wants the gcc/clang matrix); fall back to the pinned .venv
+#     copies. The .venv fallback for cmake uses the sandbox recipe from
+#     firmware/CMakeLists.txt: Ninja + zig cc via tools/zig-cc / tools/zig-ar.
+#   * pytest/ruff/black: prefer the pinned .venv copies (reproducible); fall
+#     back to system copies if no .venv exists.
+#
+# Usage (from anywhere):
+#   tools/ci.sh                 # all seven steps
+#   tools/ci.sh build test      # only the named steps (canonical order kept)
+# Step names: codegen sync-check build test sim cal format
+set -eu
+set -o pipefail 2>/dev/null || :  # bash/zsh get pipefail; dash ignores it
+
+repo_root=$(cd "$(dirname "$0")/.." && pwd)
+cd "$repo_root"
+
+ALL_STEPS="codegen sync-check build test sim cal format"
+current_step="startup"
+on_exit() {
+  status=$?
+  if [ "$status" -ne 0 ]; then
+    printf 'FAILED: %s (exit %s)\n' "$current_step" "$status" >&2
+  fi
+}
+trap on_exit EXIT
+
+# Prefer a system binary (real machines); fall back to the pinned .venv copy.
+prefer_system() {
+  if command -v "$1" >/dev/null 2>&1; then
+    printf '%s\n' "$1"
+  else
+    printf '%s\n' "$repo_root/.venv/bin/$1"
+  fi
+}
+
+# Prefer the pinned .venv binary (reproducibility); fall back to system.
+prefer_venv() {
+  if [ -x "$repo_root/.venv/bin/$1" ]; then
+    printf '%s\n' "$repo_root/.venv/bin/$1"
+  else
+    printf '%s\n' "$1"
+  fi
+}
+
+skip() { printf 'SKIPPED: %s (%s)\n' "$1" "$2"; }
+
+# ---- step implementations ----------------------------------------------------
+
+step_codegen() {
+  skip "codegen regen" "arrives in bead P1/D10: spec.yaml + check_codegen.py"
+}
+
+step_sync_check() {
+  skip "psoc sync-check" "arrives in bead B1/D2: sync_psoc_sources.py --check"
+}
+
+step_build() {
+  if command -v cmake >/dev/null 2>&1 && command -v ctest >/dev/null 2>&1; then
+    echo "  cmake: system ($(cmake --version | head -1))"
+    cmake -B build -S firmware
+    cmake --build build
+    ctest --test-dir build --output-on-failure
+  else
+    echo "  cmake: no system cmake/ctest — using .venv cmake + zig cc (sandbox recipe)"
+    PATH="$repo_root/.venv/bin:$PATH" "$repo_root/.venv/bin/cmake" -B build -G Ninja -S firmware \
+      -DCMAKE_C_COMPILER="$repo_root/tools/zig-cc" -DCMAKE_AR="$repo_root/tools/zig-ar"
+    "$repo_root/.venv/bin/cmake" --build build
+    "$repo_root/.venv/bin/ctest" --test-dir build --output-on-failure
+  fi
+}
+
+step_test() {
+  pytest_bin=$(prefer_venv pytest)
+  "$pytest_bin" host/
+}
+
+step_sim() {
+  skip "sim smoke" "arrives in bead S1: arlobot_sim loopback session"
+}
+
+step_cal() {
+  skip "cal-capture acceptance" "arrives later: cal-capture-v0 §10 headless acceptance"
+}
+
+step_format() {
+  ruff_bin=$(prefer_venv ruff)
+  black_bin=$(prefer_venv black)
+  "$ruff_bin" check host/ protocol/
+  "$black_bin" --check host/ protocol/
+  clang_format=$(prefer_system clang-format)
+  echo "  clang-format: $("$clang_format" --version)"
+  # firmware/vendor/** is vendored third-party code — never format-gated (§2).
+  find firmware -path firmware/vendor -prune -o \
+    \( -name '*.c' -o -name '*.h' \) \
+    -exec "$clang_format" --dry-run -Werror {} +
+}
+
+# ---- runner ------------------------------------------------------------------
+
+requested="$ALL_STEPS"
+if [ "$#" -gt 0 ]; then
+  requested="$*"
+  for name in $requested; do
+    case " $ALL_STEPS " in
+      *" $name "*) ;;
+      *)
+        printf 'ERROR: unknown step "%s" (known: %s)\n' "$name" "$ALL_STEPS" >&2
+        exit 2
+        ;;
+    esac
+  done
+fi
+
+total=0
+for name in $ALL_STEPS; do total=$((total + 1)); done
+
+i=0
+for name in $ALL_STEPS; do
+  i=$((i + 1))
+  case " $requested " in
+    *" $name "*) ;;
+    *) continue ;;
+  esac
+  current_step="step $i/$total ($name)"
+  printf '==> step %s/%s: %s\n' "$i" "$total" "$name"
+  case "$name" in
+    codegen)    step_codegen ;;
+    sync-check) step_sync_check ;;
+    build)      step_build ;;
+    test)       step_test ;;
+    sim)        step_sim ;;
+    cal)        step_cal ;;
+    format)     step_format ;;
+  esac
+done
+
+trap - EXIT
+echo "PASS: ci gate completed (requested steps: $requested)"
