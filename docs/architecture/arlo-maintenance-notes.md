@@ -32,15 +32,15 @@ Each needs confirmation (promote to F) or correction once code exists.
 | ID | Unknown | Owner / next step | Viewpoint affected |
 |---|---|---|---|
 | [E71] | Temperature drift of the cal deadband edge | Not addressed in any spec; observe during hardware bring-up (bead F4) | [nvram](arlo-nvram.md) (cal blob), [state-machines](arlo-state-machines.md) |
-| [E101] | Physical e-stop button / hardware interlock | Deferred to bead F4 ([ADR-0011](../adr/0011-acceptance-environment-no-hw.md)); safety §8 is protocol/bridge-level only | [safety](arlo-safety.md) |
-| [E102] | Motor-driver-level overcurrent cutoff | Board hardware, F4 territory; not in any frozen spec | [safety](arlo-safety.md) |
+| [E101] | Physical e-stop button / hardware interlock | **F4 hardware requirement R1 (C12)** — F4 must confirm the interlock exists or document the gap ([ADR-0017](../adr/0017-f4-hardware-safety-requirements.md), safety §8.1); safety §8 is protocol/bridge-level only | [safety](arlo-safety.md) |
+| [E102] | Motor-driver-level overcurrent cutoff | **F4 hardware requirement R2 (C12)** — F4 must confirm driver current-limit / thermal shutdown and measure the cutoff threshold (safety §8.1) | [safety](arlo-safety.md) |
 | [E105] | Fault-log persistence across resets | Latches live in RAM only and `RESET` clears them (safety §5); an NVRAM fault log would need a spec amendment | [safety](arlo-safety.md), [nvram](arlo-nvram.md) |
 
 ## 3. Accepted-risk register (stamped spec amendments)
 
 | Ref | Risk | Why accepted | Source |
 |---|---|---|---|
-| C6 | `ESTOP` during an in-flight NVRAM commit is handled at commit completion — worst-case added latency ≈ 200 ms (10 rows × 20 ms max) | Deferral never exceeds one commit; exposure is the same last-PWM hold already accepted for commits; the L6 relay backstop cuts motor power independently of firmware progress | safety §4, §8; [E96], [E73] |
+| C6 | `ESTOP` during an in-flight NVRAM commit is handled at commit completion — worst-case added latency ≈ 200 ms (10 rows × 20 ms max) | Deferral never exceeds one commit; exposure is the same last-PWM hold already accepted for commits; the L6 relay backstop cuts motor power independently of firmware progress. **Conditional (C12):** holds only while the F4 relay verification (safety §8.1 R3) passes; if F4 fails R3, C6 is re-opened | safety §4, §8 (C12 condition); [E96], [E73], [E132] |
 | C8 | `CFG_LOAD` ACKs identically for FACTORY (defaults) vs VALID (saved values) — host cannot tell "never saved" from "saved values" without reading all 19 keys (cal has `CAL_TABLES_PRESENT`, config has no caps bit) | Accepted for v0: no new protocol surface; revisit if a host need emerges; per-blob diagnosis still possible via `CFG_LOAD` NACK behavior | nvram §10; [E60] |
 | C5 | `tmo.raw_watchdog_ms` ROM bound tightened to [50, 500] ms (was 2000 ms) | Layer 3 is a safety envelope, not a free knob; the old bound let an operator stretch the timeout 10× past the frozen 200 ms design value | safety §7; [E103] |
 | B6 | Safety layer 1 (500 ms link-loss detector) depends on the bridge forcing `telem.status_hz ≥ 1` (live `CFG_SET`, never `CFG_SAVE`) for the session's duration | Guarantees a ≥ 1 Hz STATUS heartbeat always exists to watch; a muted heartbeat with live ACKs is re-raised before declaring loss | protocol §3.2; [E30], [E109] |
@@ -57,10 +57,15 @@ Each needs confirmation (promote to F) or correction once code exists.
   ([ADR-0011](../adr/0011-acceptance-environment-no-hw.md)): nvram T14
   (golden-blob parity) and T16 (reset-during-write guard), safety S15
   (`RESET` while driving → instant relay open), and WDT prescaler math
-  [E126], nvram §10, safety §9. → [nvram](arlo-nvram.md),
-  [safety](arlo-safety.md)
+  [E126], nvram §10, safety §9. **Extended by C12:** safety §8.1 hardware
+  requirements R1–R4 — physical ESTOP interlock and motor-driver overcurrent
+  cutoff verified or gap documented; relay backstop measured open on POR /
+  WDT reset / LVD / RESET / aborted init; cutoff threshold measured
+  [E132]. → [nvram](arlo-nvram.md), [safety](arlo-safety.md)
 - **Physical e-stop and motor-driver cutoff are out of scope pre-F4**
-  [E101], [E102]; the real `firmware/ports/` PSoC implementation also lands
+  [E101], [E102] — but they are **F4 hardware requirements** (R1/R2, C12),
+  not optional enhancements: F4 must verify each or document the gap;
+  the real `firmware/ports/` PSoC implementation also lands
   with F4 (index glossary; plan §3.1).
 
 ## 5. Re-verify when m1+ implementation lands
@@ -80,7 +85,9 @@ Each needs confirmation (promote to F) or correction once code exists.
       records that re-check — the remaining open half is the comparison
       against real code.
 - [ ] U rows [E71], [E101], [E102], [E105] are resolved at F4 or explicitly
-      re-deferred with a note here.
+      re-deferred with a note here. **E101/E102 are F4 hardware requirements
+      (R1/R2, C12): they must be verified or have a documented gap — silent
+      re-deferral is not allowed [E132].**
 - [ ] The CRC-16/CCITT-FALSE known-answer test (`"123456789"` → 0x29B1)
       passes in every C, Python, and PSoC codec [E10].
 

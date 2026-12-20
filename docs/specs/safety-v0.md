@@ -7,6 +7,12 @@
 # ArloBot Safety Design — safety-v0
 
 **Status:** design agreed 2026-12-19 across three grilling rounds.
+**Amendment C12 (2026-12-20):** independent-review follow-up ([ADR-0017](../adr/0017-f4-hardware-safety-requirements.md)):
+physical ESTOP interlock and motor-driver overcurrent cutoff are promoted from
+open unknowns to **F4 hardware requirements**; relay/motor-driver verification
+criteria added as §8.1 (R1–R4); the C6 accepted risk is explicitly conditioned
+on the F4 relay verification (§4, §8.1 R3). No protocol, format, or
+firmware-behavior change.
 **Companions:** `arlobot-protocol-v0.md` (frozen), `nvram-blob-v0.md` (frozen,
 incl. A1 datasheet corrections: erased state 0x00, row write 10/20 ms, 500 ms
 save-ACK timeout, reset-during-write prohibition).
@@ -138,6 +144,11 @@ wire instead of silently resetting.
   exposure during the window is the same last-PWM hold already accepted for
   commits, and the physical relay backstop (§1 layer 6: relay de-energized =
   motor power cut) cuts the motors independently of MCU firmware progress.
+  **C12 condition (2026-12-20):** this acceptance holds only while the F4
+  relay verification (§8.1 R3) passes — the backstop claim is a physical
+  hardware claim the firmware cannot itself observe (no relay feedback
+  line, §3). If F4 shows the relay does not open on any reset class, C6 is
+  re-opened as a new amendment ([ADR-0017](../adr/0017-f4-hardware-safety-requirements.md)).
 
 ## 5. Fault taxonomy and STATUS mapping
 
@@ -238,6 +249,24 @@ the relay open between attempts.
   NVRAM commit is handled at commit completion (added latency ≈ 200 ms,
   accepted risk — §4 C6 note); the uniform semantics above apply once handled.
 
+### 8.1 F4 hardware safety requirements (C12, 2026-12-20)
+
+The C6 deferral and the §1 layer-6 backstop claim are claims about **physical
+hardware** that the firmware cannot itself observe (the HB-25 has no relay
+feedback line, §3). An independent review ([ADR-0017](../adr/0017-f4-hardware-safety-requirements.md))
+found these four facts unresolved by the P0 design; they are **F4 hardware
+requirements**, not optional future enhancements:
+
+| # | Requirement | F4 verification (measurement-based) |
+|---|---|---|
+| R1 | Physical ESTOP interlock exists — a motor-power cutoff independent of MCU firmware | Confirm whether the board/robot provides a hardware interlock; if absent, document the gap and the operational mitigations required before crewed operation |
+| R2 | Motor-driver overcurrent cutoff exists | Confirm HB-25 (or successor driver) current-limit / thermal-shutdown behavior; measure the cutoff threshold |
+| R3 | Relay backstop opens on every reset class | Measure motor-rail de-energization on POR, WDT reset, LVD event, `RESET` while driving (S15 on-target), and aborted firmware init |
+| R4 | Relay driver init failure is bounded | Init failure is undetectable in firmware (no feedback line, §3); verify by measurement that the relay stays open when init aborts before relay-drive programming — the boot-table strong-low pin state (§3) must hold |
+
+F4 passes only when R1–R4 are each verified or have a documented gap in the
+hardware session report; the C6 accepted risk is conditional on R3 (§4).
+
 ## 9. Sim fault-injection test matrix
 
 | # | Injection | Expected observable behavior |
@@ -276,4 +305,6 @@ mirrored as nvram-blob T17); NaN/inf rejection without timeout refresh;
 `/emergency_stop` `std_msgs/Bool` rising edge; uniform ESTOP in all states
 (protocol amendment v0.2 adds `ESTOP` to the IDLE-accepted set, protocol §5.2);
 immediate RESET except `NACK(BUSY)` during in-flight commit; no PWM output
-verify in v0.
+verify in v0; physical ESTOP interlock and motor-driver overcurrent cutoff are
+**F4 hardware requirements** with relay/motor-driver verification criteria
+R1–R4 (§8.1, C12; ADR-0017).

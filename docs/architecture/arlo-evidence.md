@@ -63,7 +63,7 @@ the same IDs.
 
 | ID | Element / relationship | Grade | Source |
 |---|---|---|---|
-| E31 | Classes (high nibble): 0x0 System, 0x1 Control, 0x2 Telemetry, 0x3 Calibration, 0x4 Config; the 0x5x class carries `FAULT`/`FAULT_GET` per amendment v0.2 (the §4 body line "0x5x reserved" predates the amendment stamp) | F | protocol §4, amendment v0.2 |
+| E31 | Classes (high nibble): 0x0 System, 0x1 Control, 0x2 Telemetry, 0x3 Calibration, 0x4 Config, 0x5 Fault (`FAULT`/`FAULT_GET`, amendment v0.2 — stamped into the §4 body 2026-12-20) | F | protocol §4, amendment v0.2 |
 | E32 | `SET_MODE` (0x11) with modes 0 IDLE / 1 PID / 2 RAW | F | protocol §4 (0x1 Control), §5.2 |
 | E33 | `ESTOP` (0x12) accepted in **all** modes including IDLE (amendment v0.2) | F | protocol §4, §5.2; safety §8 |
 | E34 | `RAW_MOTOR` (0x34): 2×i16 PWM µs (`pwm_l_us`, `pwm_r_us`), RAW mode only, fire-and-forget, feeds the RAW watchdog | F | protocol §4 (0x3 Calibration), §3.4 |
@@ -159,11 +159,12 @@ the same IDs.
 | E98 | Fault taxonomy: `fw_fault` codes 1–5 (`loop_overrun`, `wdt_reset`, `hard_fault`, `encoder_implausible`, `config_out_of_range` unused in v0 — load violations invalidate the slot instead); latched until `RESET` magic, no live clear; any latched fault forces IDLE and blocks PID/RAW with `NACK(FW_FAULT)`; `estop_latched` (bit0) and `nvm_error` (bit3) are distinct STATUS faults | F | safety §5; nvram §5 |
 | E99 | S1–S18 sim fault-injection test matrix maps each layer/fault to an observable sim test | F | safety §9 |
 | E100 | The WDT layer is proven in sim by fault injection S5 (sim watchdog thread expiry → re-init to boot table + `fw_fault(wdt_reset)`, relay never closed); no `WDT_TEST` message or mode exists | F | safety §2 (sim twin), §9 S5 |
-| E101 | Physical e-stop button / hardware interlock | U | out of scope pre-F4; safety §8 is protocol/bridge-level only |
-| E102 | Motor-driver-level overcurrent cutoff | U | not in any frozen spec (board hardware, F4 territory) |
+| E101 | Physical e-stop button / hardware interlock | U | **F4 hardware requirement R1 (C12)**; safety §8.1; out of scope pre-F4 — safety §8 is protocol/bridge-level only |
+| E102 | Motor-driver-level overcurrent cutoff | U | **F4 hardware requirement R2 (C12)**; safety §8.1 (board hardware) |
 | E103 | `tmo.raw_watchdog_ms` ROM bound tightened to [50, 500] ms (C5 amendment; default 200 ms) — the layer-3 safety envelope is bounded, not a free knob | F | safety §7 (C5); protocol §7 |
 | E104 | Hard-fault/NMI handling: handler writes a magic marker to a `.noinit` RAM word, spins without feeding → WDT resets → boot reports `fw_fault(hard_fault)` (code 3) | F | safety §2, §5 |
 | E105 | Fault log persistence across resets | U | safety §5 latches in RAM only (cleared by RESET); NVRAM fault log not spec'd |
+| E132 | C12 amendment (ADR-0017): physical ESTOP interlock and motor-driver overcurrent cutoff are **F4 hardware requirements** (R1–R2); relay backstop verification criteria added to F4 (R3: opens on POR / WDT reset / LVD / RESET / aborted init; R4: init-failure bounded, measured — no relay feedback line exists); the C6 accepted risk is conditional on R3 | F | safety §4 (C12 condition), §8.1; plan §7 F4 (C12); ADR-0017 |
 
 ## Host tools and bridge
 
@@ -219,7 +220,8 @@ stereotypes. Summary:
 - **Unknowns (U):** E71 (deadband temperature drift), E101 (physical e-stop
   interlock), E102 (motor-driver overcurrent cutoff), E105 (fault log
   persistence) — deferred by the specs (mostly to bead F4 / hardware bring-up)
-  or not addressed.
+  or not addressed. E101/E102 are **F4 hardware requirements** (R1/R2) per the
+  C12 amendment [E132], not optional enhancements.
 - **Tombstones:** E14 (`link_epoch` — fabricated) and E39 (`WDT_TEST` —
   fabricated) carry no grade; each row records the correct spec fact instead.
 

@@ -8,6 +8,10 @@
 # ArloBot Core — Repo Plan v0 (Frozen)
 
 **Status:** frozen plan, agreed 2026-12-19/20 across three grilling rounds.
+**Amendment C12 (2026-12-20):** F4 acceptance extended with the safety-v0 §8.1
+hardware requirements R1–R4 — physical ESTOP interlock and motor-driver
+overcurrent cutoff verified (or gap documented) and relay backstop measured on
+every reset class ([ADR-0017](../adr/0017-f4-hardware-safety-requirements.md)).
 **Scope:** repository layout, build topology, codegen pipeline, Python packaging,
 versioning/branching, CI gate, and the beads-ready milestone→issue breakdown for the
 clean-slate ArloBot core reimplementation in `/workspace`.
@@ -317,7 +321,7 @@ Suggested `bd` prefix: `ARLO`.
 | F1 | `.cydsn` scaffold + sync script + CI check | Z1 | `sync_psoc_sources.py --check` green in ci.sh; `.cydsn` references only synced `src/` |
 | F2 | PSoC adapters: CDC UART, EEPROM nvm, PWM/enc/timer, WDT/LVD, boot table | F1,N1 | code review vs safety §2/§3 (init order, relay-open-until-mode-entry, LVD→interrupt-not-reset, WDT feed gating, `.noinit` marker, reset-cause read); unit-level adapter tests against mocked Creator APIs where possible |
 | F3 | cydsn build gate + Creator build docs | F2 | *(manual-gated build step — B9, 2026-12-20; D11: no Windows/Creator in this environment; same pattern as F4)* Automated-checkable: the documented Creator build procedure is present and complete (Creator 4.x, Windows-only per §3.2) and sync-check stays green. The actual `firmware.elf` build on a Windows/Creator machine is an explicitly human-gated step: performed when a Windows machine is available, with a build session report recorded in the issue; no CI step (§3.3) claims this build |
-| F4 | *(deferred, HW-gated)* on-target verification | F3 + hardware | nvram T14 (golden-blob parity), T16 (reset-during-write guard), safety S15 on-target, WDT prescaler math verified; hardware session report attached |
+| F4 | *(deferred, HW-gated)* on-target verification | F3 + hardware | nvram T14 (golden-blob parity), T16 (reset-during-write guard), safety S15 on-target, WDT prescaler math verified; **C12 (2026-12-20): safety §8.1 hardware requirements R1–R4 — physical ESTOP interlock and motor-driver overcurrent cutoff verified or gap documented, relay backstop measured open on POR / WDT reset / LVD / RESET / aborted init, cutoff threshold measured**; hardware session report attached |
 
 ### M5 — deferred parity (coarse placeholders)
 

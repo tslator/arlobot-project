@@ -55,7 +55,12 @@ exists to watch [E30], [E109]. **Accepted worst case (C6):** an `ESTOP`
 arriving during an in-flight NVRAM commit is handled at commit completion —
 added latency ≈ 200 ms (10 rows × 20 ms max row writes) — recorded as an
 accepted bounded risk, mitigated by the L6 relay backstop, which cuts the
-motors independently of firmware progress [E96], [E73].
+motors independently of firmware progress [E96], [E73]. **C12 condition:**
+the backstop claim is a physical-hardware claim the firmware cannot observe
+(no relay feedback line), so the acceptance holds only while the F4 relay
+verification passes — safety §8.1 R1–R4 make the physical ESTOP interlock,
+overcurrent cutoff, and relay/motor-driver measurement criteria **F4 hardware
+requirements**; if F4 fails R3, C6 is re-opened [E132], [E101], [E102].
 
 ## ROM bounds — a guard on the command path, not a time layer
 
@@ -98,10 +103,13 @@ by fault injection [E99], [E111]:
 
 ## Unknowns and out-of-scope items
 
-- **Physical e-stop button / hardware interlock: unknown (U)** — out of scope
-  before bead F4; safety §8 is protocol/bridge-level only [E101].
-- **Motor-driver overcurrent cutoff: unknown (U)** — board hardware, F4
-  territory [E102].
+- **Physical e-stop button / hardware interlock: unknown (U)** — **F4 hardware
+  requirement R1 (C12)**: F4 must confirm a firmware-independent motor-power
+  interlock exists or document the gap; safety §8 is protocol/bridge-level
+  only [E101], [E132].
+- **Motor-driver overcurrent cutoff: unknown (U)** — **F4 hardware requirement
+  R2 (C12)**: F4 must confirm the driver's current-limit / thermal shutdown and
+  measure the cutoff threshold [E102], [E132].
 - **Fault-log persistence across resets: unknown (U)** — latches live in RAM
   and are cleared by `RESET`; an NVRAM fault log is not spec'd [E105].
 - No PWM output readback verify in v0; the relay, center default, and the
