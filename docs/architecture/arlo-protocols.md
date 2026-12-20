@@ -98,7 +98,7 @@ protocol §4–§7, and the codecs are generated from `protocol/spec.yaml`
 | 0x2 Telemetry | `STATUS` 0x20, `ODOM` 0x21, `ENCODERS` 0x22, `SAMPLE` 0x23 | never ACKed; rates via `telem.*` keys (STATUS default 10 Hz cap 50, ODOM 50 Hz cap 100) | [E35], [E36], [E19] |
 | 0x3 Calibration | `CAL_GET_TABLE` 0x30, `CAL_WRITE_TABLE` 0x32, `CAL_CLEAR` 0x33, `RAW_MOTOR` 0x34 | `CAL_WRITE_TABLE` single-shot carries the full 134 B table; `RAW_MOTOR` (2×i16 PWM µs) is RAW-mode-only fire-and-forget | [E34], [E37], [E41] |
 | 0x4 Config | `CFG_GET` 0x40, `CFG_SET` 0x42, `CFG_SAVE` 0x43 | 19 × f32 keys; `CFG_SET` applies live, `CFG_SAVE` persists | [E37], [E53] |
-| 0x5x | `FAULT` 0x50, `FAULT_GET` 0x51 | added by amendment v0.2; the §4 body line "0x5x reserved" predates the stamp [E31] | [E27], [E28] |
+| 0x5x | `FAULT` 0x50, `FAULT_GET` 0x51 | added by amendment v0.2, stamped into the protocol §4 body (2026-12-20) [E31] | [E27], [E28] |
 
 ## NACK error codes (summary)
 

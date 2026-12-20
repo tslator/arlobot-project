@@ -17,7 +17,10 @@ correction — `ESTOP` (0x12) is accepted in **all** modes including IDLE (§5.2
 `safety-v0.md` §8: `ESTOP` in IDLE latches), so `NACK(WRONG_MODE)` never applies to
 `ESTOP`; plus MCU-side `HELLO` version-mismatch behavior — `NACK(VERSION_MISMATCH)`
 (err 9) on major mismatch, minor mismatch never rejects (§2, §2.1). No framing or key
-changes.
+changes. **P0 body stamp (2026-12-20):** every v0.2 item above is now carried in the
+doc body — §3.4 (ACK scope covers the 0x5 class), §4 (0x5 `FAULT` class assigned),
+§5.1 (flags bit9), §5.2 (`NACK(FW_FAULT)` mode-entry block), §5.3 (err 11). No
+header-only v0.2 items remain.
 **Amendment v0.3 (2026-12-20):** additive parameter pinning only — the unspecified
 "CRC16-CCITT" is pinned to **CRC-16/CCITT-FALSE** (poly 0x1021, init 0xFFFF, refin
 false, refout false, xorout 0x0000) with a known-answer test in new §1.4; §6 and
@@ -190,7 +193,10 @@ MCU replies `NACK(UNKNOWN_MSG)`. Deliberately loud during development.
 ### 3.4 ACK scope
 
 ACKed: all System (except ACK/NACK/PONG), Control, Calibration, Config commands.
-Never ACKed: telemetry (0x2x), `PONG`, and `RAW_MOTOR` (0x34) — **B2 amendment,
+Never ACKed: telemetry (0x2x), `PONG`, the whole 0x5 `FAULT` class (v0.2 —
+`safety-v0.md` §5.1: "Never ACKed (telemetry class)"; `FAULT_GET` is answered by
+the `FAULT` frame itself, never by `ACK`; error rejections such as
+`NACK(UNKNOWN_MSG)` still apply, §3.3, `safety-v0.md` S16), and `RAW_MOTOR` (0x34) — **B2 amendment,
 2026-12-20**: `RAW_MOTOR` is exempt from ACK scope and from §3.1 window-1
 serialization (fire-and-forget). Rationale: the cal-capture 20 Hz heartbeat
 (cal-capture-v0 §4) would otherwise serialize on an ACK for every heartbeat
@@ -271,7 +277,25 @@ trivial for CDC; caps exist to bound MCU work.
 | 0x44 | `CFG_LOAD` | H | `u32 magic = 0x4346474C` ("CFGL") |
 | 0x45 | `CFG_CLEAR` | H | `u32 magic = 0x43464743` ("CFGC") |
 
-Class **0x5x reserved** (unassigned). Firmware update has no message class.
+### 0x5 — Fault (assigned by amendment v0.2, from `safety-v0.md` §5.1)
+
+| ID | Name | Dir | Body |
+|---|---|---|---|
+| 0x50 | `FAULT` | M | `u16 active_mask, u16 latched_mask, u16 event_count, u16 near_miss_count, u16 enc_spike_count, u16 cmd_reject_count, u32 t_ms` |
+| 0x51 | `FAULT_GET` | H | — (MCU replies `FAULT`) |
+
+- **Send policy (v0.2): event-driven + on-query.** The MCU pushes one `FAULT`
+  frame whenever the active or latched mask changes (set or clear); the host may
+  poll `FAULT_GET` anytime. No periodic stream. Neither message is ever ACKed
+  (§3.4). Mask codes are the `safety-v0.md` §5 fault taxonomy (`loop_overrun`,
+  `wdt_reset`, `hard_fault`, `encoder_implausible`; code 5 `config_out_of_range`
+  unused in v0). Counters accumulate since boot.
+- **Capability probe:** `caps` gains no new bit — hosts probe by sending
+  `FAULT_GET`; `NACK(UNKNOWN_MSG)` on older firmware is the negative probe
+  (`safety-v0.md` §5.1, S16).
+
+Remaining IDs 0x52–0x5F and classes 0x6x–0xFx are **reserved** (unassigned).
+Firmware update has no message class.
 
 ---
 
@@ -284,6 +308,8 @@ u8  mode            0=IDLE 1=PID 2=RAW
 u16 flags           bit0 estop_latched   bit1 cmd_timeout_active  bit2 cal_valid
                     bit3 nvm_error       bit4 motor_relay_on     bit5 pid_enabled
                     bit6 new_cmd_pending bit7 sim_active         bit8 resynced
+                    bit9 fw_fault        (v0.2, safety-v0 §5: latched firmware-health
+                    fault; fits the existing u16 — body size unchanged)
 u16 cmd_age_ms      ms since last accepted CMD_VEL
 f32 v_cmd, w_cmd    last accepted command
 f32 v_meas, w_meas  current measured chassis velocity
@@ -319,7 +345,8 @@ Total body: 29 bytes.
   first `RAW_MOTOR` with nonzero PWM; any `RAW_MOTOR` after watchdog expiry is
   rejected until RAW is re-entered.
 - Mode entry into PID/RAW is `NACK(ESTOP_ACTIVE)` while latched, `NACK(NVM_ERROR)`
-  on NVM fault.
+  on NVM fault, `NACK(FW_FAULT)` while a firmware-health fault is latched (v0.2,
+  `safety-v0.md` §5, S4).
 - **E-stop** (any mode): relay cut + PWM center + latch. Only `ESTOP_CLEAR`
   (magic) releases it. Bridge maps a ROS stop topic → `ESTOP`.
 
@@ -337,6 +364,7 @@ Total body: 29 bytes.
 | 8 | `RATE_LIMIT` |
 | 9 | `VERSION_MISMATCH` (`HELLO` major mismatch, §2) |
 | 10 | `NOT_READY` (pre-HELLO) |
+| 11 | `FW_FAULT` (v0.2: latched firmware-health fault, `safety-v0.md` §5; blocks PID/RAW mode entry, §5.2) |
 
 ---
 
