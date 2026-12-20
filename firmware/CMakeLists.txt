@@ -20,6 +20,9 @@
 cmake_minimum_required(VERSION 3.28)
 project(arlobot LANGUAGES C)
 
+# Vendored test frameworks (unity, cmock targets) — see vendor/VENDORS.md.
+add_subdirectory(vendor)
+
 # ---- arlobot_core -----------------------------------------------------------
 # C11, warnings-as-errors (§3.1). The core links nothing beyond libc and
 # deliberately does NOT link libm (decision A6): trig for odometry comes from
