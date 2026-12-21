@@ -33,6 +33,7 @@ add_library(arlobot_core STATIC
     core/framing.c     # core framing reader: COBS + CRC16, desync flush (bead workspace-x85.2.1, E1a)
     core/session.c     # session state + HELLO handshake (bead workspace-x85.3.1, E2a)
     core/modectl.c     # mode FSM + estop latch (bead workspace-x85.4.1, E3a)
+    core/caltab.c      # CAL_WRITE_TABLE validator + mirror-reverse lookup (bead arlobot-x85.4.3.2, E3c-ii)
     gen/arlobot_codec.c # generated protocol codec (bead workspace-x85.1.1, C1a)
 )
 target_include_directories(arlobot_core PUBLIC
@@ -79,3 +80,13 @@ add_executable(test_modectl test/test_modectl.c)
 target_link_libraries(test_modectl PRIVATE arlobot_core unity)
 target_compile_options(test_modectl PRIVATE -std=c11 -Wall -Wextra -Werror)
 add_test(NAME test_modectl COMMAND test_modectl)
+
+# test_caltab — Unity suite for the cal table module (bead arlobot-x85.4.3.2,
+# E3c-ii): §6/B4 CAL_WRITE_TABLE validation (B4 [1500, 2000] pwm domain,
+# monotonicity, cps range, table_crc) and the cal-capture §2 mirror-reverse
+# lookup (symmetry incl. zero and extremes), plus the session.c wiring that
+# NACKs a rejected table with NACK(BAD_PAYLOAD).
+add_executable(test_caltab test/test_caltab.c)
+target_link_libraries(test_caltab PRIVATE arlobot_core unity)
+target_compile_options(test_caltab PRIVATE -std=c11 -Wall -Wextra -Werror)
+add_test(NAME test_caltab COMMAND test_caltab)

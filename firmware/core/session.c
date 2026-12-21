@@ -15,6 +15,8 @@
 
 #include <string.h>
 
+#include "caltab.h"
+
 /* Worst-case encoded frame: COBS(160-byte payload) ≤ 161 bytes + the
  * 0x00 delimiter (§1.1). */
 #define SESSION_WIRE_MAX (ARLO_FRAME_MAX_PAYLOAD_BYTES + 3U)
@@ -275,6 +277,24 @@ arlo_session_result_t arlo_session_handle_from(arlo_session_t *s, uint32_t clien
              * read the counter through the getter). */
             s->raw_motor_liveness++;
             return ARLO_SESSION_HANDLED;
+        }
+        if (msg_id == ARLO_MSG_CAL_WRITE_TABLE) {
+            /* §6/B4 (E3c-ii): single-shot validate-apply-persist gate. A
+             * well-formed payload that fails the §6 validator (pwm point
+             * outside the [1500, 2000] B4 domain, non-monotonic pwm, cps
+             * out of [0, 8000], or table_crc mismatch) is NACK'd here with
+             * NACK(BAD_PAYLOAD) (err 2) and never reaches the apply/persist
+             * path — the old table stays active. A body that does not even
+             * decode (wrong length) is left to the dispatcher, matching the
+             * E2c contract that the session never inspects dispatcher
+             * payloads it cannot parse. A valid payload falls through: the
+             * dispatcher applies, persists, and ACKs. */
+            arlo_cal_write_table_fields_t cal;
+            if (arlo_cal_write_table_decode(body, body_len, &cal) == ARLO_OK &&
+                !arlo_caltab_validate_write_table(&cal)) {
+                emit_nack(s, msg_id, seq, ARLO_NACK_BAD_PAYLOAD);
+                return ARLO_SESSION_HANDLED;
+            }
         }
         if (arlo_session_ack_scope(msg_id) == ARLO_ACK_SCOPE_ACKED) {
             /* §3.1/§3.4 (E2c): an ACKed-class command handed to the
