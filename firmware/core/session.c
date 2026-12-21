@@ -35,8 +35,8 @@ void arlo_session_init(arlo_session_t *s, const arlo_session_init_t *id, arlo_se
 }
 
 void arlo_session_set_handover_hooks(arlo_session_t *s, arlo_session_decoder_flush_fn decoder_flush,
-                                      void *decoder_flush_user, arlo_session_force_idle_fn force_idle,
-                                      void *force_idle_user) {
+                                     void *decoder_flush_user,
+                                     arlo_session_force_idle_fn force_idle, void *force_idle_user) {
     if (s == NULL) {
         return;
     }
@@ -172,8 +172,9 @@ arlo_ack_scope_t arlo_session_ack_scope(uint8_t msg_id) {
     }
 }
 
-arlo_session_result_t arlo_session_handle_from(arlo_session_t *s, uint32_t client_id, uint8_t msg_id,
-                                               uint8_t seq, const uint8_t *body, size_t body_len) {
+arlo_session_result_t arlo_session_handle_from(arlo_session_t *s, uint32_t client_id,
+                                               uint8_t msg_id, uint8_t seq, const uint8_t *body,
+                                               size_t body_len) {
     if (s == NULL) {
         return ARLO_SESSION_UNHANDLED;
     }

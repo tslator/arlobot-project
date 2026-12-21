@@ -3,3 +3,7 @@
 BasedOnStyle: LLVM
 IndentWidth: 4
 ColumnLimit: 100
+# Project style keeps short function bodies on their own lines (only empty
+# bodies collapse); the LLVM default collapses every one-liner.
+AllowShortFunctionsOnASingleLine: Empty
+AllowShortEnumsOnASingleLine: false

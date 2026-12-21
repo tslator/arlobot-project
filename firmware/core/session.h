@@ -192,15 +192,16 @@ void arlo_session_init(arlo_session_t *s, const arlo_session_init_t *id, arlo_se
  * to skip that effect; users are passed back verbatim. NULL session is a
  * no-op. */
 void arlo_session_set_handover_hooks(arlo_session_t *s, arlo_session_decoder_flush_fn decoder_flush,
-                                      void *decoder_flush_user, arlo_session_force_idle_fn force_idle,
-                                      void *force_idle_user);
+                                     void *decoder_flush_user,
+                                     arlo_session_force_idle_fn force_idle, void *force_idle_user);
 
 /* Handle one decoded inbound frame attributed to client_id (§2 C7):
  * a successful HELLO makes client_id the controlling client; commands from
  * any other client are NACK(BUSY) (err 7) until they re-HELLO. See
  * arlo_session_handle for the full contract. */
-arlo_session_result_t arlo_session_handle_from(arlo_session_t *s, uint32_t client_id, uint8_t msg_id,
-                                               uint8_t seq, const uint8_t *body, size_t body_len);
+arlo_session_result_t arlo_session_handle_from(arlo_session_t *s, uint32_t client_id,
+                                               uint8_t msg_id, uint8_t seq, const uint8_t *body,
+                                               size_t body_len);
 
 /* Handle one decoded inbound frame — the (msg_id, seq, body) an
  * arlo_framing_t sink delivers. Single-client entry point: the frame is

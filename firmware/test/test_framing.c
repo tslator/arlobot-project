@@ -52,7 +52,9 @@ static void sink(void *user, const arlo_frame_t *f) {
     c->count++;
 }
 
-static void reader_with_sink(void) { arlo_framing_init(&reader, sink, &cap); }
+static void reader_with_sink(void) {
+    arlo_framing_init(&reader, sink, &cap);
+}
 
 /* Encode a frame with the codec (the reference the reader must agree with). */
 static size_t build_frame(uint8_t *wire, size_t cap, uint8_t msg_id, uint8_t seq,

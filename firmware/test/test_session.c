@@ -121,9 +121,14 @@ static void expect_latches_untouched(const char *where) {
 }
 
 static const arlo_session_init_t test_id = {
-    TEST_BOARD_ID, TEST_FW_MAJOR,  TEST_FW_MINOR, TEST_FW_PATCH,
-    TEST_CAPS,     TEST_MAX_SAMPLE_HZ,
-    {'c', 'a', 'f', 'e', 'b', 'a', 'b', 'e'}, TEST_BUILD_DATE,
+    TEST_BOARD_ID,
+    TEST_FW_MAJOR,
+    TEST_FW_MINOR,
+    TEST_FW_PATCH,
+    TEST_CAPS,
+    TEST_MAX_SAMPLE_HZ,
+    {'c', 'a', 'f', 'e', 'b', 'a', 'b', 'e'},
+    TEST_BUILD_DATE,
 };
 
 static void sink(void *user, const uint8_t *frame, size_t frame_len) {
@@ -156,10 +161,9 @@ static void expect_msg(unsigned i, uint8_t msg_id, uint8_t *body, size_t body_ca
     size_t blen = 0;
     snprintf(where, sizeof where, "frame %u emitted", i);
     TEST_ASSERT_TRUE_MESSAGE(cap.count > i, where);
-    TEST_ASSERT_EQUAL_INT_MESSAGE(ARLO_OK,
-                                  arlo_frame_decode(cap.wire[i], cap.len[i], &mid, &seq, body,
-                                                    body_cap, &blen),
-                                  "captured frame decodes");
+    TEST_ASSERT_EQUAL_INT_MESSAGE(
+        ARLO_OK, arlo_frame_decode(cap.wire[i], cap.len[i], &mid, &seq, body, body_cap, &blen),
+        "captured frame decodes");
     snprintf(where, sizeof where, "frame %u msg_id", i);
     TEST_ASSERT_EQUAL_UINT_MESSAGE(msg_id, mid, where);
     /* Emitted MCU frames carry envelope seq 0 (session.h). */
@@ -208,9 +212,9 @@ static size_t hello_body(uint8_t *body, size_t cap, uint8_t major, uint8_t minor
 static void handle_hello(uint8_t major, uint8_t minor, uint8_t seq) {
     uint8_t body[ARLO_HELLO_BODY_BYTES];
     size_t n = hello_body(body, sizeof body, major, minor);
-    TEST_ASSERT_EQUAL_INT_MESSAGE(
-        ARLO_SESSION_HANDLED, arlo_session_handle(&session, ARLO_MSG_HELLO, seq, body, n),
-        "HELLO handled");
+    TEST_ASSERT_EQUAL_INT_MESSAGE(ARLO_SESSION_HANDLED,
+                                  arlo_session_handle(&session, ARLO_MSG_HELLO, seq, body, n),
+                                  "HELLO handled");
 }
 
 static void handle_ping(uint32_t t_ms, uint8_t seq) {
@@ -220,19 +224,18 @@ static void handle_ping(uint32_t t_ms, uint8_t seq) {
     p.t_ms = t_ms;
     TEST_ASSERT_EQUAL_INT_MESSAGE(ARLO_OK, arlo_ping_encode(&p, body, sizeof body, &n),
                                   "ping_encode");
-    TEST_ASSERT_EQUAL_INT_MESSAGE(
-        ARLO_SESSION_HANDLED, arlo_session_handle(&session, ARLO_MSG_PING, seq, body, n),
-        "PING handled");
+    TEST_ASSERT_EQUAL_INT_MESSAGE(ARLO_SESSION_HANDLED,
+                                  arlo_session_handle(&session, ARLO_MSG_PING, seq, body, n),
+                                  "PING handled");
 }
 
 /* E2d (C7): HELLO/PING attributed to a specific client id. */
 static void handle_hello_from(uint32_t client, uint8_t major, uint8_t minor, uint8_t seq) {
     uint8_t body[ARLO_HELLO_BODY_BYTES];
     size_t n = hello_body(body, sizeof body, major, minor);
-    TEST_ASSERT_EQUAL_INT_MESSAGE(ARLO_SESSION_HANDLED,
-                                  arlo_session_handle_from(&session, client, ARLO_MSG_HELLO, seq,
-                                                           body, n),
-                                  "HELLO handled");
+    TEST_ASSERT_EQUAL_INT_MESSAGE(
+        ARLO_SESSION_HANDLED,
+        arlo_session_handle_from(&session, client, ARLO_MSG_HELLO, seq, body, n), "HELLO handled");
 }
 
 static void handle_ping_from(uint32_t client, uint32_t t_ms, uint8_t seq) {
@@ -268,7 +271,8 @@ static void expect_hello_ack(unsigned i, uint8_t host_major, uint8_t host_minor)
     expect_msg(i, ARLO_MSG_HELLO_ACK, body, sizeof body, &blen);
     TEST_ASSERT_EQUAL_UINT_MESSAGE(ARLO_HELLO_ACK_BODY_BYTES, (unsigned)blen,
                                    "HELLO_ACK body length");
-    TEST_ASSERT_EQUAL_INT_MESSAGE(ARLO_OK, arlo_hello_ack_decode(body, blen, &a), "hello_ack_decode");
+    TEST_ASSERT_EQUAL_INT_MESSAGE(ARLO_OK, arlo_hello_ack_decode(body, blen, &a),
+                                  "hello_ack_decode");
     TEST_ASSERT_EQUAL_UINT_MESSAGE(host_major, a.major, "HELLO_ACK echoes host major");
     TEST_ASSERT_EQUAL_UINT_MESSAGE(host_minor, a.minor, "HELLO_ACK echoes host minor");
     TEST_ASSERT_EQUAL_UINT_MESSAGE(TEST_FW_MAJOR, a.fw_maj, "fw_maj");
@@ -338,7 +342,8 @@ static void test_ping_pre_hello_pong(void) {
     TEST_ASSERT_EQUAL_UINT_MESSAGE(ARLO_PONG_BODY_BYTES, (unsigned)blen, "PONG body length");
     TEST_ASSERT_EQUAL_INT_MESSAGE(ARLO_OK, arlo_pong_decode(body, blen, &pong), "pong_decode");
     TEST_ASSERT_EQUAL_UINT_MESSAGE(0xDEADBEEFU, pong.t_ms, "PONG echoes t_ms");
-    TEST_ASSERT_EQUAL_INT_MESSAGE(ARLO_SESSION_UNSYNC, session.state, "PING does not ready the link");
+    TEST_ASSERT_EQUAL_INT_MESSAGE(ARLO_SESSION_UNSYNC, session.state,
+                                  "PING does not ready the link");
 }
 
 static void test_ping_after_ready(void) {
@@ -394,11 +399,8 @@ static void test_pre_hello_gate_all_classes(void) {
  * see test_raw_motor_fire_and_forget.) */
 static void test_ready_commands_unhandled(void) {
     static const uint8_t reps[] = {
-        ARLO_MSG_RESET,
-        ARLO_MSG_SET_MODE,
-        ARLO_MSG_CAL_GET_TABLE,
-        ARLO_MSG_CFG_GET,
-        ARLO_MSG_FAULT_GET,
+        ARLO_MSG_RESET,   ARLO_MSG_SET_MODE,  ARLO_MSG_CAL_GET_TABLE,
+        ARLO_MSG_CFG_GET, ARLO_MSG_FAULT_GET,
     };
     handle_hello(TEST_FW_MAJOR, 0U, 1);
     for (unsigned i = 0; i < sizeof reps; i++) {
@@ -416,9 +418,9 @@ static void test_unknown_msg_nack_unsync(void) {
     /* §3.3 (E2b): unknown ids are NACK(UNKNOWN_MSG) pre-HELLO too —
      * deliberately loud; the dispatcher never sees them. */
     uint8_t junk[] = {0xAA};
-    TEST_ASSERT_EQUAL_INT_MESSAGE(
-        ARLO_SESSION_HANDLED, arlo_session_handle(&session, 0x7FU, 1, junk, sizeof junk),
-        "unknown handled");
+    TEST_ASSERT_EQUAL_INT_MESSAGE(ARLO_SESSION_HANDLED,
+                                  arlo_session_handle(&session, 0x7FU, 1, junk, sizeof junk),
+                                  "unknown handled");
     expect_nack(0, 0x7FU, 1, ARLO_NACK_UNKNOWN_MSG);
     TEST_ASSERT_EQUAL_UINT_MESSAGE(1, cap.count, "only the NACK");
     TEST_ASSERT_EQUAL_INT_MESSAGE(ARLO_SESSION_UNSYNC, session.state, "state untouched");
@@ -438,8 +440,8 @@ static void test_known_command_unhandled_when_ready(void) {
     handle_hello(TEST_FW_MAJOR, 0U, 1);
     uint8_t body[ARLO_SET_MODE_BODY_BYTES] = {ARLO_MODE_PID};
     TEST_ASSERT_EQUAL_INT_MESSAGE(
-        ARLO_SESSION_UNHANDLED, arlo_session_handle(&session, ARLO_MSG_SET_MODE, 2, body,
-                                                    sizeof body),
+        ARLO_SESSION_UNHANDLED,
+        arlo_session_handle(&session, ARLO_MSG_SET_MODE, 2, body, sizeof body),
         "dispatcher owns commands once READY");
     TEST_ASSERT_EQUAL_UINT_MESSAGE(1, cap.count, "no extra reply (HELLO_ACK only)");
 }
@@ -481,16 +483,15 @@ static void test_end_to_end_via_framing(void) {
     uint8_t ack_body[ARLO_HELLO_ACK_BODY_BYTES];
     size_t blen = 0;
     arlo_framing_init(&reader, framing_to_session, NULL);
-    TEST_ASSERT_EQUAL_INT_MESSAGE(ARLO_OK,
-                                  arlo_frame_encode(wire, sizeof wire, &n, ARLO_MSG_HELLO, 33,
-                                                    hbody, hn),
-                                  "frame_encode");
+    TEST_ASSERT_EQUAL_INT_MESSAGE(
+        ARLO_OK, arlo_frame_encode(wire, sizeof wire, &n, ARLO_MSG_HELLO, 33, hbody, hn),
+        "frame_encode");
     arlo_framing_feed(&reader, wire, n, 1000U);
     TEST_ASSERT_EQUAL_UINT_MESSAGE(1, cap.count, "HELLO_ACK emitted through the pipeline");
-    TEST_ASSERT_EQUAL_INT_MESSAGE(ARLO_OK,
-                                  arlo_frame_decode(cap.wire[0], cap.len[0], &mid, &seq, ack_body,
-                                                    sizeof ack_body, &blen),
-                                  "reply decodes");
+    TEST_ASSERT_EQUAL_INT_MESSAGE(
+        ARLO_OK,
+        arlo_frame_decode(cap.wire[0], cap.len[0], &mid, &seq, ack_body, sizeof ack_body, &blen),
+        "reply decodes");
     TEST_ASSERT_EQUAL_UINT_MESSAGE(ARLO_MSG_HELLO_ACK, mid, "HELLO_ACK");
     TEST_ASSERT_EQUAL_INT_MESSAGE(ARLO_OK, arlo_hello_ack_decode(ack_body, blen, &ack),
                                   "hello_ack_decode");
@@ -522,20 +523,18 @@ static void test_acked_pairing_session_owned(void) {
  * ACK for them. */
 static void test_acked_pairing_dispatcher(void) {
     static const uint8_t acked[] = {
-        ARLO_MSG_RESET,         ARLO_MSG_NVM_ERASE,   ARLO_MSG_CMD_VEL,
-        ARLO_MSG_SET_MODE,      ARLO_MSG_ESTOP,       ARLO_MSG_ESTOP_CLEAR,
-        ARLO_MSG_ODOM_CLEAR,    ARLO_MSG_ENC_CLEAR,   ARLO_MSG_CAL_GET_TABLE,
-        ARLO_MSG_CAL_WRITE_TABLE, ARLO_MSG_CAL_CLEAR, ARLO_MSG_CFG_GET,
-        ARLO_MSG_CFG_SET,       ARLO_MSG_CFG_SAVE,    ARLO_MSG_CFG_LOAD,
-        ARLO_MSG_CFG_CLEAR,
+        ARLO_MSG_RESET,         ARLO_MSG_NVM_ERASE,       ARLO_MSG_CMD_VEL,    ARLO_MSG_SET_MODE,
+        ARLO_MSG_ESTOP,         ARLO_MSG_ESTOP_CLEAR,     ARLO_MSG_ODOM_CLEAR, ARLO_MSG_ENC_CLEAR,
+        ARLO_MSG_CAL_GET_TABLE, ARLO_MSG_CAL_WRITE_TABLE, ARLO_MSG_CAL_CLEAR,  ARLO_MSG_CFG_GET,
+        ARLO_MSG_CFG_SET,       ARLO_MSG_CFG_SAVE,        ARLO_MSG_CFG_LOAD,   ARLO_MSG_CFG_CLEAR,
     };
     handle_hello(TEST_FW_MAJOR, 0U, 1);
     for (unsigned i = 0; i < sizeof acked; i++) {
         char where[48];
         uint8_t seq = (uint8_t)(0x20U + i);
         snprintf(where, sizeof where, "id 0x%02X ACKed", acked[i]);
-        TEST_ASSERT_EQUAL_INT_MESSAGE(ARLO_ACK_SCOPE_ACKED,
-                                      arlo_session_ack_scope(acked[i]), where);
+        TEST_ASSERT_EQUAL_INT_MESSAGE(ARLO_ACK_SCOPE_ACKED, arlo_session_ack_scope(acked[i]),
+                                      where);
         TEST_ASSERT_EQUAL_INT_MESSAGE(ARLO_SESSION_UNHANDLED,
                                       arlo_session_handle(&session, acked[i], seq, NULL, 0),
                                       "dispatcher owns the command");
@@ -575,9 +574,9 @@ static void test_back_to_back_in_order(void) {
  * the window-1 slot). */
 static void test_hello_frees_pending(void) {
     handle_hello(TEST_FW_MAJOR, 0U, 1);
-    TEST_ASSERT_EQUAL_INT_MESSAGE(
-        ARLO_SESSION_UNHANDLED, arlo_session_handle(&session, ARLO_MSG_SET_MODE, 2, NULL, 0),
-        "command occupies the slot");
+    TEST_ASSERT_EQUAL_INT_MESSAGE(ARLO_SESSION_UNHANDLED,
+                                  arlo_session_handle(&session, ARLO_MSG_SET_MODE, 2, NULL, 0),
+                                  "command occupies the slot");
     expect_pending(ARLO_MSG_SET_MODE, 2);
     handle_hello(TEST_FW_MAJOR, 1U, 3);
     expect_no_pending();
@@ -590,12 +589,11 @@ static void test_hello_frees_pending(void) {
 static void test_raw_motor_fire_and_forget(void) {
     uint8_t pwm[] = {0x01, 0x00, 0x00, 0x02}; /* payload irrelevant to the session */
     handle_hello(TEST_FW_MAJOR, 0U, 1);
-    TEST_ASSERT_EQUAL_INT_MESSAGE(ARLO_ACK_SCOPE_NEVER,
-                                  arlo_session_ack_scope(ARLO_MSG_RAW_MOTOR),
+    TEST_ASSERT_EQUAL_INT_MESSAGE(ARLO_ACK_SCOPE_NEVER, arlo_session_ack_scope(ARLO_MSG_RAW_MOTOR),
                                   "RAW_MOTOR never ACKed (B2)");
-    TEST_ASSERT_EQUAL_INT_MESSAGE(
-        ARLO_SESSION_UNHANDLED, arlo_session_handle(&session, ARLO_MSG_CMD_VEL, 7, NULL, 0),
-        "command occupies the slot");
+    TEST_ASSERT_EQUAL_INT_MESSAGE(ARLO_SESSION_UNHANDLED,
+                                  arlo_session_handle(&session, ARLO_MSG_CMD_VEL, 7, NULL, 0),
+                                  "command occupies the slot");
     expect_pending(ARLO_MSG_CMD_VEL, 7);
     for (unsigned i = 0; i < 3; i++) {
         TEST_ASSERT_EQUAL_INT_MESSAGE(
@@ -620,9 +618,9 @@ static void test_raw_motor_fire_and_forget(void) {
 static void test_raw_motor_liveness_counter(void) {
     uint8_t pwm[] = {0x00, 0x00, 0x00, 0x00};
     TEST_ASSERT_EQUAL_UINT_MESSAGE(0, arlo_session_raw_motor_liveness(&session), "starts at 0");
-    TEST_ASSERT_EQUAL_INT_MESSAGE(
-        ARLO_SESSION_HANDLED, arlo_session_handle(&session, ARLO_MSG_RAW_MOTOR, 1, pwm, 4),
-        "pre-HELLO RAW_MOTOR gated");
+    TEST_ASSERT_EQUAL_INT_MESSAGE(ARLO_SESSION_HANDLED,
+                                  arlo_session_handle(&session, ARLO_MSG_RAW_MOTOR, 1, pwm, 4),
+                                  "pre-HELLO RAW_MOTOR gated");
     expect_nack(0, ARLO_MSG_RAW_MOTOR, 1, ARLO_NACK_NOT_READY);
     TEST_ASSERT_EQUAL_UINT_MESSAGE(0, arlo_session_raw_motor_liveness(&session),
                                    "rejected frame does not feed the counter");
@@ -643,10 +641,9 @@ static void test_raw_motor_liveness_counter(void) {
  * (e.g. the FAULT frame answering FAULT_GET) is the dispatcher's job. */
 static void test_never_acked_emit_nothing(void) {
     static const uint8_t never[] = {
-        ARLO_MSG_HELLO_ACK, ARLO_MSG_PONG,   ARLO_MSG_ACK,      ARLO_MSG_NACK,
-        ARLO_MSG_STATUS,    ARLO_MSG_ODOM,   ARLO_MSG_ENCODERS, ARLO_MSG_SAMPLE,
-        ARLO_MSG_CAL_TABLE, ARLO_MSG_CFG_SNAPSHOT,
-        ARLO_MSG_FAULT,     ARLO_MSG_FAULT_GET,
+        ARLO_MSG_HELLO_ACK, ARLO_MSG_PONG,         ARLO_MSG_ACK,      ARLO_MSG_NACK,
+        ARLO_MSG_STATUS,    ARLO_MSG_ODOM,         ARLO_MSG_ENCODERS, ARLO_MSG_SAMPLE,
+        ARLO_MSG_CAL_TABLE, ARLO_MSG_CFG_SNAPSHOT, ARLO_MSG_FAULT,    ARLO_MSG_FAULT_GET,
     };
     handle_hello(TEST_FW_MAJOR, 0U, 1);
     for (unsigned i = 0; i < sizeof never; i++) {
@@ -677,13 +674,13 @@ static void test_nack_single_response_err_codes(void) {
     handle_hello((uint8_t)(TEST_FW_MAJOR + 1U), 0U, 4);
     expect_nack(1, ARLO_MSG_HELLO, 4, ARLO_NACK_VERSION_MISMATCH);
     /* NACK(UNKNOWN_MSG): unassigned id. */
-    TEST_ASSERT_EQUAL_INT_MESSAGE(
-        ARLO_SESSION_HANDLED, arlo_session_handle(&session, 0x7FU, 5, NULL, 0), "handled");
+    TEST_ASSERT_EQUAL_INT_MESSAGE(ARLO_SESSION_HANDLED,
+                                  arlo_session_handle(&session, 0x7FU, 5, NULL, 0), "handled");
     expect_nack(2, 0x7FU, 5, ARLO_NACK_UNKNOWN_MSG);
     /* NACK(NOT_READY): known command pre-HELLO. */
-    TEST_ASSERT_EQUAL_INT_MESSAGE(
-        ARLO_SESSION_HANDLED, arlo_session_handle(&session, ARLO_MSG_SET_MODE, 6, NULL, 0),
-        "handled");
+    TEST_ASSERT_EQUAL_INT_MESSAGE(ARLO_SESSION_HANDLED,
+                                  arlo_session_handle(&session, ARLO_MSG_SET_MODE, 6, NULL, 0),
+                                  "handled");
     expect_nack(3, ARLO_MSG_SET_MODE, 6, ARLO_NACK_NOT_READY);
     TEST_ASSERT_EQUAL_UINT_MESSAGE(4, cap.count, "exactly one NACK per rejection");
     expect_no_pending();
@@ -705,13 +702,13 @@ static void test_handover_ack_then_act(void) {
     TEST_ASSERT_EQUAL_UINT_MESSAGE(0, stub_hooks.force_idle_calls, "first HELLO: no force-IDLE");
     /* Leave a command in flight and some RAW traffic behind for the
      * handover to clean up / leave alone. */
-    TEST_ASSERT_EQUAL_INT_MESSAGE(
-        ARLO_SESSION_UNHANDLED, arlo_session_handle(&session, ARLO_MSG_SET_MODE, 2, NULL, 0),
-        "command occupies the slot");
+    TEST_ASSERT_EQUAL_INT_MESSAGE(ARLO_SESSION_UNHANDLED,
+                                  arlo_session_handle(&session, ARLO_MSG_SET_MODE, 2, NULL, 0),
+                                  "command occupies the slot");
     expect_pending(ARLO_MSG_SET_MODE, 2);
-    TEST_ASSERT_EQUAL_INT_MESSAGE(
-        ARLO_SESSION_HANDLED, arlo_session_handle(&session, ARLO_MSG_RAW_MOTOR, 3, pwm, 4),
-        "RAW_MOTOR accepted");
+    TEST_ASSERT_EQUAL_INT_MESSAGE(ARLO_SESSION_HANDLED,
+                                  arlo_session_handle(&session, ARLO_MSG_RAW_MOTOR, 3, pwm, 4),
+                                  "RAW_MOTOR accepted");
     live_before = arlo_session_raw_motor_liveness(&session);
     evt_n = 0;
     memset(evt, 0, sizeof evt);
@@ -742,9 +739,9 @@ static void test_failed_hello_is_complete_noop(void) {
     handle_hello_from(7U, TEST_FW_MAJOR, 2U, 2); /* handover to client 7 */
     TEST_ASSERT_EQUAL_UINT_MESSAGE(7U, arlo_session_controlling_client(&session),
                                    "client 7 controls");
-    TEST_ASSERT_EQUAL_INT_MESSAGE(
-        ARLO_SESSION_UNHANDLED, arlo_session_handle(&session, ARLO_MSG_SET_MODE, 3, NULL, 0),
-        "command occupies the slot");
+    TEST_ASSERT_EQUAL_INT_MESSAGE(ARLO_SESSION_UNHANDLED,
+                                  arlo_session_handle(&session, ARLO_MSG_SET_MODE, 3, NULL, 0),
+                                  "command occupies the slot");
     expect_pending(ARLO_MSG_SET_MODE, 3);
     live_before = arlo_session_raw_motor_liveness(&session);
     evt_n = 0;
@@ -777,8 +774,8 @@ static void test_non_controlling_client_busy(void) {
     /* UNSYNC: the pre-HELLO gate precedes the BUSY rule — NOT_READY, not
      * BUSY, even though no client controls yet. */
     TEST_ASSERT_EQUAL_INT_MESSAGE(
-        ARLO_SESSION_HANDLED,
-        arlo_session_handle_from(&session, 2U, ARLO_MSG_SET_MODE, 1, NULL, 0), "pre-HELLO gated");
+        ARLO_SESSION_HANDLED, arlo_session_handle_from(&session, 2U, ARLO_MSG_SET_MODE, 1, NULL, 0),
+        "pre-HELLO gated");
     expect_nack(0, ARLO_MSG_SET_MODE, 1, ARLO_NACK_NOT_READY);
     /* Client 1 completes HELLO and becomes controlling. */
     handle_hello_from(1U, TEST_FW_MAJOR, 0U, 2);
@@ -786,8 +783,8 @@ static void test_non_controlling_client_busy(void) {
                                    "client 1 controls");
     /* A command from client 2 -> NACK(BUSY), not dispatched, slot free. */
     TEST_ASSERT_EQUAL_INT_MESSAGE(
-        ARLO_SESSION_HANDLED,
-        arlo_session_handle_from(&session, 2U, ARLO_MSG_CMD_VEL, 3, NULL, 0), "BUSY handled");
+        ARLO_SESSION_HANDLED, arlo_session_handle_from(&session, 2U, ARLO_MSG_CMD_VEL, 3, NULL, 0),
+        "BUSY handled");
     expect_nack(2, ARLO_MSG_CMD_VEL, 3, ARLO_NACK_BUSY);
     expect_no_pending();
     /* PING is link liveness, not control: still answered (§2). */
@@ -796,17 +793,16 @@ static void test_non_controlling_client_busy(void) {
     /* A late RAW_MOTOR from a non-controlling client is rejected silently
      * (§2.2 late-RAW rejection; B2: never ACK/NACK): no reply, no liveness. */
     TEST_ASSERT_EQUAL_INT_MESSAGE(
-        ARLO_SESSION_HANDLED,
-        arlo_session_handle_from(&session, 2U, ARLO_MSG_RAW_MOTOR, 5, pwm, 4),
+        ARLO_SESSION_HANDLED, arlo_session_handle_from(&session, 2U, ARLO_MSG_RAW_MOTOR, 5, pwm, 4),
         "late RAW_MOTOR consumed silently");
     TEST_ASSERT_EQUAL_UINT_MESSAGE(4U, cap.count, "no reply to the rejected RAW_MOTOR");
     TEST_ASSERT_EQUAL_UINT_MESSAGE(0, arlo_session_raw_motor_liveness(&session),
                                    "rejected RAW_MOTOR does not feed liveness");
     /* An unknown id from a non-controlling client keeps the §3.3 loud
      * reject (it is not a command, so BUSY does not apply). */
-    TEST_ASSERT_EQUAL_INT_MESSAGE(
-        ARLO_SESSION_HANDLED, arlo_session_handle_from(&session, 2U, 0x7FU, 6, NULL, 0),
-        "unknown handled");
+    TEST_ASSERT_EQUAL_INT_MESSAGE(ARLO_SESSION_HANDLED,
+                                  arlo_session_handle_from(&session, 2U, 0x7FU, 6, NULL, 0),
+                                  "unknown handled");
     expect_nack(4, 0x7FU, 6, ARLO_NACK_UNKNOWN_MSG);
     /* The controlling client's commands still pass through untouched. */
     TEST_ASSERT_EQUAL_INT_MESSAGE(
@@ -824,8 +820,8 @@ static void test_rehello_transfers_control(void) {
     seed_latches();
     handle_hello_from(1U, TEST_FW_MAJOR, 0U, 1); /* client 1 controls */
     TEST_ASSERT_EQUAL_INT_MESSAGE(
-        ARLO_SESSION_HANDLED,
-        arlo_session_handle_from(&session, 2U, ARLO_MSG_CMD_VEL, 2, NULL, 0), "client 2 blocked");
+        ARLO_SESSION_HANDLED, arlo_session_handle_from(&session, 2U, ARLO_MSG_CMD_VEL, 2, NULL, 0),
+        "client 2 blocked");
     expect_nack(1, ARLO_MSG_CMD_VEL, 2, ARLO_NACK_BUSY);
     evt_n = 0;
     memset(evt, 0, sizeof evt);
@@ -845,8 +841,8 @@ static void test_rehello_transfers_control(void) {
     expect_pending(ARLO_MSG_SET_MODE, 4);
     /* The previous controller is now the non-controlling one: BUSY. */
     TEST_ASSERT_EQUAL_INT_MESSAGE(
-        ARLO_SESSION_HANDLED,
-        arlo_session_handle_from(&session, 1U, ARLO_MSG_CMD_VEL, 5, NULL, 0), "old controller BUSY");
+        ARLO_SESSION_HANDLED, arlo_session_handle_from(&session, 1U, ARLO_MSG_CMD_VEL, 5, NULL, 0),
+        "old controller BUSY");
     expect_nack(3, ARLO_MSG_CMD_VEL, 5, ARLO_NACK_BUSY);
     expect_pending(ARLO_MSG_SET_MODE, 4); /* the reject did not disturb the slot */
 }
@@ -916,8 +912,8 @@ static void test_ack_scope_unknown_ids(void) {
     for (unsigned i = 0; i < sizeof unassigned; i++) {
         char where[48];
         snprintf(where, sizeof where, "unassigned 0x%02X UNKNOWN", unassigned[i]);
-        TEST_ASSERT_EQUAL_INT_MESSAGE(ARLO_ACK_SCOPE_UNKNOWN,
-                                      arlo_session_ack_scope(unassigned[i]), where);
+        TEST_ASSERT_EQUAL_INT_MESSAGE(ARLO_ACK_SCOPE_UNKNOWN, arlo_session_ack_scope(unassigned[i]),
+                                      where);
     }
 }
 

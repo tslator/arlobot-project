@@ -42,7 +42,14 @@ void tearDown(void) {}
 
 typedef struct jval jval;
 
-typedef enum { JV_NULL, JV_BOOL, JV_NUM, JV_STR, JV_ARR, JV_OBJ } jkind;
+typedef enum {
+    JV_NULL,
+    JV_BOOL,
+    JV_NUM,
+    JV_STR,
+    JV_ARR,
+    JV_OBJ
+} jkind;
 
 struct jval {
     jkind kind;
@@ -84,7 +91,9 @@ static void skip_ws(jparser *jp) {
     }
 }
 
-static int jpeek(const jparser *jp) { return jp->p < jp->end ? (unsigned char)*jp->p : -1; }
+static int jpeek(const jparser *jp) {
+    return jp->p < jp->end ? (unsigned char)*jp->p : -1;
+}
 
 static int jtake(jparser *jp, int c) {
     if (jpeek(jp) == c) {
@@ -462,7 +471,17 @@ static const jval *load_json(const char *name) {
 
 /* Maps one JSON "fields" key onto one arlo_<msg>_fields_t member so the
  * generic fill/compare below can drive any message codec. */
-typedef enum { FT_U8, FT_U16, FT_U32, FT_I16, FT_I32, FT_F32, FT_STR, FT_U8ARR, FT_I16ARR } fkind;
+typedef enum {
+    FT_U8,
+    FT_U16,
+    FT_U32,
+    FT_I16,
+    FT_I32,
+    FT_F32,
+    FT_STR,
+    FT_U8ARR,
+    FT_I16ARR
+} fkind;
 
 typedef struct {
     const char *name;
@@ -877,8 +896,12 @@ static char g_label[192];
 static const jval *g_case;
 static const msg_codec *g_mc;
 
-static void do_golden(void) { golden_case(g_case, g_mc, g_label); }
-static void do_negative(void) { negative_case(g_case, g_label); }
+static void do_golden(void) {
+    golden_case(g_case, g_mc, g_label);
+}
+static void do_negative(void) {
+    negative_case(g_case, g_label);
+}
 
 static void run_golden(const char *label, const jval *c, const msg_codec *mc) {
     snprintf(g_label, sizeof g_label, "%s", label);
