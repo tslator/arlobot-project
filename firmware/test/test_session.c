@@ -1,14 +1,17 @@
-/* test_session.c — Unity suite for the core session module (bead
- * workspace-x85.3.1, protocol §2/§2.1, §3.4, §4 0x0 System class).
+/* test_session.c — Unity suite for the core session module (beads
+ * workspace-x85.3.1 + workspace-x85.3.2, protocol §2/§2.1, §3.3, §3.4,
+ * §4 message map).
  *
  * Covers: HELLO happy path (UNSYNC -> READY, HELLO_ACK emitted), the §2
  * major gate (NACK(VERSION_MISMATCH) err 9, session stays UNSYNC), §2.1
  * minor policy (any host minor accepted, including minor > fw minor),
  * HELLO_ACK field values from the init-time identity, pre-HELLO PING
- * answered with PONG (t_ms echo), pre-HELLO NACK(NOT_READY) for other
- * known commands, dispatcher hand-off (unknown ids and READY-state
- * commands report UNHANDLED), malformed-body rejects, and a repeated
- * HELLO re-sending HELLO_ACK (first-HELLO scope; §2.2 handover is E2d).
+ * answered with PONG (t_ms echo), the pre-HELLO gate NACK(NOT_READY) for a
+ * representative command of every §4 class, §3.3 NACK(UNKNOWN_MSG) for
+ * unknown ids in both states, dispatcher hand-off (known READY-state
+ * commands report UNHANDLED), the §3.4 ACK-scope classifier over every
+ * assigned §4 id, malformed-body rejects, and a repeated HELLO re-sending
+ * HELLO_ACK (first-HELLO scope; §2.2 handover is E2d).
  * One end-to-end case drives the session through the framing reader.
  */
 #include <stdint.h>
@@ -238,15 +241,73 @@ static void test_not_ready_pre_hello(void) {
     TEST_ASSERT_EQUAL_INT_MESSAGE(ARLO_SESSION_UNSYNC, session.state, "stays UNSYNC");
 }
 
-static void test_unknown_msg_unhandled(void) {
-    /* §3.3 NACK(UNKNOWN_MSG) is the dispatcher's job: the session reports
-     * UNHANDLED and emits nothing. */
+/* E2b: the §2 pre-HELLO gate covers a representative command of every §4
+ * class — each known non-session id is NACK(NOT_READY) before HELLO, and
+ * the gate rejects before any body decoding (empty bodies here). */
+static void test_pre_hello_gate_all_classes(void) {
+    static const uint8_t reps[] = {
+        ARLO_MSG_RESET,         /* 0x0 System */
+        ARLO_MSG_CMD_VEL,       /* 0x1 Control */
+        ARLO_MSG_CAL_GET_TABLE, /* 0x3 Calibration */
+        ARLO_MSG_RAW_MOTOR,     /* 0x3 Calibration (B2 fire-and-forget) */
+        ARLO_MSG_CFG_GET,       /* 0x4 Config */
+        ARLO_MSG_FAULT_GET,     /* 0x5 Fault */
+    };
+    for (unsigned i = 0; i < sizeof reps; i++) {
+        char where[48];
+        snprintf(where, sizeof where, "class rep 0x%02X handled", reps[i]);
+        TEST_ASSERT_EQUAL_INT_MESSAGE(ARLO_SESSION_HANDLED,
+                                      arlo_session_handle(&session, reps[i], (uint8_t)i, NULL, 0),
+                                      where);
+        expect_nack(i, reps[i], (uint8_t)i, ARLO_NACK_NOT_READY);
+        TEST_ASSERT_EQUAL_INT_MESSAGE(ARLO_SESSION_UNSYNC, session.state, "stays UNSYNC");
+    }
+    TEST_ASSERT_EQUAL_UINT_MESSAGE(sizeof reps, cap.count, "one NACK per command");
+}
+
+/* E2b: once READY the same known commands are the dispatcher's — the
+ * session hands off (UNHANDLED) and emits nothing extra. */
+static void test_ready_commands_unhandled(void) {
+    static const uint8_t reps[] = {
+        ARLO_MSG_RESET,
+        ARLO_MSG_SET_MODE,
+        ARLO_MSG_CAL_GET_TABLE,
+        ARLO_MSG_RAW_MOTOR,
+        ARLO_MSG_CFG_GET,
+        ARLO_MSG_FAULT_GET,
+    };
+    handle_hello(TEST_FW_MAJOR, 0U, 1);
+    for (unsigned i = 0; i < sizeof reps; i++) {
+        char where[48];
+        snprintf(where, sizeof where, "ready cmd 0x%02X unhandled", reps[i]);
+        TEST_ASSERT_EQUAL_INT_MESSAGE(ARLO_SESSION_UNHANDLED,
+                                      arlo_session_handle(&session, reps[i], (uint8_t)i, NULL, 0),
+                                      where);
+    }
+    TEST_ASSERT_EQUAL_UINT_MESSAGE(1, cap.count, "no replies (HELLO_ACK only)");
+    TEST_ASSERT_EQUAL_INT_MESSAGE(ARLO_SESSION_READY, session.state, "stays READY");
+}
+
+static void test_unknown_msg_nack_unsync(void) {
+    /* §3.3 (E2b): unknown ids are NACK(UNKNOWN_MSG) pre-HELLO too —
+     * deliberately loud; the dispatcher never sees them. */
     uint8_t junk[] = {0xAA};
     TEST_ASSERT_EQUAL_INT_MESSAGE(
-        ARLO_SESSION_UNHANDLED, arlo_session_handle(&session, 0x7FU, 1, junk, sizeof junk),
-        "unknown id unhandled");
-    TEST_ASSERT_EQUAL_UINT_MESSAGE(0, cap.count, "no reply from the session");
+        ARLO_SESSION_HANDLED, arlo_session_handle(&session, 0x7FU, 1, junk, sizeof junk),
+        "unknown handled");
+    expect_nack(0, 0x7FU, 1, ARLO_NACK_UNKNOWN_MSG);
+    TEST_ASSERT_EQUAL_UINT_MESSAGE(1, cap.count, "only the NACK");
     TEST_ASSERT_EQUAL_INT_MESSAGE(ARLO_SESSION_UNSYNC, session.state, "state untouched");
+}
+
+static void test_unknown_msg_nack_ready(void) {
+    /* §3.3 in the READY state as well. */
+    handle_hello(TEST_FW_MAJOR, 0U, 1);
+    TEST_ASSERT_EQUAL_INT_MESSAGE(
+        ARLO_SESSION_HANDLED, arlo_session_handle(&session, 0x00U, 2, NULL, 0), "unknown handled");
+    expect_nack(1, 0x00U, 2, ARLO_NACK_UNKNOWN_MSG);
+    TEST_ASSERT_EQUAL_UINT_MESSAGE(2, cap.count, "HELLO_ACK + NACK");
+    TEST_ASSERT_EQUAL_INT_MESSAGE(ARLO_SESSION_READY, session.state, "state untouched");
 }
 
 static void test_known_command_unhandled_when_ready(void) {
@@ -312,6 +373,76 @@ static void test_end_to_end_via_framing(void) {
     TEST_ASSERT_EQUAL_INT_MESSAGE(ARLO_SESSION_READY, session.state, "READY via pipeline");
 }
 
+/* E2b: §3.4 ACK-scope classifier over every assigned §4 id, plus
+ * unassigned ids reporting UNKNOWN (the §3.3 NACK path). */
+typedef struct {
+    uint8_t msg_id;
+    arlo_ack_scope_t scope;
+} ack_scope_case;
+
+static const ack_scope_case ack_scope_table[] = {
+    /* 0x0 System: ACKed except ACK/NACK/PONG and the HELLO_ACK reply. */
+    {ARLO_MSG_HELLO, ARLO_ACK_SCOPE_ACKED},
+    {ARLO_MSG_HELLO_ACK, ARLO_ACK_SCOPE_NEVER},
+    {ARLO_MSG_PING, ARLO_ACK_SCOPE_ACKED},
+    {ARLO_MSG_PONG, ARLO_ACK_SCOPE_NEVER},
+    {ARLO_MSG_ACK, ARLO_ACK_SCOPE_NEVER},
+    {ARLO_MSG_NACK, ARLO_ACK_SCOPE_NEVER},
+    {ARLO_MSG_RESET, ARLO_ACK_SCOPE_ACKED},
+    {ARLO_MSG_NVM_ERASE, ARLO_ACK_SCOPE_ACKED},
+    /* 0x1 Control: all ACKed. */
+    {ARLO_MSG_CMD_VEL, ARLO_ACK_SCOPE_ACKED},
+    {ARLO_MSG_SET_MODE, ARLO_ACK_SCOPE_ACKED},
+    {ARLO_MSG_ESTOP, ARLO_ACK_SCOPE_ACKED},
+    {ARLO_MSG_ESTOP_CLEAR, ARLO_ACK_SCOPE_ACKED},
+    {ARLO_MSG_ODOM_CLEAR, ARLO_ACK_SCOPE_ACKED},
+    {ARLO_MSG_ENC_CLEAR, ARLO_ACK_SCOPE_ACKED},
+    /* 0x2 Telemetry: never ACKed. */
+    {ARLO_MSG_STATUS, ARLO_ACK_SCOPE_NEVER},
+    {ARLO_MSG_ODOM, ARLO_ACK_SCOPE_NEVER},
+    {ARLO_MSG_ENCODERS, ARLO_ACK_SCOPE_NEVER},
+    {ARLO_MSG_SAMPLE, ARLO_ACK_SCOPE_NEVER},
+    /* 0x3 Calibration: commands ACKed; CAL_TABLE reply and RAW_MOTOR (B2)
+     * never. */
+    {ARLO_MSG_CAL_GET_TABLE, ARLO_ACK_SCOPE_ACKED},
+    {ARLO_MSG_CAL_TABLE, ARLO_ACK_SCOPE_NEVER},
+    {ARLO_MSG_CAL_WRITE_TABLE, ARLO_ACK_SCOPE_ACKED},
+    {ARLO_MSG_CAL_CLEAR, ARLO_ACK_SCOPE_ACKED},
+    {ARLO_MSG_RAW_MOTOR, ARLO_ACK_SCOPE_NEVER},
+    /* 0x4 Config: commands ACKed; CFG_SNAPSHOT reply never. */
+    {ARLO_MSG_CFG_GET, ARLO_ACK_SCOPE_ACKED},
+    {ARLO_MSG_CFG_SNAPSHOT, ARLO_ACK_SCOPE_NEVER},
+    {ARLO_MSG_CFG_SET, ARLO_ACK_SCOPE_ACKED},
+    {ARLO_MSG_CFG_SAVE, ARLO_ACK_SCOPE_ACKED},
+    {ARLO_MSG_CFG_LOAD, ARLO_ACK_SCOPE_ACKED},
+    {ARLO_MSG_CFG_CLEAR, ARLO_ACK_SCOPE_ACKED},
+    /* 0x5 Fault: whole class never ACKed (v0.2). */
+    {ARLO_MSG_FAULT, ARLO_ACK_SCOPE_NEVER},
+    {ARLO_MSG_FAULT_GET, ARLO_ACK_SCOPE_NEVER},
+};
+
+static void test_ack_scope_table(void) {
+    for (unsigned i = 0; i < sizeof ack_scope_table / sizeof ack_scope_table[0]; i++) {
+        char where[48];
+        snprintf(where, sizeof where, "id 0x%02X scope", ack_scope_table[i].msg_id);
+        TEST_ASSERT_EQUAL_INT_MESSAGE(ack_scope_table[i].scope,
+                                      arlo_session_ack_scope(ack_scope_table[i].msg_id), where);
+    }
+}
+
+static void test_ack_scope_unknown_ids(void) {
+    /* Unassigned §4 space (0x52-0x5F, classes 0x6x-0xFx reserved, and the
+     * gaps) classifies UNKNOWN: those ids take the §3.3 NACK path. */
+    static const uint8_t unassigned[] = {0x00, 0x05, 0x0A, 0x0F, 0x16, 0x1F, 0x24, 0x2F,
+                                         0x35, 0x3F, 0x46, 0x4F, 0x52, 0x5F, 0x60, 0xFF};
+    for (unsigned i = 0; i < sizeof unassigned; i++) {
+        char where[48];
+        snprintf(where, sizeof where, "unassigned 0x%02X UNKNOWN", unassigned[i]);
+        TEST_ASSERT_EQUAL_INT_MESSAGE(ARLO_ACK_SCOPE_UNKNOWN,
+                                      arlo_session_ack_scope(unassigned[i]), where);
+    }
+}
+
 /* Unity already defines RUN_TEST; use our own name to avoid the clash. */
 #define RUN_CASE(t) UnityDefaultTestRun(t, #t, __LINE__)
 
@@ -324,10 +455,15 @@ int main(void) {
     RUN_CASE(test_ping_pre_hello_pong);
     RUN_CASE(test_ping_after_ready);
     RUN_CASE(test_not_ready_pre_hello);
-    RUN_CASE(test_unknown_msg_unhandled);
+    RUN_CASE(test_pre_hello_gate_all_classes);
+    RUN_CASE(test_ready_commands_unhandled);
+    RUN_CASE(test_unknown_msg_nack_unsync);
+    RUN_CASE(test_unknown_msg_nack_ready);
     RUN_CASE(test_known_command_unhandled_when_ready);
     RUN_CASE(test_bad_hello_payload);
     RUN_CASE(test_repeat_hello_reacks);
+    RUN_CASE(test_ack_scope_table);
+    RUN_CASE(test_ack_scope_unknown_ids);
     RUN_CASE(test_end_to_end_via_framing);
     return (int)UNITY_END();
 }

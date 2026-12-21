@@ -1,5 +1,7 @@
 /* session.c — session state + HELLO handshake (bead workspace-x85.3.1,
- * protocol §2/§2.1). See session.h for the rule summary and scope.
+ * protocol §2/§2.1), the pre-HELLO gate + §3.3 unknown-ID NACK and the
+ * §3.4 ACK-scope classifier (bead workspace-x85.3.2, E2b).
+ * See session.h for the rule summary and scope.
  *
  * Pure C11: codec calls only (arlo_* from gen/arlobot_codec.h), no libc
  * beyond string, no ports/ dependency.
@@ -86,6 +88,72 @@ static void emit_pong(arlo_session_t *s, uint32_t t_ms) {
     }
 }
 
+/* §3.4 ACK-scope classifier (E2b).
+ *
+ * ACKed: the System commands HELLO/PING/RESET/NVM_ERASE (i.e. the 0x0 class
+ * except ACK/NACK/PONG), all Control commands, the Calibration commands,
+ * and the Config commands.
+ * Never ACKed: telemetry (0x2x), PONG, the whole 0x5 FAULT class (v0.2:
+ * FAULT_GET is answered by the FAULT frame itself), and RAW_MOTOR 0x34
+ * (B2 fire-and-forget).
+ *
+ * Interpretation (approved at the E2b gate): §3.4 enumerates *commands*,
+ * and MCU->host responses are not commands — HELLO_ACK, CAL_TABLE and
+ * CFG_SNAPSHOT classify NEVER, matching the per-id "not acked" comments in
+ * gen/arlobot_codec.h. Unassigned ids get UNKNOWN: they take the §3.3
+ * NACK(UNKNOWN_MSG) path, where ACK scope does not apply.
+ */
+arlo_ack_scope_t arlo_session_ack_scope(uint8_t msg_id) {
+    switch (msg_id) {
+    /* System commands (§3.4: all System except ACK/NACK/PONG). */
+    case ARLO_MSG_HELLO:
+    case ARLO_MSG_PING:
+    case ARLO_MSG_RESET:
+    case ARLO_MSG_NVM_ERASE:
+    /* Control class (0x1). */
+    case ARLO_MSG_CMD_VEL:
+    case ARLO_MSG_SET_MODE:
+    case ARLO_MSG_ESTOP:
+    case ARLO_MSG_ESTOP_CLEAR:
+    case ARLO_MSG_ODOM_CLEAR:
+    case ARLO_MSG_ENC_CLEAR:
+    /* Calibration commands (0x3, except CAL_TABLE and RAW_MOTOR). */
+    case ARLO_MSG_CAL_GET_TABLE:
+    case ARLO_MSG_CAL_WRITE_TABLE:
+    case ARLO_MSG_CAL_CLEAR:
+    /* Config commands (0x4, except CFG_SNAPSHOT). */
+    case ARLO_MSG_CFG_GET:
+    case ARLO_MSG_CFG_SET:
+    case ARLO_MSG_CFG_SAVE:
+    case ARLO_MSG_CFG_LOAD:
+    case ARLO_MSG_CFG_CLEAR:
+        return ARLO_ACK_SCOPE_ACKED;
+    /* MCU->host responses and echoes: never ACKed (see note above). */
+    case ARLO_MSG_HELLO_ACK:
+    case ARLO_MSG_PONG:
+    case ARLO_MSG_ACK:
+    case ARLO_MSG_NACK:
+    case ARLO_MSG_CAL_TABLE:
+    case ARLO_MSG_CFG_SNAPSHOT:
+        return ARLO_ACK_SCOPE_NEVER;
+    /* Telemetry class (0x2x): never ACKed. */
+    case ARLO_MSG_STATUS:
+    case ARLO_MSG_ODOM:
+    case ARLO_MSG_ENCODERS:
+    case ARLO_MSG_SAMPLE:
+        return ARLO_ACK_SCOPE_NEVER;
+    /* RAW_MOTOR: fire-and-forget (B2). */
+    case ARLO_MSG_RAW_MOTOR:
+        return ARLO_ACK_SCOPE_NEVER;
+    /* Whole 0x5 FAULT class: never ACKed (v0.2). */
+    case ARLO_MSG_FAULT:
+    case ARLO_MSG_FAULT_GET:
+        return ARLO_ACK_SCOPE_NEVER;
+    default:
+        return ARLO_ACK_SCOPE_UNKNOWN;
+    }
+}
+
 arlo_session_result_t arlo_session_handle(arlo_session_t *s, uint8_t msg_id, uint8_t seq,
                                           const uint8_t *body, size_t body_len) {
     if (s == NULL) {
@@ -126,8 +194,10 @@ arlo_session_result_t arlo_session_handle(arlo_session_t *s, uint8_t msg_id, uin
     }
     default:
         if (!arlo_msg_id_is_known(msg_id)) {
-            /* §3.3 NACK(UNKNOWN_MSG) is the dispatcher's job (E2b). */
-            return ARLO_SESSION_UNHANDLED;
+            /* §3.3 (E2b): unknown ids are NACK'd deliberately loud, in
+             * BOTH states; the dispatcher never sees them. */
+            emit_nack(s, msg_id, seq, ARLO_NACK_UNKNOWN_MSG);
+            return ARLO_SESSION_HANDLED;
         }
         if (s->state == ARLO_SESSION_UNSYNC) {
             /* §2: only HELLO and PING before a successful HELLO. */

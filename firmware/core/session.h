@@ -22,9 +22,10 @@
  *    (forced IDLE, watchdog disarm, slot free, decoder flush) are E2d; a
  *    repeated successful HELLO here re-sends HELLO_ACK and changes nothing
  *    else — a failed HELLO changes nothing (§2.2), in every bead.
- *  - Unknown msg_ids are NOT NACK'd here: §3.3 NACK(UNKNOWN_MSG) stays the
- *    dispatcher's job (E2b); handle() reports them as UNHANDLED.
- *  - Mode gating, ACK-then-act for other classes, telemetry: E2b/E2c+.
+ *  - Unknown msg_ids ARE NACK'd here (§3.3 NACK(UNKNOWN_MSG), E2b), in both
+ *    UNSYNC and READY states: the session owns the §2 gate and the §3.3
+ *    loud reject; the dispatcher never sees an unknown id.
+ *  - Mode gating, ACK-then-act for other classes, telemetry: E2c+.
  *
  * Emitted frames use envelope seq 0: §1.2 reserves the free-running seq
  * for host commands (telemetry sends 0); ACK/NACK carry ref_id/ref_seq in
@@ -57,9 +58,20 @@ typedef enum {
 /* Result of arlo_session_handle(). */
 typedef enum {
     ARLO_SESSION_HANDLED = 0,  /* consumed; any reply was already emitted */
-    ARLO_SESSION_UNHANDLED = 1 /* not this module's message (§2 scope): the
-                                * dispatcher (E2b) owns it */
+    ARLO_SESSION_UNHANDLED = 1 /* known non-session command while READY: the
+                                * dispatcher owns it */
 } arlo_session_result_t;
+
+/* ACK scope of a message id (§3.4, E2b). The dispatcher (E2c+) uses this
+ * to decide whether a command must be answered with ACK/NACK. */
+typedef enum {
+    ARLO_ACK_SCOPE_ACKED = 0,  /* §3.4: dispatcher must ACK/NACK the command */
+    ARLO_ACK_SCOPE_NEVER = 1,  /* §3.4: telemetry 0x2x, PONG, the whole 0x5
+                                * FAULT class, RAW_MOTOR 0x34 (B2) — and the
+                                * MCU->host responses (see session.c) */
+    ARLO_ACK_SCOPE_UNKNOWN = 2 /* id not assigned in §4: §3.3 NACK(UNKNOWN_MSG)
+                                * path, ACK scope does not apply */
+} arlo_ack_scope_t;
 
 /* Init-time identity parameters: board_id and the firmware version are
  * fixed at init (§2 board_id rule; §4 HELLO_ACK fields). caps uses the
@@ -102,13 +114,18 @@ void arlo_session_init(arlo_session_t *s, const arlo_session_init_t *id, arlo_se
 
 /* Handle one decoded inbound frame — the (msg_id, seq, body) an
  * arlo_framing_t sink delivers. Returns ARLO_SESSION_HANDLED when the
- * session consumed the message (HELLO, PING, or a pre-READY
- * NACK(NOT_READY)); ARLO_SESSION_UNHANDLED when the dispatcher owns it
- * (unknown ids per §3.3, and known non-session commands once READY).
+ * session consumed the message (HELLO, PING, a pre-READY NACK(NOT_READY),
+ * or a §3.3 NACK(UNKNOWN_MSG) in either state); ARLO_SESSION_UNHANDLED
+ * when the dispatcher owns it (known non-session commands once READY).
  * Null session/body arguments are UNHANDLED no-ops (body_len 0 is a
  * legitimate empty body). */
 arlo_session_result_t arlo_session_handle(arlo_session_t *s, uint8_t msg_id, uint8_t seq,
                                           const uint8_t *body, size_t body_len);
+
+/* Pure §3.4 ACK-scope classifier for msg_id (E2b): ACKED vs NEVER for ids
+ * assigned in §4, UNKNOWN for unassigned ids (the §3.3 NACK path). Does
+ * not touch session state; usable by the dispatcher before any handling. */
+arlo_ack_scope_t arlo_session_ack_scope(uint8_t msg_id);
 
 #ifdef __cplusplus
 }
