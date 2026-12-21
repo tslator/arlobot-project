@@ -1,11 +1,12 @@
-/* test_framing.c — Unity suite for the core framing reader (bead
- * workspace-x85.2.1, protocol §1.1–§1.3).
+/* test_framing.c — Unity suite for the core framing reader (beads
+ * workspace-x85.2.1 + workspace-x85.2.2, protocol §1.1–§1.3).
  *
  * Covers: valid frame (incl. empty body), bad CRC, undecodable garbage
  * before a frame, frames split across feeds, the 160-byte max-payload
  * bound (accepted at the bound, resync above it), delimiter flood, and
- * explicit flush. The now_ms feed parameter is exercised but the 50 ms
- * byte-gap/flood timing rules are E1b and are NOT asserted here.
+ * explicit flush. E1b adds the §1.3 desync timing suite: the 50 ms
+ * byte-gap flush (boundary, wrap, exactly-once counting) and the
+ * delimiter-flood threshold that collapses a flood run into one resync.
  */
 #include <stdint.h>
 #include <stdio.h>
@@ -256,17 +257,42 @@ static void test_runaway_segment_without_delimiter(void) {
     expect_frame(0, ARLO_MSG_PING, 5, NULL, 0);
 }
 
+/* E1b redefines the E1a delimiter-flood semantics: E1a counted every empty
+ * segment as a resync; the flood threshold collapses a run of
+ * ARLO_FRAMING_FLOOD_THRESHOLD consecutive empty segments into exactly one
+ * resync, and a shorter run (e.g. a single stray delimiter) counts none. */
 static void test_delimiter_flood(void) {
     uint8_t wire[64];
     size_t n = build_frame(wire, sizeof wire, ARLO_MSG_PING, 1, NULL, 0);
     uint8_t extra = ARLO_FRAME_DELIMITER;
+    unsigned i;
     reader_with_sink();
     arlo_framing_feed(&reader, wire, n, 0U);
     expect_frame(0, ARLO_MSG_PING, 1, NULL, 0);
-    arlo_framing_feed(&reader, &extra, 1, 1U); /* empty segment: flood */
-    TEST_ASSERT_EQUAL_UINT_MESSAGE(1, (unsigned)reader.resync_count, "flood resync");
-    arlo_framing_feed(&reader, &extra, 1, 2U);
-    TEST_ASSERT_EQUAL_UINT_MESSAGE(2, (unsigned)reader.resync_count, "flood resync again");
+    /* Below the threshold: no resync for a short run of empty segments. */
+    for (i = 0; i + 1U < ARLO_FRAMING_FLOOD_THRESHOLD; i++) {
+        arlo_framing_feed(&reader, &extra, 1, 1U + i);
+    }
+    TEST_ASSERT_EQUAL_UINT_MESSAGE(0, (unsigned)reader.resync_count,
+                                   "sub-threshold delimiters are not a flood");
+    /* The delimiter that reaches the threshold counts exactly one resync. */
+    arlo_framing_feed(&reader, &extra, 1, 20U);
+    TEST_ASSERT_EQUAL_UINT_MESSAGE(1, (unsigned)reader.resync_count, "flood resync at threshold");
+    /* Further delimiters in the same run add nothing. */
+    for (i = 0; i < 8U; i++) {
+        arlo_framing_feed(&reader, &extra, 1, 21U + i);
+    }
+    TEST_ASSERT_EQUAL_UINT_MESSAGE(1, (unsigned)reader.resync_count, "flood run collapses to one");
+    /* A valid frame after the flood decodes cleanly and resets the run. */
+    arlo_framing_feed(&reader, wire, n, 30U);
+    expect_frame(1, ARLO_MSG_PING, 1, NULL, 0);
+    TEST_ASSERT_EQUAL_UINT_MESSAGE(2, cap.count, "frame after flood");
+    TEST_ASSERT_EQUAL_UINT_MESSAGE(1, (unsigned)reader.resync_count, "resync_count stays 1");
+    /* A second flood run counts a second resync. */
+    for (i = 0; i < ARLO_FRAMING_FLOOD_THRESHOLD; i++) {
+        arlo_framing_feed(&reader, &extra, 1, 40U + i);
+    }
+    TEST_ASSERT_EQUAL_UINT_MESSAGE(2, (unsigned)reader.resync_count, "second flood run counts one");
 }
 
 static void test_flush_discards_partial_without_resync(void) {
@@ -283,8 +309,9 @@ static void test_flush_discards_partial_without_resync(void) {
 }
 
 static void test_now_ms_recorded(void) {
-    /* E1a contract: now_ms is accepted and stored for E1b; no timing rule
-     * fires yet — a 10 s gap must NOT resync. */
+    /* A 10 s gap between two COMPLETE frames is an idle link, not a
+     * desync: the §1.3 gap rule only flushes a partial frame in progress,
+     * so no resync fires here. */
     uint8_t b1[64], b2[64];
     size_t n1 = build_frame(b1, sizeof b1, ARLO_MSG_PING, 1, NULL, 0);
     size_t n2 = build_frame(b2, sizeof b2, ARLO_MSG_PING, 2, NULL, 0);
@@ -294,8 +321,127 @@ static void test_now_ms_recorded(void) {
     expect_frame(0, ARLO_MSG_PING, 1, NULL, 0);
     expect_frame(1, ARLO_MSG_PING, 2, NULL, 0);
     TEST_ASSERT_EQUAL_UINT_MESSAGE(2, cap.count, "exactly two frames");
-    TEST_ASSERT_EQUAL_UINT_MESSAGE(0, (unsigned)reader.resync_count, "no gap resync in E1a");
+    TEST_ASSERT_EQUAL_UINT_MESSAGE(0, (unsigned)reader.resync_count, "no gap resync across frames");
     TEST_ASSERT_EQUAL_UINT_MESSAGE(10100U, (unsigned)reader.last_byte_ms, "now_ms stored");
+}
+
+/* ------------------------------------------- E1b: §1.3 desync timing --- */
+
+/* Flood recovery: an N-byte 0x00 flood (N well above the threshold) then a
+ * valid frame — the flood collapses to one resync and the frame decodes
+ * cleanly. */
+static void test_flood_then_valid_frame(void) {
+    static const uint8_t flood[16] = {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0};
+    uint8_t body[] = {0xDE, 0xAD};
+    uint8_t wire[64];
+    size_t n = build_frame(wire, sizeof wire, ARLO_MSG_PING, 42, body, sizeof body);
+    reader_with_sink();
+    arlo_framing_feed(&reader, flood, sizeof flood, 0U);
+    TEST_ASSERT_EQUAL_UINT_MESSAGE(1, (unsigned)reader.resync_count, "one resync for the flood");
+    TEST_ASSERT_EQUAL_UINT_MESSAGE(0, cap.count, "no frames from the flood");
+    arlo_framing_feed(&reader, wire, n, 1U);
+    expect_frame(0, ARLO_MSG_PING, 42, body, sizeof body);
+    TEST_ASSERT_EQUAL_UINT_MESSAGE(1, cap.count, "exactly one frame");
+    TEST_ASSERT_EQUAL_UINT_MESSAGE(1, (unsigned)reader.resync_count, "resync_count stays 1");
+}
+
+/* A flood run split across feeds still counts one resync (the run counter
+ * persists across feeds). */
+static void test_flood_across_feeds_counts_once(void) {
+    uint8_t delim = ARLO_FRAME_DELIMITER;
+    unsigned i;
+    reader_with_sink();
+    for (i = 0; i < 2U * ARLO_FRAMING_FLOOD_THRESHOLD; i++) {
+        arlo_framing_feed(&reader, &delim, 1, i);
+    }
+    TEST_ASSERT_EQUAL_UINT_MESSAGE(1, (unsigned)reader.resync_count,
+                                   "flood split across feeds still one resync");
+}
+
+/* Byte gap > 50 ms mid-frame: the partial frame is discarded, exactly one
+ * resync is counted, and the reader recovers on the next frame. */
+static void test_gap_midframe_discards_and_recovers(void) {
+    uint8_t body[] = {0x01, 0x02, 0x03, 0x04};
+    uint8_t partial[64], fresh[64];
+    size_t n = build_frame(partial, sizeof partial, ARLO_MSG_PING, 10, body, sizeof body);
+    size_t fn = build_frame(fresh, sizeof fresh, ARLO_MSG_PING, 11, body, sizeof body);
+    reader_with_sink();
+    arlo_framing_feed(&reader, partial, n / 2U, 1000U); /* partial frame */
+    TEST_ASSERT_EQUAL_UINT_MESSAGE(0, (unsigned)reader.resync_count, "no resync yet");
+    /* 51 ms later: gap > 50 ms flushes the partial before the new byte. */
+    arlo_framing_feed(&reader, fresh, fn, 1051U);
+    TEST_ASSERT_EQUAL_UINT_MESSAGE(1, (unsigned)reader.resync_count, "gap flush counts one resync");
+    expect_frame(0, ARLO_MSG_PING, 11, body, sizeof body);
+    TEST_ASSERT_EQUAL_UINT_MESSAGE(1, cap.count, "only the fresh frame is emitted");
+    TEST_ASSERT_EQUAL_UINT_MESSAGE(1, (unsigned)reader.resync_count, "resync_count stays 1");
+}
+
+/* The rule is strictly > 50 ms: a gap of exactly 50 ms must not fire. */
+static void test_gap_exactly_50ms_no_resync(void) {
+    uint8_t body[] = {0x01, 0x02};
+    uint8_t wire[64];
+    size_t n = build_frame(wire, sizeof wire, ARLO_MSG_PING, 12, body, sizeof body);
+    reader_with_sink();
+    arlo_framing_feed(&reader, wire, n / 2U, 0U);
+    arlo_framing_feed(&reader, wire + n / 2U, n - n / 2U, ARLO_FRAMING_GAP_TIMEOUT_MS);
+    expect_frame(0, ARLO_MSG_PING, 12, body, sizeof body);
+    TEST_ASSERT_EQUAL_UINT_MESSAGE(1, cap.count, "frame completes across a 50 ms boundary");
+    TEST_ASSERT_EQUAL_UINT_MESSAGE(0, (unsigned)reader.resync_count, "50 ms is not > 50 ms");
+}
+
+/* Exactly-once counting: one gap event = one resync, regardless of how many
+ * feeds follow; a second gap event counts exactly one more. */
+static void test_gap_counts_exactly_once_per_event(void) {
+    uint8_t junk[8];
+    unsigned i;
+    for (i = 0; i < sizeof junk; i++) {
+        junk[i] = (uint8_t)(i + 1U); /* non-delimiter bytes: partial segment */
+    }
+    reader_with_sink();
+    arlo_framing_feed(&reader, junk, 2U, 0U);
+    /* Gap event 1: partial frame in progress, 60 ms later. */
+    arlo_framing_feed(&reader, junk, 2U, 60U);
+    TEST_ASSERT_EQUAL_UINT_MESSAGE(1, (unsigned)reader.resync_count, "gap event 1");
+    /* Continued feeds with no gap: no further resyncs. */
+    arlo_framing_feed(&reader, junk, 2U, 61U);
+    arlo_framing_feed(&reader, junk, 2U, 62U);
+    TEST_ASSERT_EQUAL_UINT_MESSAGE(1, (unsigned)reader.resync_count, "no extra resyncs");
+    /* Gap event 2: exactly one more. */
+    arlo_framing_feed(&reader, junk, 2U, 200U);
+    TEST_ASSERT_EQUAL_UINT_MESSAGE(2, (unsigned)reader.resync_count, "gap event 2");
+}
+
+/* The gap delta math is wrap-safe: last byte just before u32 wrap, next
+ * feed just after, 306 ms apart → gap rule fires. */
+static void test_gap_wraparound(void) {
+    uint8_t junk[4];
+    unsigned i;
+    for (i = 0; i < sizeof junk; i++) {
+        junk[i] = (uint8_t)(0x10U + i);
+    }
+    reader_with_sink();
+    arlo_framing_feed(&reader, junk, 2U, 0xFFFFFF00U);
+    arlo_framing_feed(&reader, junk, 2U, 0x00000032U); /* 306 ms later, wrapped */
+    TEST_ASSERT_EQUAL_UINT_MESSAGE(1, (unsigned)reader.resync_count, "wrap-safe gap detection");
+}
+
+/* A gap with no partial frame in progress (idle link between complete
+ * frames) never fires; combined with the flood rule after the gap. */
+static void test_gap_idle_link_no_resync_then_flood_recovers(void) {
+    uint8_t wire[64];
+    size_t n = build_frame(wire, sizeof wire, ARLO_MSG_PING, 13, NULL, 0);
+    uint8_t delim = ARLO_FRAME_DELIMITER;
+    unsigned i;
+    reader_with_sink();
+    arlo_framing_feed(&reader, wire, n, 0U);
+    /* 10 s idle, then a flood: only the flood counts, the gap does not. */
+    for (i = 0; i < ARLO_FRAMING_FLOOD_THRESHOLD; i++) {
+        arlo_framing_feed(&reader, &delim, 1, 10000U + i);
+    }
+    TEST_ASSERT_EQUAL_UINT_MESSAGE(1, (unsigned)reader.resync_count, "flood only, idle gap silent");
+    arlo_framing_feed(&reader, wire, n, 10010U);
+    expect_frame(1, ARLO_MSG_PING, 13, NULL, 0);
+    TEST_ASSERT_EQUAL_UINT_MESSAGE(2, cap.count, "both frames emitted");
 }
 
 /* Unity already defines RUN_TEST; use our own name to avoid the clash. */
@@ -317,5 +463,12 @@ int main(void) {
     RUN_CASE(test_delimiter_flood);
     RUN_CASE(test_flush_discards_partial_without_resync);
     RUN_CASE(test_now_ms_recorded);
+    RUN_CASE(test_flood_then_valid_frame);
+    RUN_CASE(test_flood_across_feeds_counts_once);
+    RUN_CASE(test_gap_midframe_discards_and_recovers);
+    RUN_CASE(test_gap_exactly_50ms_no_resync);
+    RUN_CASE(test_gap_counts_exactly_once_per_event);
+    RUN_CASE(test_gap_wraparound);
+    RUN_CASE(test_gap_idle_link_no_resync_then_flood_recovers);
     return (int)UNITY_END();
 }
