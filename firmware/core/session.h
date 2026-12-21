@@ -76,6 +76,7 @@
 #include <stdint.h>
 
 #include "arlobot_codec.h"
+#include "odom.h"
 
 #ifdef __cplusplus
 extern "C" {
@@ -176,6 +177,12 @@ typedef struct arlo_session {
     void *decoder_flush_user;
     arlo_session_force_idle_fn force_idle;
     void *force_idle_user;
+    /* E4-ii — session-owned odometry integrator (protocol §4.1): the
+     * ODOM_CLEAR/ENC_CLEAR dispatch applies the matching clear to this
+     * state (see session.c). arlo_session_init zeroes it (a valid idle
+     * integrator); the integrator/sim owner installs the kinematic
+     * parameters and drives arlo_odom_update from the 20 ms tick (E5+). */
+    arlo_odom_t odom;
     arlo_session_sink sink;
     void *user;
 } arlo_session_t;

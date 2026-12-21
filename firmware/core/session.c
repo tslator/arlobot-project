@@ -9,13 +9,17 @@
  * Pure C11: codec calls only (arlo_* from gen/arlobot_codec.h), no libc
  * beyond string, no ports/ dependency. The §2.2 decoder flush is a callback
  * (the integrator wraps arlo_framing_flush from framing.h), so the session
- * stays independent of the framing reader.
+ * stays independent of the framing reader. The session additionally owns
+ * the odometry integrator state (bead arlobot-x85.5.4, E4-ii): the
+ * ODOM_CLEAR/ENC_CLEAR dispatch applies the matching arlo_odom clear
+ * (protocol §4.1(1)) before handing the command to the dispatcher.
  */
 #include "session.h"
 
 #include <string.h>
 
 #include "caltab.h"
+#include "odom.h"
 
 /* Worst-case encoded frame: COBS(160-byte payload) ≤ 161 bytes + the
  * 0x00 delimiter (§1.1). */
@@ -294,6 +298,21 @@ arlo_session_result_t arlo_session_handle_from(arlo_session_t *s, uint32_t clien
                 !arlo_caltab_validate_write_table(&cal)) {
                 emit_nack(s, msg_id, seq, ARLO_NACK_BAD_PAYLOAD);
                 return ARLO_SESSION_HANDLED;
+            }
+        }
+        if (msg_id == ARLO_MSG_ODOM_CLEAR || msg_id == ARLO_MSG_ENC_CLEAR) {
+            /* E4-ii (§4.1(1)): the session owns the odom integrator state
+             * and applies the clear effect here — ODOM_CLEAR zeroes the
+             * pose (x, y, theta, v, w) and leaves the counters, ENC_CLEAR
+             * zeroes the counters and leaves the pose; the two are
+             * independent. Reached only for the controlling client in READY
+             * (the §2/C7/NACK gates above already rejected everything
+             * else); the command still falls through to the pending slot
+             * and the dispatcher's ACK + §5.2 mode gate unchanged. */
+            if (msg_id == ARLO_MSG_ODOM_CLEAR) {
+                arlo_odom_clear_pose(&s->odom);
+            } else {
+                arlo_odom_clear_counters(&s->odom);
             }
         }
         if (arlo_session_ack_scope(msg_id) == ARLO_ACK_SCOPE_ACKED) {

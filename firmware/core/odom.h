@@ -1,12 +1,11 @@
 /* odom.h — odometry core module: core-internal float trig (bead
- * arlobot-x85.5.2, E4-i; ADR-0013 decision A6, protocol §4.1(4)-(5)).
+ * arlobot-x85.5.2, E4-i) + the fixed-dt odometry integrator (bead
+ * arlobot-x85.5.4, E4-ii; ADR-0013 decision A6, ADR-0019,
+ * protocol §4.1 — frozen model).
  *
  * Pure-C11 module with NO libc and NO libm (decision A6 / ADR-0013):
  * <math.h> must never be referenced here or in odom.c; libm may only ever
- * be linked into host test binaries that verify the bound below. This
- * file will be EXTENDED by bead E4-ii with the fixed-dt (20 ms) odometry
- * integrator (protocol §4.1(4)); keep the trig section self-contained and
- * the header documented as it is now.
+ * be linked into host test binaries that verify the bound below.
  *
  * arlo_sincos(theta, &s, &c) computes sin and cos of a float angle:
  *   1. wrap θ to [-pi, pi] with explicit two-pi subtraction (no fmod),
@@ -36,6 +35,7 @@
 #define ARLOBOT_ODOM_H
 
 #include <stddef.h>
+#include <stdint.h>
 
 #ifdef __cplusplus
 extern "C" {
@@ -44,6 +44,99 @@ extern "C" {
 /* sin/cos of a float angle (see the header comment for the contract).
  * s and/or c may be NULL to skip that component; both NULL is a no-op. */
 void arlo_sincos(float theta, float *s, float *c);
+
+/* ---------------------------------------------------------------------------
+ * Fixed-dt odometry integrator (bead arlobot-x85.5.4, E4-ii; protocol §4.1
+ * frozen model, ADR-0019; fixed dt per repo-plan B10).
+ *
+ * Differential-drive odometry in float32 (§4.1(5)): forward conversion
+ * cps -> v/w (§4.1(2)) and per-tick midpoint integration (§4.1(4)):
+ *
+ *   dd_l = 2*pi*r*dN_l/cpr;  dd_r = 2*pi*r*dN_r/cpr
+ *   dd   = (dd_l + dd_r)/2;  dtheta = (dd_r - dd_l)/L
+ *   x += dd*cos(theta + dtheta/2);  y += dd*sin(theta + dtheta/2)
+ *   theta = wrap(theta + dtheta)            // normalized to (-pi, pi]
+ *
+ * Per-tick encoder deltas are wrap-safe two's-complement i32 subtraction,
+ * dN = (int32_t)(now - last) (computed via unsigned subtraction so the C
+ * arithmetic is defined; the result is bit-identical on two's-complement
+ * machines, which C11 mandates).
+ *
+ * The tick period is the compile-time constant ARLO_ODOM_DT_MS = 20 ms
+ * (B10): the integrator NEVER derives dt from wall-clock time, so a stall
+ * (e.g. an NVRAM commit) degrades into skipped ticks — the caller invokes
+ * arlo_odom_update once per nominal tick with the CURRENT counts, and a
+ * missed tick is simply a zero-count tick (dN = 0), never one giant step.
+ *
+ * Kinematic parameters (r = kin.wheel_radius, L = kin.track_width,
+ * cpr = kin.cpr) are caller-supplied until E5's config store provides the
+ * kin.* keys. L and cpr must be nonzero; the results with zero or
+ * non-finite parameters are unspecified (no runtime diagnosis, matching
+ * the module's no-libc discipline).
+ * ------------------------------------------------------------------------ */
+
+/* Fixed integration period per tick, ms (protocol §4.1(4), repo-plan B10). */
+#define ARLO_ODOM_DT_MS 20U
+
+/* Kinematic parameters (protocol §4.1: r, L, cpr; SI units: m, m, counts
+ * per wheel revolution with ×4 quadrature). */
+typedef struct arlo_odom_params {
+    float r;   /* kin.wheel_radius */
+    float L;   /* kin.track_width  */
+    float cpr; /* kin.cpr          */
+} arlo_odom_params_t;
+
+/* Integrator state: pose + latest measured chassis velocity + last-seen
+ * encoder counts. Exposed so callers can embed or statically allocate it;
+ * a zero-initialized state is a valid idle integrator with zero
+ * parameters (call arlo_odom_init to install real parameters). */
+typedef struct arlo_odom {
+    arlo_odom_params_t params;
+    /* Pose in the odom frame (§4.1(1)): origin at init/ODOM_CLEAR pose,
+     * x forward, y left, theta CCW-positive, normalized to (-pi, pi]. */
+    float x;
+    float y;
+    float theta;
+    /* Latest instantaneous chassis velocity from the forward conversion
+     * (§4.1(2)), measured over the most recent tick: v m/s forward,
+     * w rad/s CCW. Not integrated quantities. */
+    float v;
+    float w;
+    /* Last counts consumed by arlo_odom_update (the dN baseline). */
+    int32_t enc_l;
+    int32_t enc_r;
+} arlo_odom_t;
+
+/* Initialize (or reset) the integrator: pose and v/w zero, counters zero,
+ * params copied from params (NULL params leaves them zero). NULL o is a
+ * no-op. */
+void arlo_odom_init(arlo_odom_t *o, const arlo_odom_params_t *params);
+
+/* Forward conversion cps -> chassis (§4.1(2)):
+ *   omega_l = 2*pi*cps_l/cpr; omega_r = 2*pi*cps_r/cpr
+ *   v = r*(omega_l + omega_r)/2; w = r*(omega_r - omega_l)/L
+ * v and/or w may be NULL to skip that output; NULL params is a no-op. */
+void arlo_odom_cps_to_vw(const arlo_odom_params_t *params, float cps_l, float cps_r, float *v,
+                         float *w);
+
+/* Integrate one fixed-dt tick (ARLO_ODOM_DT_MS) from the current encoder
+ * counts (§4.1(4)): wrap-safe dN against the stored baseline, midpoint
+ * x/y update via arlo_sincos at theta + dtheta/2, theta normalized to
+ * (-pi, pi], and v/w refreshed from the tick's measured cps
+ * (dN / dt — a zero-count tick measures v = w = 0). Call exactly once per
+ * nominal 20 ms tick with the latest counts; a skipped tick is a call with
+ * unchanged counts. NULL o is a no-op. */
+void arlo_odom_update(arlo_odom_t *o, int32_t enc_l, int32_t enc_r);
+
+/* ODOM_CLEAR effect (§4.1(1)): zero x, y, theta, v, w. Encoder counters
+ * are untouched (a later update then integrates from the old baseline).
+ * Independent of arlo_odom_clear_counters. NULL o is a no-op. */
+void arlo_odom_clear_pose(arlo_odom_t *o);
+
+/* ENC_CLEAR effect (§4.1(1)): zero both encoder counters (the dN
+ * baseline). Pose and v/w are untouched. Independent of
+ * arlo_odom_clear_pose. NULL o is a no-op. */
+void arlo_odom_clear_counters(arlo_odom_t *o);
 
 #ifdef __cplusplus
 }
