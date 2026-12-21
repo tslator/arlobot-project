@@ -11,7 +11,7 @@
 # and ignored on dash.
 #
 # Gate order (§3.3):
-#   1. spec.yaml audit vs frozen docs  [REAL] (full regen check lands in vbx.3)
+#   1. spec.yaml audit + codegen regen-diff check  [REAL]
 #   2. psoc sync-check            — SKIPPED (sync_psoc_sources.py lands in B1/D2)
 #   3. cmake configure + build + ctest          [REAL]
 #   4. pytest host/                             [REAL]
@@ -71,10 +71,12 @@ skip() { printf 'SKIPPED: %s (%s)\n' "$1" "$2"; }
 
 step_codegen() {
   # spec.yaml completeness audit vs the frozen docs (bead workspace-vbx.2.3).
-  # The full codegen regen-diff checker still lands in a later bead (vbx.3);
-  # this step is scoped to the audit only.
   python_bin=$(prefer_venv python)
   "$python_bin" protocol/codegen/audit_spec.py
+  # regen-diff checker: regenerate all outputs into a temp dir, assert
+  # double-run determinism, diff against the committed files (bead
+  # workspace-vbx.3.3, repo-plan-v0 §3.3 step 1 / D10).
+  "$python_bin" tools/check_codegen.py
 }
 
 step_sync_check() {
