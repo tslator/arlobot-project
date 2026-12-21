@@ -32,6 +32,7 @@ add_library(arlobot_core STATIC
     core/core_stub.c   # placeholder TU — replaced by real core/*.c modules in bead C1+
     core/framing.c     # core framing reader: COBS + CRC16, desync flush (bead workspace-x85.2.1, E1a)
     core/session.c     # session state + HELLO handshake (bead workspace-x85.3.1, E2a)
+    core/modectl.c     # mode FSM + estop latch (bead workspace-x85.4.1, E3a)
     gen/arlobot_codec.c # generated protocol codec (bead workspace-x85.1.1, C1a)
 )
 target_include_directories(arlobot_core PUBLIC
@@ -69,3 +70,12 @@ add_executable(test_session test/test_session.c)
 target_link_libraries(test_session PRIVATE arlobot_core unity)
 target_compile_options(test_session PRIVATE -std=c11 -Wall -Wextra -Werror)
 add_test(NAME test_session COMMAND test_session)
+
+# test_modectl — Unity suite for the core mode FSM module (bead
+# workspace-x85.4.1, E3a): §5.2 mode transitions, the WRONG_MODE gate, the
+# ESTOP_ACTIVE/NVM_ERROR/FW_FAULT entry blocking, ESTOP from every state
+# (incl. the IDLE latch), and the ESTOP_CLEAR magic gate.
+add_executable(test_modectl test/test_modectl.c)
+target_link_libraries(test_modectl PRIVATE arlobot_core unity)
+target_compile_options(test_modectl PRIVATE -std=c11 -Wall -Wextra -Werror)
+add_test(NAME test_modectl COMMAND test_modectl)
