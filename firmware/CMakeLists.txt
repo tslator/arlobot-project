@@ -30,10 +30,12 @@ add_subdirectory(vendor)
 # into host test binaries. Do not add "m" to any target_link_libraries here.
 add_library(arlobot_core STATIC
     core/core_stub.c   # placeholder TU — replaced by real core/*.c modules in bead C1+
+    core/framing.c     # core framing reader: COBS + CRC16, desync flush (bead workspace-x85.2.1, E1a)
     gen/arlobot_codec.c # generated protocol codec (bead workspace-x85.1.1, C1a)
 )
 target_include_directories(arlobot_core PUBLIC
     ${CMAKE_CURRENT_SOURCE_DIR}/ports
+    ${CMAKE_CURRENT_SOURCE_DIR}/core
     ${CMAKE_CURRENT_SOURCE_DIR}/gen
 )
 target_compile_features(arlobot_core PUBLIC c_std_11)
@@ -51,3 +53,10 @@ target_compile_definitions(test_vectors PRIVATE
     ARLO_VECTORS_DIR="${CMAKE_SOURCE_DIR}/../protocol/vectors"
 )
 add_test(NAME test_vectors COMMAND test_vectors)
+
+# test_framing — Unity suite for the core framing reader (bead
+# workspace-x85.2.1, E1a): delimiter close, CRC validation, resync rules.
+add_executable(test_framing test/test_framing.c)
+target_link_libraries(test_framing PRIVATE arlobot_core unity)
+target_compile_options(test_framing PRIVATE -std=c11 -Wall -Wextra -Werror)
+add_test(NAME test_framing COMMAND test_framing)
