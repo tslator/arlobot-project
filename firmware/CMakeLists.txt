@@ -31,6 +31,7 @@ add_subdirectory(vendor)
 add_library(arlobot_core STATIC
     core/core_stub.c   # placeholder TU — replaced by real core/*.c modules in bead C1+
     core/framing.c     # core framing reader: COBS + CRC16, desync flush (bead workspace-x85.2.1, E1a)
+    core/session.c     # session state + HELLO handshake (bead workspace-x85.3.1, E2a)
     gen/arlobot_codec.c # generated protocol codec (bead workspace-x85.1.1, C1a)
 )
 target_include_directories(arlobot_core PUBLIC
@@ -60,3 +61,11 @@ add_executable(test_framing test/test_framing.c)
 target_link_libraries(test_framing PRIVATE arlobot_core unity)
 target_compile_options(test_framing PRIVATE -std=c11 -Wall -Wextra -Werror)
 add_test(NAME test_framing COMMAND test_framing)
+
+# test_session — Unity suite for the core session module (bead
+# workspace-x85.3.1, E2a): §2/§2.1 session state, HELLO handshake, the
+# major gate, minor policy, HELLO_ACK fields, pre-HELLO PING/PONG.
+add_executable(test_session test/test_session.c)
+target_link_libraries(test_session PRIVATE arlobot_core unity)
+target_compile_options(test_session PRIVATE -std=c11 -Wall -Wextra -Werror)
+add_test(NAME test_session COMMAND test_session)
