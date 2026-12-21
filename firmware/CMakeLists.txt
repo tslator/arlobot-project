@@ -35,6 +35,7 @@ add_library(arlobot_core STATIC
     core/modectl.c     # mode FSM + estop latch (bead workspace-x85.4.1, E3a)
     core/caltab.c      # CAL_WRITE_TABLE validator + mirror-reverse lookup (bead arlobot-x85.4.3.2, E3c-ii)
     core/odom.c        # core-internal float trig arlo_sincos, no libm (bead arlobot-x85.5.2, E4-i)
+    core/pid.c         # 2-wheel PID + accel limiter, fixed 20 ms tick (bead arlobot-x85.5.5, E4-iii)
     gen/arlobot_codec.c # generated protocol codec (bead workspace-x85.1.1, C1a)
 )
 target_include_directories(arlobot_core PUBLIC
@@ -104,3 +105,14 @@ add_executable(test_odom test/test_odom.c)
 target_link_libraries(test_odom PRIVATE arlobot_core unity m)
 target_compile_options(test_odom PRIVATE -std=c11 -Wall -Wextra -Werror)
 add_test(NAME test_odom COMMAND test_odom)
+
+# test_pid — Unity suite for the core PID + accel limiter module (bead
+# arlobot-x85.5.5, E4-iii): §7 gain config applied live, §5.2 CMD_VEL
+# clamping at lim.v_max/lim.w_max, per-20 ms-sample ramp bounds (B10)
+# incl. the CMD_VEL-timeout ramp-to-zero through the real limiter behind
+# the arlo_modectl_set_ramp_to_zero seam, integral-clamp anti-windup, and
+# the tick-based CFG_SAVE stall case (no PID/odom jump beyond one tick).
+add_executable(test_pid test/test_pid.c)
+target_link_libraries(test_pid PRIVATE arlobot_core unity)
+target_compile_options(test_pid PRIVATE -std=c11 -Wall -Wextra -Werror)
+add_test(NAME test_pid COMMAND test_pid)
