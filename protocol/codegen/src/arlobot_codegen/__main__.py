@@ -1,9 +1,9 @@
 """CLI entry point: python -m arlobot_codegen [repo-root] (repo-plan-v0 §4).
 
 Loads and validates protocol/spec.yaml, then writes ONLY the declared
-outputs below via the deterministic writer. Codec emitters land in bead
-workspace-vbx.3.2 (P2b) and the regen-diff checker in workspace-vbx.3.3
-(P2c); this bead (P2a) declares protocol/DESIGN.md only.
+outputs below via the deterministic writer. The regen-diff checker lands in
+workspace-vbx.3.3 (P2c). P2b (bead workspace-vbx.3.2) added the C and Python
+codec emitters.
 
 Dependencies: stdlib + PyYAML only (repo-plan-v0 D3).
 """
@@ -15,14 +15,19 @@ import sys
 from collections.abc import Callable
 from pathlib import Path
 
+from .render_codec_c import render_codec_c, render_codec_h
+from .render_codec_py import render_codec_py
 from .render_design import render_design_md
 from .spec import Spec, SpecError, load_spec
 from .writer import write_deterministic
 
-# Declared outputs: repo-root-relative path -> renderer. P2b appends the
-# C/Python codec emitters and vectors here; nothing else may be written.
+# Declared outputs: repo-root-relative path -> renderer. P2c may append the
+# vectors here; nothing else may be written.
 OUTPUTS: list[tuple[str, Callable[[Spec], str]]] = [
     ("protocol/DESIGN.md", render_design_md),
+    ("firmware/gen/arlobot_codec.h", render_codec_h),
+    ("firmware/gen/arlobot_codec.c", render_codec_c),
+    ("host/src/arlobot/gen/codec.py", render_codec_py),
 ]
 
 
