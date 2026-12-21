@@ -1,5 +1,5 @@
 {
-  "description": "Golden conformance vectors generated from protocol/spec.yaml by arlobot_codegen (repo-plan-v0 \u00a72). Case format: {message, seq, fields, hex_payload (pre-COBS, incl. crc16), hex_wire (COBS+delimiter)}. Negative cases land in P3b.",
+  "description": "Golden conformance vectors generated from protocol/spec.yaml by arlobot_codegen (repo-plan-v0 \u00a72). Case format: {message, seq, fields, hex_payload (pre-COBS, incl. crc16), hex_wire (COBS+delimiter)}. Negative cases (bad CRC, truncated frame, unknown message id, oversized payload) live in negatives.json.",
   "files": [
     {
       "file": "hello.json",
@@ -195,5 +195,15 @@
     }
   ],
   "message_count": 31,
-  "total_vectors": 49
+  "total_vectors": 49,
+  "negatives": {
+    "file": "negatives.json",
+    "total_cases": 8,
+    "classes": {
+      "bad_crc": 2,
+      "truncated_frame": 2,
+      "unknown_msg_id": 2,
+      "oversized_payload": 2
+    }
+  }
 }

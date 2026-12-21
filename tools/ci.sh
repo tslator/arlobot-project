@@ -14,7 +14,7 @@
 #   1. spec.yaml audit + codegen regen-diff check  [REAL]
 #   2. psoc sync-check            — SKIPPED (sync_psoc_sources.py lands in B1/D2)
 #   3. cmake configure + build + ctest          [REAL]
-#   4. pytest host/                             [REAL]
+#   4. pytest host/ + vector corpus self-check      [REAL]
 #   5. sim smoke                                — SKIPPED (arlobot_sim lands in S1)
 #   6. cal-capture headless acceptance          — SKIPPED (lands later)
 #   7. ruff + black --check + clang-format      [REAL]
@@ -101,6 +101,10 @@ step_build() {
 step_test() {
   pytest_bin=$(prefer_venv pytest)
   "$pytest_bin" host/
+  # P3b corpus self-check (bead workspace-vbx.4.2): replay every golden
+  # vector in protocol/vectors/ through the generated Python codec and
+  # assert every negative vector is rejected with its expected error code.
+  "$pytest_bin" protocol/codegen/tests/
 }
 
 step_sim() {

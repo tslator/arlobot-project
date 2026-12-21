@@ -1,0 +1,156 @@
+{
+  "file": "negatives",
+  "description": "Negative conformance vectors (P3b, repo-plan-v0 \u00a72): malformed frames the codec must reject. Decode-side cases carry hex_wire; encode-side cases (oversized_payload) carry hex_body for frame_encode. Every case names the expected codec rejection (expected_codec_error) and the protocol NACK code from spec.yaml enums.nack_error_code (expected_nack_code).",
+  "classes": [
+    {
+      "class": "bad_crc",
+      "description": "Well-formed frames with one bit of the trailing crc16 (LE, \u00a71.2) flipped: the codec must reject with ERR_BAD_CRC (\u00a71.3 desync recovery discards and resyncs).",
+      "cases": [
+        {
+          "case": "bad_crc_ping_crc_low_bit",
+          "message": "PING",
+          "msg_id": "0x03",
+          "seq": 3,
+          "note": "crc16 low byte: bit 0 flipped",
+          "hex_wire": "09030315cd5b07c54f00",
+          "expected_codec_error": {
+            "name": "ERR_BAD_CRC",
+            "value": -7
+          },
+          "expected_nack_code": {
+            "name": "BAD_PAYLOAD",
+            "code": 2
+          }
+        },
+        {
+          "case": "bad_crc_status_crc_high_bit",
+          "message": "STATUS",
+          "msg_id": "0x20",
+          "seq": 0,
+          "note": "crc16 high byte: bit 7 flipped",
+          "hex_wire": "022003012403e8030101023f010380be0103e03e010105be80ee3604ffff03036dd400",
+          "expected_codec_error": {
+            "name": "ERR_BAD_CRC",
+            "value": -7
+          },
+          "expected_nack_code": {
+            "name": "BAD_PAYLOAD",
+            "code": 2
+          }
+        }
+      ]
+    },
+    {
+      "class": "truncated_frame",
+      "description": "Frames cut short: an envelope missing its crc16 bytes and a COBS block whose group code runs past the delimiter. The codec must reject with ERR_TRUNCATED.",
+      "cases": [
+        {
+          "case": "truncated_missing_crc",
+          "message": "ESTOP",
+          "msg_id": "0x12",
+          "seq": 11,
+          "note": "envelope cut short: msg_id|seq only, the two crc16 bytes are missing (raw frame < 4 B, \u00a71.2)",
+          "hex_wire": "03120b00",
+          "expected_codec_error": {
+            "name": "ERR_TRUNCATED",
+            "value": -5
+          },
+          "expected_nack_code": {
+            "name": "BAD_PAYLOAD",
+            "code": 2
+          }
+        },
+        {
+          "case": "truncated_cobs_group_overrun",
+          "message": null,
+          "note": "COBS group code 0x05 promises 4 data bytes but only 2 follow before the delimiter: the block is truncated",
+          "hex_wire": "05112200",
+          "expected_codec_error": {
+            "name": "ERR_TRUNCATED",
+            "value": -5
+          },
+          "expected_nack_code": {
+            "name": "BAD_PAYLOAD",
+            "code": 2
+          }
+        }
+      ]
+    },
+    {
+      "class": "unknown_msg_id",
+      "description": "Well-formed frames (valid crc16) using reserved \u00a74 ids: the codec must reject with ERR_UNKNOWN_MSG (\u00a73.3).",
+      "cases": [
+        {
+          "case": "unknown_msg_id_0x52",
+          "message": null,
+          "msg_id": "0x52",
+          "seq": 1,
+          "note": "first reserved id (\u00a74: 0x52\u20130x5F unassigned)",
+          "hex_wire": "055201f36500",
+          "expected_codec_error": {
+            "name": "ERR_UNKNOWN_MSG",
+            "value": -8
+          },
+          "expected_nack_code": {
+            "name": "UNKNOWN_MSG",
+            "code": 1
+          }
+        },
+        {
+          "case": "unknown_msg_id_0x99",
+          "message": null,
+          "msg_id": "0x99",
+          "seq": 200,
+          "note": "reserved class 0x6x\u20130xFx; valid crc16 over a body, so the id alone is rejected (\u00a73.3: NACK(UNKNOWN_MSG))",
+          "hex_wire": "0999c8deadbeef947d00",
+          "expected_codec_error": {
+            "name": "ERR_UNKNOWN_MSG",
+            "value": -8
+          },
+          "expected_nack_code": {
+            "name": "UNKNOWN_MSG",
+            "code": 1
+          }
+        }
+      ]
+    },
+    {
+      "class": "oversized_payload",
+      "description": "Encode-side cases: bodies whose msg_id|seq|body|crc16 payload exceeds \u00a71 max_payload_bytes (post-CRC, pre-COBS). frame_encode must refuse with ERR_TOO_LONG before any bytes hit the wire.",
+      "cases": [
+        {
+          "case": "oversized_payload_157_bytes",
+          "message": "CMD_VEL",
+          "msg_id": "0x10",
+          "seq": 7,
+          "note": "encode-side: body is max+1 (157 B); exceeds the \u00a71 160 B payload limit",
+          "hex_body": "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f202122232425262728292a2b2c2d2e2f303132333435363738393a3b3c3d3e3f404142434445464748494a4b4c4d4e4f505152535455565758595a5b5c5d5e5f606162636465666768696a6b6c6d6e6f707172737475767778797a7b7c7d7e7f808182838485868788898a8b8c8d8e8f909192939495969798999a9b9c",
+          "expected_codec_error": {
+            "name": "ERR_TOO_LONG",
+            "value": -2
+          },
+          "expected_nack_code": {
+            "name": "BAD_PAYLOAD",
+            "code": 2
+          }
+        },
+        {
+          "case": "oversized_payload_200_bytes",
+          "message": "CMD_VEL",
+          "msg_id": "0x10",
+          "seq": 7,
+          "note": "encode-side: body is max+44 (200 B); exceeds the \u00a71 160 B payload limit",
+          "hex_body": "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f202122232425262728292a2b2c2d2e2f303132333435363738393a3b3c3d3e3f404142434445464748494a4b4c4d4e4f505152535455565758595a5b5c5d5e5f606162636465666768696a6b6c6d6e6f707172737475767778797a7b7c7d7e7f808182838485868788898a8b8c8d8e8f909192939495969798999a9b9c9d9e9fa0a1a2a3a4a5a6a7a8a9aaabacadaeafb0b1b2b3b4b5b6b7b8b9babbbcbdbebfc0c1c2c3c4c5c6c7",
+          "expected_codec_error": {
+            "name": "ERR_TOO_LONG",
+            "value": -2
+          },
+          "expected_nack_code": {
+            "name": "BAD_PAYLOAD",
+            "code": 2
+          }
+        }
+      ]
+    }
+  ]
+}

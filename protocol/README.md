@@ -20,8 +20,10 @@ that the frozen docs do not ground.
    Outputs: `protocol/DESIGN.md`, `firmware/gen/arlobot_codec.{h,c}`,
    `host/src/arlobot/gen/codec.py`, and `protocol/vectors/*.json` (golden
    conformance vectors: one file per message, `envelope_edge.json` for the
-   seq-wrap and CRC-placement pairs, `index.json` as manifest). All are
-   committed (repo-plan-v0 D10); never hand-edit them.
+   seq-wrap and CRC-placement pairs, `negatives.json` for the negative
+   cases — bad CRC, truncated frame, unknown message ID, oversized payload
+   — each carrying its expected codec error and NACK code, `index.json` as
+   manifest). All are committed (repo-plan-v0 D10); never hand-edit them.
 
 ## The regen-diff gate
 

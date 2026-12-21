@@ -2,10 +2,13 @@
 
 Golden conformance vectors per repo-plan-v0 §2: one JSON file per message
 (filename derived from the spec message name), plus envelope_edge.json
-(seq wrap and CRC-placement pairs) and index.json (manifest). Each case
-carries {message, seq, fields, hex_payload (pre-COBS, incl. crc16),
-hex_wire (COBS+delimiter)}; seq is a dedicated key so replays reproduce the
-exact envelope (§1.2). Negative cases land in P3b (bead workspace-vbx.4.2).
+(seq wrap and CRC-placement pairs), negatives.json (P3b: bad CRC, truncated
+frame, unknown message id, oversized payload — each case carries the
+expected codec rejection and the protocol NACK code sourced from the spec's
+nack_error_code enum) and index.json (manifest). Each golden case carries
+{message, seq, fields, hex_payload (pre-COBS, incl. crc16), hex_wire
+(COBS+delimiter)}; seq is a dedicated key so replays reproduce the exact
+envelope (§1.2).
 
 Coverage: every message id in the spec has >= 1 golden vector (enforced at
 render time). Field values are non-trivial and hit the boundaries the frozen
@@ -193,6 +196,43 @@ def _encode_field(field: Field, value: Any) -> bytes:
     if isinstance(value, float) and field.type != "f32":
         raise ValueError(f"{field.name}: float value for non-f32 field")
     return struct.pack(fmt, value)
+
+
+def encode_body(msg: Message, fields: dict[str, Any]) -> bytes:
+    """Encode a field dict to body bytes in spec field order (§5.1/§6).
+
+    Public helper: the P3b corpus self-check replays golden vectors through
+    the generated Python codec and needs the same body encoding the golden
+    emitter uses.
+    """
+    return b"".join(_encode_field(f, fields[f.name]) for f in msg.fields)
+
+
+def decode_body(msg: Message, body: bytes) -> dict[str, Any]:
+    """Decode body bytes into a field dict (inverse of encode_body).
+
+    Public helper for the P3b corpus self-check: decode(hex_wire).body ->
+    fields must equal the golden fields.
+    """
+    out: dict[str, Any] = {}
+    offset = 0
+    for f in msg.fields:
+        fmt = _STRUCT_FMT[f.type] if f.type != "char" else None
+        size = 1 if f.type == "char" else struct.calcsize(fmt)
+        count = f.array if f.array is not None else 1
+        if f.type == "char":
+            out[f.name] = body[offset : offset + size * count].decode("ascii")
+        elif f.array is None:
+            out[f.name] = struct.unpack_from(fmt, body, offset)[0]
+        else:
+            out[f.name] = [
+                struct.unpack_from(fmt, body, offset + i * size)[0]
+                for i in range(count)
+            ]
+        offset += size * count
+    if offset != len(body):
+        raise ValueError(f"{msg.name}: body is {len(body)} B, fields need {offset} B")
+    return out
 
 
 # Golden case table: message name -> cases, each {"seq", "fields", "note"?}.
@@ -564,6 +604,228 @@ EDGE_GROUPS: list[dict[str, Any]] = [
 ]
 
 
+# ---------------------------------------------------------------------------
+# Negative vectors (P3b, repo-plan-v0 §2): malformed frames the codec must
+# reject. Four classes: bad CRC, truncated frame, unknown message id,
+# oversized payload. Each case carries the expected codec rejection
+# (CODEC_ERRORS below, mirroring the CodecStatus enum emitted by
+# render_codec_py.py / render_codec_c.py) and the protocol-level NACK code
+# sourced from spec.yaml's enums.nack_error_code.
+# ---------------------------------------------------------------------------
+
+CODEC_ERRORS = {
+    "ERR_TOO_LONG": -2,
+    "ERR_TRUNCATED": -5,
+    "ERR_BAD_CRC": -7,
+    "ERR_UNKNOWN_MSG": -8,
+}
+
+# §4 reserved id space ("0x52–0x5F and classes 0x6x–0xFx are unassigned"):
+# probes for the unknown-message-id class. Render-time asserted unassigned.
+UNKNOWN_ID_PROBES: tuple[tuple[int, int, str], ...] = (
+    (0x52, 1, "", "first reserved id (§4: 0x52–0x5F unassigned)"),
+    (
+        0x99,
+        200,
+        "deadbeef",
+        (
+            "reserved class 0x6x–0xFx; valid crc16 over a body, so the id "
+            "alone is rejected (§3.3: NACK(UNKNOWN_MSG))"
+        ),
+    ),
+)
+
+
+def _nack(spec: Spec, name: str) -> dict[str, Any]:
+    """{name, code} for a spec.yaml enums.nack_error_code member."""
+    codes = {e.name: e.value for e in spec.error_codes}
+    if name not in codes:
+        raise ValueError(f"spec.yaml nack_error_code enum has no {name!r}")
+    return {"name": name, "code": codes[name]}
+
+
+def _codec_error(name: str) -> dict[str, Any]:
+    """{name, value} for a codec rejection status (CODEC_ERRORS)."""
+    return {"name": name, "value": CODEC_ERRORS[name]}
+
+
+def _frame_pair(spec: Spec, msg_id: int, seq: int, body: bytes) -> tuple[bytes, bytes]:
+    """(payload, wire) for msg_id|seq|body|crc16 COBS-framed (§1.1/§1.2)."""
+    poly, init, xorout = _crc_params(spec)
+    raw = bytes([msg_id, seq]) + body
+    payload = raw + struct.pack("<H", crc16_ccitt_false(raw, poly, init, xorout))
+    return payload, cobs_encode(payload, int(spec.frame["delimiter"]))
+
+
+def _negative_groups(spec: Spec) -> list[dict[str, Any]]:
+    """Build the four negative classes (repo-plan-v0 §2) from the spec."""
+    by_name = {m.name: m for m in spec.messages}
+    delimiter = int(spec.frame["delimiter"])
+    max_body = int(spec.frame["max_payload_bytes"]) - ENVELOPE_OVERHEAD
+    assigned = {m.id for m in spec.messages}
+
+    def golden_body(msg_name: str) -> tuple[Message, int, bytes]:
+        """(msg, seq, body) of the message's first golden case."""
+        msg = by_name[msg_name]
+        case = CASES[msg_name][0]
+        fields = _resolve_fields(msg, case)
+        poly, init, xorout = _crc_params(spec)
+        _apply_table_crc(msg, fields, poly, init, xorout)
+        return msg, case["seq"], encode_body(msg, fields)
+
+    groups: list[dict[str, Any]] = []
+
+    # -- bad CRC (§1.2/§1.3: crc16 covers msg_id|seq|body) ------------------
+    bad_crc: list[dict[str, Any]] = []
+    for case_id, msg_name, flip_index, flip_bit, note in (
+        ("bad_crc_ping_crc_low_bit", "PING", -2, 0x01, "crc16 low byte: bit 0 flipped"),
+        (
+            "bad_crc_status_crc_high_bit",
+            "STATUS",
+            -1,
+            0x80,
+            "crc16 high byte: bit 7 flipped",
+        ),
+    ):
+        msg, seq, body = golden_body(msg_name)
+        payload, _wire = _frame_pair(spec, msg.id, seq, body)
+        corrupted = bytearray(payload)
+        corrupted[flip_index] ^= flip_bit
+        bad_crc.append(
+            {
+                "case": case_id,
+                "message": msg.name,
+                "msg_id": f"0x{msg.id:02X}",
+                "seq": seq,
+                "note": note,
+                "hex_wire": cobs_encode(bytes(corrupted), delimiter).hex(),
+                "expected_codec_error": _codec_error("ERR_BAD_CRC"),
+                "expected_nack_code": _nack(spec, "BAD_PAYLOAD"),
+            }
+        )
+    groups.append(
+        {
+            "class": "bad_crc",
+            "description": (
+                "Well-formed frames with one bit of the trailing crc16 (LE, "
+                "§1.2) flipped: the codec must reject with ERR_BAD_CRC "
+                "(§1.3 desync recovery discards and resyncs)."
+            ),
+            "cases": bad_crc,
+        }
+    )
+
+    # -- truncated frame (§1.2 envelope cut short) ---------------------------
+    msg, seq, _body = golden_body("ESTOP")
+    truncated: list[dict[str, Any]] = [
+        {
+            "case": "truncated_missing_crc",
+            "message": "ESTOP",
+            "msg_id": f"0x{msg.id:02X}",
+            "seq": seq,
+            "note": (
+                "envelope cut short: msg_id|seq only, the two crc16 bytes "
+                "are missing (raw frame < 4 B, §1.2)"
+            ),
+            "hex_wire": cobs_encode(bytes([msg.id, seq]), delimiter).hex(),
+            "expected_codec_error": _codec_error("ERR_TRUNCATED"),
+            "expected_nack_code": _nack(spec, "BAD_PAYLOAD"),
+        },
+        {
+            "case": "truncated_cobs_group_overrun",
+            "message": None,
+            "note": (
+                "COBS group code 0x05 promises 4 data bytes but only 2 "
+                "follow before the delimiter: the block is truncated"
+            ),
+            "hex_wire": bytes([0x05, 0x11, 0x22, delimiter]).hex(),
+            "expected_codec_error": _codec_error("ERR_TRUNCATED"),
+            "expected_nack_code": _nack(spec, "BAD_PAYLOAD"),
+        },
+    ]
+    groups.append(
+        {
+            "class": "truncated_frame",
+            "description": (
+                "Frames cut short: an envelope missing its crc16 bytes and "
+                "a COBS block whose group code runs past the delimiter. The "
+                "codec must reject with ERR_TRUNCATED."
+            ),
+            "cases": truncated,
+        }
+    )
+
+    # -- unknown message id (§3.3: NACK(UNKNOWN_MSG)) ------------------------
+    unknown: list[dict[str, Any]] = []
+    for mid, probe_seq, body_hex, note in UNKNOWN_ID_PROBES:
+        if mid in assigned:
+            raise ValueError(
+                f"render_vectors: unknown-id probe 0x{mid:02X} is assigned "
+                "in the spec — pick a reserved id"
+            )
+        payload, wire = _frame_pair(spec, mid, probe_seq, bytes.fromhex(body_hex))
+        unknown.append(
+            {
+                "case": f"unknown_msg_id_0x{mid:02X}",
+                "message": None,
+                "msg_id": f"0x{mid:02X}",
+                "seq": probe_seq,
+                "note": note,
+                "hex_wire": wire.hex(),
+                "expected_codec_error": _codec_error("ERR_UNKNOWN_MSG"),
+                "expected_nack_code": _nack(spec, "UNKNOWN_MSG"),
+            }
+        )
+    groups.append(
+        {
+            "class": "unknown_msg_id",
+            "description": (
+                "Well-formed frames (valid crc16) using reserved §4 ids: "
+                "the codec must reject with ERR_UNKNOWN_MSG (§3.3)."
+            ),
+            "cases": unknown,
+        }
+    )
+
+    # -- oversized payload (§1: max_payload_bytes is post-CRC, pre-COBS) -----
+    oversized: list[dict[str, Any]] = []
+    cmd_vel = by_name["CMD_VEL"]
+    for extra, note in (
+        (1, f"body is max+1 ({max_body + 1} B)"),
+        (44, f"body is max+44 ({max_body + 44} B)"),
+    ):
+        n = max_body + extra
+        body = bytes(i & 0xFF for i in range(n))
+        oversized.append(
+            {
+                "case": f"oversized_payload_{n}_bytes",
+                "message": "CMD_VEL",
+                "msg_id": f"0x{cmd_vel.id:02X}",
+                "seq": 7,
+                "note": (
+                    f"encode-side: {note}; exceeds the §1 "
+                    f"{spec.frame['max_payload_bytes']} B payload limit"
+                ),
+                "hex_body": body.hex(),
+                "expected_codec_error": _codec_error("ERR_TOO_LONG"),
+                "expected_nack_code": _nack(spec, "BAD_PAYLOAD"),
+            }
+        )
+    groups.append(
+        {
+            "class": "oversized_payload",
+            "description": (
+                "Encode-side cases: bodies whose msg_id|seq|body|crc16 "
+                "payload exceeds §1 max_payload_bytes (post-CRC, pre-COBS). "
+                "frame_encode must refuse with ERR_TOO_LONG before any "
+                "bytes hit the wire."
+            ),
+            "cases": oversized,
+        }
+    )
+    return groups
+
+
 def _resolve_fields(msg: Message, case: dict[str, Any]) -> dict[str, Any]:
     """Case fields + spec-pinned values, in spec field order.
 
@@ -614,15 +876,12 @@ def _build_case(
     poly, init, xorout = _crc_params(spec)
     fields = _resolve_fields(msg, {"fields": case_fields, "seq": seq})
     _apply_table_crc(msg, fields, poly, init, xorout)
-    body = b"".join(_encode_field(f, fields[f.name]) for f in msg.fields)
-    raw = bytes([msg.id, seq]) + body
-    payload = raw + struct.pack("<H", crc16_ccitt_false(raw, poly, init, xorout))
+    payload, wire = _frame_pair(spec, msg.id, seq, encode_body(msg, fields))
     max_payload = int(spec.frame["max_payload_bytes"])
     if len(payload) > max_payload:
         raise ValueError(
             f"{msg.name}: payload {len(payload)} B exceeds §1 max {max_payload} B"
         )
-    wire = cobs_encode(payload, int(spec.frame["delimiter"]))
     case: dict[str, Any] = {"message": msg.name}
     if note:
         case["note"] = note
@@ -642,8 +901,9 @@ def render_vectors(spec: Spec) -> dict[str, str]:
     """Render every protocol/vectors/*.json file: path -> JSON text.
 
     One file per message (spec order), envelope_edge.json (seq wrap and CRC
-    placement pairs), and index.json (manifest). The CLI feeds each entry to
-    the deterministic writer, so a double run is byte-identical.
+    placement pairs), negatives.json (P3b negative classes), and index.json
+    (manifest). The CLI feeds each entry to the deterministic writer, so a
+    double run is byte-identical.
     """
     missing = [m.name for m in spec.messages if m.name not in CASES]
     if missing:
@@ -710,13 +970,34 @@ def render_vectors(spec: Spec) -> dict[str, str]:
         }
     )
 
+    neg_groups = _negative_groups(spec)
+    neg_classes = {g["class"]: len(g["cases"]) for g in neg_groups}
+    neg_total = sum(neg_classes.values())
+    files["protocol/vectors/negatives.json"] = _json(
+        {
+            "file": "negatives",
+            "description": (
+                "Negative conformance vectors (P3b, repo-plan-v0 §2): "
+                "malformed frames the codec must reject. Decode-side cases "
+                "carry hex_wire; encode-side cases (oversized_payload) carry "
+                "hex_body for frame_encode. Every case names the expected "
+                "codec rejection (expected_codec_error) and the protocol "
+                "NACK code from spec.yaml enums.nack_error_code "
+                "(expected_nack_code)."
+            ),
+            "classes": neg_groups,
+        }
+    )
+
     files["protocol/vectors/index.json"] = _json(
         {
             "description": (
                 "Golden conformance vectors generated from protocol/spec.yaml "
                 "by arlobot_codegen (repo-plan-v0 §2). Case format: "
                 "{message, seq, fields, hex_payload (pre-COBS, incl. crc16), "
-                "hex_wire (COBS+delimiter)}. Negative cases land in P3b."
+                "hex_wire (COBS+delimiter)}. Negative cases (bad CRC, "
+                "truncated frame, unknown message id, oversized payload) "
+                "live in negatives.json."
             ),
             "files": manifest
             + [
@@ -729,6 +1010,11 @@ def render_vectors(spec: Spec) -> dict[str, str]:
             ],
             "message_count": len(manifest),
             "total_vectors": total,
+            "negatives": {
+                "file": "negatives.json",
+                "total_cases": neg_total,
+                "classes": neg_classes,
+            },
         }
     )
     return files
