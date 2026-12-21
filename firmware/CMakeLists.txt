@@ -34,6 +34,7 @@ add_library(arlobot_core STATIC
     core/session.c     # session state + HELLO handshake (bead workspace-x85.3.1, E2a)
     core/modectl.c     # mode FSM + estop latch (bead workspace-x85.4.1, E3a)
     core/caltab.c      # CAL_WRITE_TABLE validator + mirror-reverse lookup (bead arlobot-x85.4.3.2, E3c-ii)
+    core/odom.c        # core-internal float trig arlo_sincos, no libm (bead arlobot-x85.5.2, E4-i)
     gen/arlobot_codec.c # generated protocol codec (bead workspace-x85.1.1, C1a)
 )
 target_include_directories(arlobot_core PUBLIC
@@ -90,3 +91,16 @@ add_executable(test_caltab test/test_caltab.c)
 target_link_libraries(test_caltab PRIVATE arlobot_core unity)
 target_compile_options(test_caltab PRIVATE -std=c11 -Wall -Wextra -Werror)
 add_test(NAME test_caltab COMMAND test_caltab)
+
+# test_odom — Unity suite for the core odom module (bead arlobot-x85.5.2,
+# E4-i): ADR-0013 arlo_sincos accuracy bound enforced against libm — dense
+# sweep of [-pi, pi] at 0.0005 rad plus 100k seeded random angles over
+# [-2pi, 2pi], max abs error <= 5e-7 per component — plus edge cases (exact
+# 0, +-pi/2, +-pi, +-2pi, just-past-+-pi wrap), quadrant monotonicity, and
+# odd/even symmetry. This is the ONLY target that links libm ("m"): libm may
+# be linked in host test binaries only (decision A6); arlobot_core itself
+# never links it.
+add_executable(test_odom test/test_odom.c)
+target_link_libraries(test_odom PRIVATE arlobot_core unity m)
+target_compile_options(test_odom PRIVATE -std=c11 -Wall -Wextra -Werror)
+add_test(NAME test_odom COMMAND test_odom)
