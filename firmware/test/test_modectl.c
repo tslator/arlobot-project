@@ -14,6 +14,14 @@
  * latch), ACK-then-act ordering against the mode hooks, the NOT_CONTROL
  * classification of System/Config/Calibration ids, force-IDLE semantics,
  * the tick(now_ms) entry point, and null-argument safety.
+ *
+ * E3b (bead workspace-x85.4.2) adds the RAW two-step arm + watchdog +
+ * settle-hold cases encoding sim cases S2/S12/S13 (safety-v0 §9):
+ * arm-then-energize, watchdog expiry at the 200 ms boundary (exactly-once
+ * IDLE transition), liveness refresh by RAW_MOTOR/PING, post-expiry
+ * RAW_MOTOR rejection + RAW re-entry, and the 500 ms settle hold that
+ * blocks then releases off-center PWM. Sim-level execution of S2/S12/S13
+ * is deferred to the Z1 slice gate.
  */
 #include <stdint.h>
 #include <stdio.h>
@@ -89,10 +97,9 @@ static void expect_msg(unsigned i, uint8_t msg_id, uint8_t *body, size_t body_ca
     size_t blen = 0;
     snprintf(where, sizeof where, "frame %u emitted", i);
     TEST_ASSERT_TRUE_MESSAGE(cap.count > i, where);
-    TEST_ASSERT_EQUAL_INT_MESSAGE(ARLO_OK,
-                                  arlo_frame_decode(cap.wire[i], cap.len[i], &mid, &seq, body,
-                                                    body_cap, &blen),
-                                  "captured frame decodes");
+    TEST_ASSERT_EQUAL_INT_MESSAGE(
+        ARLO_OK, arlo_frame_decode(cap.wire[i], cap.len[i], &mid, &seq, body, body_cap, &blen),
+        "captured frame decodes");
     snprintf(where, sizeof where, "frame %u msg_id", i);
     TEST_ASSERT_EQUAL_UINT_MESSAGE(msg_id, mid, where);
     /* Emitted MCU frames carry envelope seq 0 (modectl.h). */
@@ -193,6 +200,24 @@ static void latch_estop_via_command(void) {
     evt[0] = '\0';
     TEST_ASSERT_EQUAL_INT_MESSAGE(ARLO_MODECTL_CONSUMED, send_estop(20), "ESTOP");
     expect_ack(0, ARLO_MSG_ESTOP, 20);
+}
+
+/* Send RAW_MOTOR(pwm_l_us, pwm_r_us) with seq and return the result. */
+static arlo_modectl_result_t send_raw_motor(int16_t l_us, int16_t r_us, uint8_t seq) {
+    arlo_raw_motor_fields_t f;
+    uint8_t body[ARLO_RAW_MOTOR_BODY_BYTES];
+    size_t n = 0;
+    f.pwm_l_us = l_us;
+    f.pwm_r_us = r_us;
+    TEST_ASSERT_EQUAL_INT_MESSAGE(ARLO_OK, arlo_raw_motor_encode(&f, body, sizeof body, &n),
+                                  "raw_motor_encode");
+    return arlo_modectl_command(&mc, ARLO_MSG_RAW_MOTOR, seq, body, n);
+}
+
+/* Send a PING (System class: modectl only refreshes the RAW watchdog
+ * timestamp and still reports NOT_CONTROL — the session answers it). */
+static arlo_modectl_result_t send_ping(uint8_t seq) {
+    return arlo_modectl_command(&mc, ARLO_MSG_PING, seq, NULL, 0);
 }
 
 /* ---- tests --------------------------------------------------------------- */
@@ -379,8 +404,9 @@ static void test_latch_blocks_entry(void) {
             expect_nack(0, ARLO_MSG_SET_MODE, 30, errs[li]);
             expect_idle_outputs("stays IDLE");
             snprintf(where, sizeof where, "%s stays latched", latches[li].name);
-            TEST_ASSERT_EQUAL_UINT_MESSAGE(1, mc.estop_latched * (li == 0) +
-                                               mc.nvm_error * (li == 1) + mc.fw_fault * (li == 2),
+            TEST_ASSERT_EQUAL_UINT_MESSAGE(1,
+                                           mc.estop_latched * (li == 0) + mc.nvm_error * (li == 1) +
+                                               mc.fw_fault * (li == 2),
                                            where);
             /* Clearing the latch unblocks entry again. */
             latches[li].set(&mc, 0);
@@ -479,8 +505,7 @@ static void test_estop_clear_magic(void) {
      * magic or wrong length is BAD_PAYLOAD and keeps the latch. */
     const uint32_t wrong_magics[] = {0x00000000U, 0x53544F51U, 0xDEADBEEFU, 0x504F5453U};
     unsigned i;
-    TEST_ASSERT_EQUAL_UINT_MESSAGE(0x53544F50U, ARLO_ESTOP_CLEAR_MAGIC,
-                                   "codec magic matches §4");
+    TEST_ASSERT_EQUAL_UINT_MESSAGE(0x53544F50U, ARLO_ESTOP_CLEAR_MAGIC, "codec magic matches §4");
     latch_estop_via_command();
     for (i = 0; i < 4U; i++) {
         memset(&cap, 0, sizeof cap);
@@ -579,9 +604,9 @@ static void test_odom_enc_clear_in_active(void) {
             setUp();
             enter_mode(active[k]);
             memset(&cap, 0, sizeof cap);
-            TEST_ASSERT_EQUAL_INT_MESSAGE(
-                ARLO_MODECTL_ACCEPTED, arlo_modectl_command(&mc, ids[j], 110, NULL, 0),
-                "clear accepted");
+            TEST_ASSERT_EQUAL_INT_MESSAGE(ARLO_MODECTL_ACCEPTED,
+                                          arlo_modectl_command(&mc, ids[j], 110, NULL, 0),
+                                          "clear accepted");
             expect_single("one response");
             expect_ack(0, ids[j], 110);
             TEST_ASSERT_EQUAL_UINT_MESSAGE(active[k], mc.mode, "mode unchanged");
@@ -593,8 +618,8 @@ static void test_not_control_classes(void) {
     /* System/Config/Calibration ids are NOT_CONTROL in every mode:
      * modectl emits nothing and changes nothing (IDLE accepts
      * System/Config per §5.2; RAW_MOTOR is the session's, B2). */
-    const uint8_t ids[] = {ARLO_MSG_HELLO,  ARLO_MSG_PING,      ARLO_MSG_RESET,
-                           ARLO_MSG_CFG_GET, ARLO_MSG_CFG_SET,  ARLO_MSG_CFG_SAVE,
+    const uint8_t ids[] = {ARLO_MSG_HELLO,         ARLO_MSG_PING,      ARLO_MSG_RESET,
+                           ARLO_MSG_CFG_GET,       ARLO_MSG_CFG_SET,   ARLO_MSG_CFG_SAVE,
                            ARLO_MSG_CAL_GET_TABLE, ARLO_MSG_RAW_MOTOR, ARLO_MSG_FAULT_GET};
     unsigned i;
     for (i = 0; i < sizeof ids; i++) {
@@ -652,6 +677,232 @@ static void test_tick_records_clock(void) {
     TEST_ASSERT_EQUAL_UINT_MESSAGE(7U, mc.last_tick_ms, "wrapped clock stored");
 }
 
+/* ---- E3b: RAW two-step arm + watchdog + settle hold (S2/S12/S13) ----- */
+
+static void test_s2_raw_arm_then_energize(void) {
+    /* §5.2 two-step arm: SET_MODE(RAW) only arms; the motors energize on
+     * the first RAW_MOTOR with nonzero PWM. Zero PWM feeds the watchdog
+     * but leaves the sub-state armed. RAW_MOTOR is never answered (B2). */
+    arlo_modectl_set_mode_hooks(&mc, hook_entry, NULL, hook_exit, NULL);
+    arlo_modectl_tick(&mc, 1000U);
+    enter_mode(ARLO_MODE_RAW);
+    TEST_ASSERT_EQUAL_UINT_MESSAGE(1, mc.raw_armed, "SET_MODE(RAW) arms");
+    TEST_ASSERT_EQUAL_UINT_MESSAGE(0, mc.raw_energized, "entry does not energize");
+    TEST_ASSERT_EQUAL_UINT_MESSAGE(1, mc.relay_on, "relay closes on entry");
+    TEST_ASSERT_EQUAL_UINT_MESSAGE(1, mc.pwm_center, "PWM centered while armed");
+    TEST_ASSERT_EQUAL_UINT_MESSAGE(0, mc.raw_expired, "fresh entry not expired");
+
+    memset(&cap, 0, sizeof cap);
+    TEST_ASSERT_EQUAL_INT_MESSAGE(ARLO_MODECTL_RAW_MOTOR, send_raw_motor(0, 0, 5), "zero PWM");
+    TEST_ASSERT_EQUAL_UINT_MESSAGE(0, cap.count, "RAW_MOTOR is never answered (B2)");
+    TEST_ASSERT_EQUAL_UINT_MESSAGE(1, mc.raw_armed, "zero PWM keeps the sub-state armed");
+    TEST_ASSERT_EQUAL_UINT_MESSAGE(0, mc.raw_energized, "zero PWM does not energize");
+
+    TEST_ASSERT_EQUAL_INT_MESSAGE(ARLO_MODECTL_RAW_MOTOR, send_raw_motor(120, -80, 6),
+                                  "first nonzero PWM");
+    TEST_ASSERT_EQUAL_UINT_MESSAGE(0, mc.raw_armed, "armed flag clears on energize");
+    TEST_ASSERT_EQUAL_UINT_MESSAGE(1, mc.raw_energized, "energized on first nonzero PWM");
+    TEST_ASSERT_EQUAL_UINT_MESSAGE(0, cap.count, "still never answered");
+    /* The settle hold (entry stamped at tick 1000) still blocks output. */
+    TEST_ASSERT_EQUAL_UINT_MESSAGE(1, mc.pwm_center, "settle hold keeps output centered");
+    TEST_ASSERT_EQUAL_INT_MESSAGE(0, mc.pwm_l_us, "no off-center output yet");
+    TEST_ASSERT_EQUAL_INT_MESSAGE(0, mc.pwm_r_us, "no off-center output yet");
+
+    /* Leaving RAW clears the sub-state; outside RAW the dispatcher owns
+     * RAW_MOTOR again (the session's liveness accounting, B2). */
+    memset(&cap, 0, sizeof cap);
+    TEST_ASSERT_EQUAL_INT_MESSAGE(ARLO_MODECTL_CONSUMED, send_set_mode(ARLO_MODE_IDLE, 7),
+                                  "back to IDLE");
+    expect_idle_outputs("IDLE after SET_MODE(IDLE)");
+    TEST_ASSERT_EQUAL_UINT_MESSAGE(0, mc.raw_energized, "sub-state cleared on exit");
+    memset(&cap, 0, sizeof cap);
+    TEST_ASSERT_EQUAL_INT_MESSAGE(ARLO_MODECTL_NOT_CONTROL, send_raw_motor(10, 10, 8),
+                                  "RAW_MOTOR in IDLE: NOT_CONTROL");
+    TEST_ASSERT_EQUAL_UINT_MESSAGE(0, cap.count, "still nothing emitted");
+    expect_idle_outputs("IDLE untouched");
+}
+
+static void test_s2_raw_watchdog_expiry(void) {
+    /* S2: 200 ms without RAW_MOTOR/PING while armed or energized → zero
+     * motors → IDLE, exactly once, observable via raw_expired. */
+    arlo_modectl_set_mode_hooks(&mc, hook_entry, NULL, hook_exit, NULL);
+    arlo_modectl_tick(&mc, 0U);
+    enter_mode(ARLO_MODE_RAW);
+    TEST_ASSERT_EQUAL_INT(ARLO_MODECTL_RAW_MOTOR, send_raw_motor(100, 100, 9));
+
+    memset(&cap, 0, sizeof cap);
+    evt_n = 0;
+    evt[0] = '\0';
+    /* 199 ms of silence: not expired yet. */
+    arlo_modectl_tick(&mc, 199U);
+    TEST_ASSERT_EQUAL_UINT_MESSAGE(ARLO_MODE_RAW, mc.mode, "199 ms: still RAW");
+    TEST_ASSERT_EQUAL_UINT_MESSAGE(0, mc.raw_expired, "199 ms: not expired");
+    TEST_ASSERT_EQUAL_STRING_MESSAGE("", evt, "no exit at 199 ms");
+    /* Exactly at the 200 ms boundary: zero motors -> relay off -> IDLE. */
+    arlo_modectl_tick(&mc, 200U);
+    expect_idle_outputs("watchdog dropped to IDLE at 200 ms");
+    TEST_ASSERT_EQUAL_UINT_MESSAGE(1, mc.raw_expired, "watchdog expiry observable");
+    TEST_ASSERT_EQUAL_UINT_MESSAGE(0, mc.raw_armed, "sub-state cleared");
+    TEST_ASSERT_EQUAL_UINT_MESSAGE(0, mc.raw_energized, "sub-state cleared");
+    TEST_ASSERT_EQUAL_STRING_MESSAGE("x", evt, "exit hook fired exactly once");
+    TEST_ASSERT_EQUAL_UINT_MESSAGE(0, cap.count, "auto-exit emits nothing");
+    /* Exactly-once: further ticks find nothing to do. */
+    arlo_modectl_tick(&mc, 250U);
+    arlo_modectl_tick(&mc, 1000U);
+    TEST_ASSERT_EQUAL_STRING_MESSAGE("x", evt, "exit hook fired only once");
+    expect_idle_outputs("stays IDLE");
+}
+
+static void test_s2_raw_watchdog_refresh(void) {
+    /* §3.2: the watchdog is refreshed by RAW_MOTOR and PING alike, so
+     * 200 ms is measured from the LAST liveness frame, not from entry. */
+    arlo_modectl_tick(&mc, 0U);
+    enter_mode(ARLO_MODE_RAW);
+    /* RAW_MOTOR at t=150 refreshes the stamp (zero PWM: armed, not
+     * energized — the watchdog runs while armed too). */
+    arlo_modectl_tick(&mc, 150U);
+    TEST_ASSERT_EQUAL_INT(ARLO_MODECTL_RAW_MOTOR, send_raw_motor(0, 0, 10));
+    /* PING at t=300 refreshes again: without it the watchdog would have
+     * fired at t=350. */
+    arlo_modectl_tick(&mc, 300U);
+    TEST_ASSERT_EQUAL_INT_MESSAGE(ARLO_MODECTL_NOT_CONTROL, send_ping(11),
+                                  "PING stays NOT_CONTROL (session answers it)");
+    arlo_modectl_tick(&mc, 499U);
+    TEST_ASSERT_EQUAL_UINT_MESSAGE(ARLO_MODE_RAW, mc.mode, "PING held the watchdog off");
+    TEST_ASSERT_EQUAL_UINT_MESSAGE(0, mc.raw_expired, "not expired at 499 ms");
+    /* 200 ms after the last PING: expiry. */
+    arlo_modectl_tick(&mc, 500U);
+    TEST_ASSERT_EQUAL_UINT_MESSAGE(ARLO_MODE_IDLE, mc.mode, "200 ms after the PING: expired");
+    TEST_ASSERT_EQUAL_UINT_MESSAGE(1, mc.raw_expired, "expiry observable");
+}
+
+static void test_s2_raw_late_motor_rejected(void) {
+    /* S2 second half: any RAW_MOTOR after watchdog expiry is rejected
+     * (silently — B2 exempts it from ACK scope) until RAW is re-entered;
+     * re-entry clears the expiry and re-arms. */
+    arlo_modectl_tick(&mc, 0U);
+    enter_mode(ARLO_MODE_RAW);
+    TEST_ASSERT_EQUAL_INT(ARLO_MODECTL_RAW_MOTOR, send_raw_motor(150, -150, 12));
+    arlo_modectl_tick(&mc, 200U); /* watchdog expiry -> IDLE */
+    TEST_ASSERT_EQUAL_UINT_MESSAGE(1, mc.raw_expired, "expired");
+
+    memset(&cap, 0, sizeof cap);
+    TEST_ASSERT_EQUAL_INT_MESSAGE(ARLO_MODECTL_NOT_CONTROL, send_raw_motor(200, 200, 13),
+                                  "late RAW_MOTOR in IDLE: NOT_CONTROL");
+    TEST_ASSERT_EQUAL_UINT_MESSAGE(0, cap.count, "late frame emits nothing");
+    expect_idle_outputs("late frame changes nothing");
+    TEST_ASSERT_EQUAL_UINT_MESSAGE(1, mc.raw_expired, "still expired");
+    TEST_ASSERT_EQUAL_UINT_MESSAGE(0, mc.raw_energized, "late frame does not energize");
+
+    /* RAW re-entry clears the expiry and re-arms (§5.2). */
+    enter_mode(ARLO_MODE_RAW);
+    TEST_ASSERT_EQUAL_UINT_MESSAGE(0, mc.raw_expired, "re-entry clears the expiry");
+    TEST_ASSERT_EQUAL_UINT_MESSAGE(1, mc.raw_armed, "re-entry re-arms");
+    /* RAW_MOTOR works again (settle hold restarts from the re-entry
+     * tick, so the sub-state energizes but the output stays centered). */
+    TEST_ASSERT_EQUAL_INT_MESSAGE(ARLO_MODECTL_RAW_MOTOR, send_raw_motor(90, 0, 14),
+                                  "works again after re-entry");
+    TEST_ASSERT_EQUAL_UINT_MESSAGE(1, mc.raw_energized, "energized after re-entry");
+    TEST_ASSERT_EQUAL_UINT_MESSAGE(1, mc.pwm_center, "settle hold restarted at re-entry");
+}
+
+static void test_s13_settle_hold_blocks_then_releases(void) {
+    /* S13: relay-on -> immediate off-center RAW_MOTOR: the output is
+     * held at the 1500 us center for the 500 ms settle window, then the
+     * remembered request is applied. Afterwards RAW_MOTOR applies
+     * immediately. */
+    arlo_modectl_tick(&mc, 0U);
+    enter_mode(ARLO_MODE_RAW);
+    TEST_ASSERT_EQUAL_UINT_MESSAGE(1, mc.settle_hold, "settle hold starts at relay-on");
+    TEST_ASSERT_EQUAL_INT(ARLO_MODECTL_RAW_MOTOR, send_raw_motor(300, -250, 20));
+    TEST_ASSERT_EQUAL_UINT_MESSAGE(1, mc.raw_energized, "sub-state energizes during the hold");
+    TEST_ASSERT_EQUAL_UINT_MESSAGE(1, mc.pwm_center, "output held at 1500 us center");
+    TEST_ASSERT_EQUAL_INT_MESSAGE(0, mc.pwm_l_us, "off-center request blocked");
+    TEST_ASSERT_EQUAL_INT_MESSAGE(0, mc.pwm_r_us, "off-center request blocked");
+
+    /* Keep the watchdog alive while the settle window runs (PING at
+     * least every 200 ms). */
+    arlo_modectl_tick(&mc, 100U);
+    send_ping(21);
+    arlo_modectl_tick(&mc, 200U);
+    send_ping(22);
+    arlo_modectl_tick(&mc, 300U);
+    send_ping(23);
+    arlo_modectl_tick(&mc, 400U);
+    send_ping(24);
+    arlo_modectl_tick(&mc, 499U);
+    send_ping(25);
+    TEST_ASSERT_EQUAL_UINT_MESSAGE(1, mc.settle_hold, "499 ms: still held");
+    TEST_ASSERT_EQUAL_UINT_MESSAGE(1, mc.pwm_center, "499 ms: still centered");
+    TEST_ASSERT_EQUAL_UINT_MESSAGE(ARLO_MODE_RAW, mc.mode, "watchdog kept alive by the PINGs");
+
+    /* The window elapses at 500 ms: the remembered request is applied. */
+    arlo_modectl_tick(&mc, 500U);
+    TEST_ASSERT_EQUAL_UINT_MESSAGE(0, mc.settle_hold, "settle window elapsed");
+    TEST_ASSERT_EQUAL_UINT_MESSAGE(0, mc.pwm_center, "off-center PWM applied");
+    TEST_ASSERT_EQUAL_INT_MESSAGE(300, mc.pwm_l_us, "left channel applied");
+    TEST_ASSERT_EQUAL_INT_MESSAGE(-250, mc.pwm_r_us, "right channel applied");
+
+    /* After the hold, RAW_MOTOR applies immediately (no re-arming). */
+    TEST_ASSERT_EQUAL_INT(ARLO_MODECTL_RAW_MOTOR, send_raw_motor(-100, 50, 26));
+    TEST_ASSERT_EQUAL_INT_MESSAGE(-100, mc.pwm_l_us, "applied immediately after settle");
+    TEST_ASSERT_EQUAL_INT_MESSAGE(50, mc.pwm_r_us, "applied immediately after settle");
+    TEST_ASSERT_EQUAL_UINT_MESSAGE(0, mc.pwm_center, "off-center: pwm_center clear");
+    /* A zero-PWM frame returns the output to the center. */
+    TEST_ASSERT_EQUAL_INT(ARLO_MODECTL_RAW_MOTOR, send_raw_motor(0, 0, 27));
+    TEST_ASSERT_EQUAL_UINT_MESSAGE(1, mc.pwm_center, "zero PWM re-centers");
+    TEST_ASSERT_EQUAL_INT_MESSAGE(0, mc.pwm_l_us, "centered");
+    TEST_ASSERT_EQUAL_INT_MESSAGE(0, mc.pwm_r_us, "centered");
+}
+
+static void test_s12_estop_raw_pre_arm(void) {
+    /* S12: ESTOP during the RAW pre-arm window (armed, not energized):
+     * latches, drops to IDLE, clears the sub-state; the latch blocks
+     * re-entry until ESTOP_CLEAR releases it, then RAW re-arms. */
+    arlo_modectl_tick(&mc, 0U);
+    enter_mode(ARLO_MODE_RAW);
+    TEST_ASSERT_EQUAL_UINT_MESSAGE(1, mc.raw_armed, "pre-arm: armed");
+    TEST_ASSERT_EQUAL_UINT_MESSAGE(0, mc.raw_energized, "pre-arm: not energized");
+    latch_estop_via_command();
+    expect_idle_outputs("ESTOP in pre-arm drops to IDLE");
+    TEST_ASSERT_EQUAL_UINT_MESSAGE(1, mc.estop_latched, "ESTOP latches");
+    TEST_ASSERT_EQUAL_UINT_MESSAGE(0, mc.raw_armed, "sub-state cleared by ESTOP");
+    TEST_ASSERT_EQUAL_UINT_MESSAGE(0, mc.settle_hold, "settle bookkeeping cleared");
+
+    /* Mode entry blocked while latched (S12). */
+    memset(&cap, 0, sizeof cap);
+    TEST_ASSERT_EQUAL_INT_MESSAGE(ARLO_MODECTL_REJECTED, send_set_mode(ARLO_MODE_RAW, 30),
+                                  "re-entry blocked while latched");
+    expect_nack(0, ARLO_MSG_SET_MODE, 30, ARLO_NACK_ESTOP_ACTIVE);
+    /* ESTOP_CLEAR releases; RAW re-entry works and re-arms. */
+    memset(&cap, 0, sizeof cap);
+    TEST_ASSERT_EQUAL_INT_MESSAGE(ARLO_MODECTL_CONSUMED,
+                                  send_estop_clear(ARLO_ESTOP_CLEAR_MAGIC, 31), "clear");
+    expect_ack(0, ARLO_MSG_ESTOP_CLEAR, 31);
+    enter_mode(ARLO_MODE_RAW);
+    TEST_ASSERT_EQUAL_UINT_MESSAGE(1, mc.raw_armed, "re-armed after ESTOP_CLEAR");
+    TEST_ASSERT_EQUAL_UINT_MESSAGE(0, mc.raw_expired, "fresh entry not expired");
+}
+
+static void test_raw_malformed_dropped(void) {
+    /* A malformed RAW_MOTOR body in RAW is dropped silently (B2 exempts
+     * it from ACK scope): no response, no liveness refresh, no energize. */
+    arlo_modectl_tick(&mc, 0U);
+    enter_mode(ARLO_MODE_RAW);
+    memset(&cap, 0, sizeof cap);
+    TEST_ASSERT_EQUAL_INT_MESSAGE(ARLO_MODECTL_RAW_MOTOR,
+                                  arlo_modectl_command(&mc, ARLO_MSG_RAW_MOTOR, 40, NULL, 0),
+                                  "malformed body");
+    TEST_ASSERT_EQUAL_UINT_MESSAGE(0, cap.count, "nothing emitted");
+    TEST_ASSERT_EQUAL_UINT_MESSAGE(ARLO_MODE_RAW, mc.mode, "still RAW");
+    TEST_ASSERT_EQUAL_UINT_MESSAGE(0, mc.raw_energized, "no energize");
+    /* No liveness refresh either: the watchdog still expires 200 ms
+     * after the last valid frame (entry at t=0). */
+    arlo_modectl_tick(&mc, 200U);
+    TEST_ASSERT_EQUAL_UINT_MESSAGE(ARLO_MODE_IDLE, mc.mode,
+                                   "malformed frame did not feed the watchdog");
+}
+
 static void test_null_safety(void) {
     /* Null arguments are safe no-ops. */
     TEST_ASSERT_EQUAL_INT_MESSAGE(ARLO_MODECTL_NOT_CONTROL,
@@ -697,6 +948,13 @@ int main(void) {
     RUN_CASE(test_not_control_classes);
     RUN_CASE(test_force_idle);
     RUN_CASE(test_tick_records_clock);
+    RUN_CASE(test_s2_raw_arm_then_energize);
+    RUN_CASE(test_s2_raw_watchdog_expiry);
+    RUN_CASE(test_s2_raw_watchdog_refresh);
+    RUN_CASE(test_s2_raw_late_motor_rejected);
+    RUN_CASE(test_s13_settle_hold_blocks_then_releases);
+    RUN_CASE(test_s12_estop_raw_pre_arm);
+    RUN_CASE(test_raw_malformed_dropped);
     RUN_CASE(test_null_safety);
     return (int)UNITY_END();
 }
