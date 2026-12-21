@@ -5,9 +5,9 @@
  *   arlobot_sim --tcp 127.0.0.1:PORT --nvm-file PATH
  * Both options are required; the --tcp value must be a dotted-quad IPv4
  * address plus a decimal port in [1, 65535]. Any violation prints a clear
- * message to stderr and exits nonzero. The nvm-file path is validated and
- * recorded only — file behavior (create/wrong-size rules, nvram §9) lands
- * in S1-ii.
+ * message to stderr and exits nonzero. The nvm-file is opened through the
+ * sim file-NVRAM adapter (nvm_file.h): missing file -> created 0x00-filled;
+ * wrong size -> refuse start (nvram §9, bead arlobot-v71.1.2, S1-ii).
  *
  * Superloop (S1-i scope): bind a single-client TCP listener on --tcp, then
  * poll() {listener, client}: accept one client (a newcomer while a client
@@ -35,6 +35,7 @@
 #include "arlobot_codec.h"
 #include "framing.h"
 #include "link_tcp.h"
+#include "nvm_file.h"
 #include "session.h"
 
 /* Fixed sim identity (§2 C1: board_id is the frozen sim constant; the
@@ -67,6 +68,7 @@ typedef struct sim_state {
 } sim_state_t;
 
 static sim_state_t sim;
+static nvm_file_t g_nvm = {-1};
 
 static void usage(FILE *out) {
     fprintf(out, "usage: arlobot_sim --tcp 127.0.0.1:PORT --nvm-file PATH\n");
@@ -287,14 +289,27 @@ int main(int argc, char **argv) {
         return 2;
     }
 
+    /* NVRAM policy (nvram §9) before anything else: a wrong-size backing
+     * file must refuse startup, never be truncated or recreated. */
+    {
+        const char *nvm_err = NULL;
+        if (nvm_file_open(&g_nvm, nvm_path, &nvm_err) != NVM_FILE_OK) {
+            fprintf(stderr, "arlobot_sim: error: --nvm-file '%s': %s\n", nvm_path,
+                    nvm_err != NULL ? nvm_err : strerror(errno));
+            return 1;
+        }
+        nvm_file_activate(&g_nvm);
+    }
+
     listen_fd = link_tcp_listen(host, port);
     if (listen_fd < 0) {
         fprintf(stderr, "arlobot_sim: error: cannot listen on %s:%u (%s)\n", host, (unsigned)port,
                 strerror(errno));
+        nvm_file_close(&g_nvm);
         return 1;
     }
-    fprintf(stderr, "arlobot_sim: listening on %s:%u (nvm-file %s; file behavior stubbed S1-ii)\n",
-            host, (unsigned)port, nvm_path);
+    fprintf(stderr, "arlobot_sim: listening on %s:%u (nvm-file %s)\n", host, (unsigned)port,
+            nvm_path);
 
     arlo_session_init_t id;
     memset(&id, 0, sizeof id);
@@ -367,5 +382,6 @@ int main(int argc, char **argv) {
 
     drop_client(&sim, "shutdown");
     link_tcp_close(listen_fd);
+    nvm_file_close(&g_nvm);
     return 0;
 }

@@ -5,7 +5,9 @@ CTest-registered smoke test: launches the built arlobot_sim on a loopback
 port, sends framed HELLO and PING over a raw socket, and asserts the
 replies are well-formed HELLO_ACK / PONG frames (CRC valid — frame_decode
 verifies it). Also asserts the CLI contract: missing --tcp / --nvm-file,
-unparseable port/host, and unknown args exit nonzero with a clear message.
+unparseable port/host, and unknown args exit nonzero with a clear message,
+plus the nvram §9 file policy at the binary level (T15: missing file ->
+created 0x00-filled; wrong size -> refuse start, file untouched).
 
 Usage: python sim_smoke.py /path/to/arlobot_sim
 Exit 0 on success, 1 on any failure (each failure prints a line).
@@ -68,6 +70,45 @@ def free_port() -> int:
     with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as s:
         s.bind(("127.0.0.1", 0))
         return s.getsockname()[1]
+
+
+def check_nvm_policy(binary: str, tmp: str) -> None:
+    """nvram §9 file policy at the binary level (T15, bead arlobot-v71.1.2)."""
+    # Wrong-size file -> refuse start, nonzero exit, file untouched.
+    bad = str(Path(tmp) / "bad.bin")
+    Path(bad).write_bytes(b"\xA5" * 1000)
+    proc = subprocess.run(
+        [binary, "--tcp", f"127.0.0.1:{free_port()}", "--nvm-file", bad],
+        capture_output=True, text=True, timeout=10,
+    )
+    if proc.returncode == 0:
+        fail("nvm wrong-size: sim started despite a 1000 B backing file")
+    if "2048" not in proc.stderr:
+        fail(f"nvm wrong-size: stderr lacks size error: {proc.stderr.strip()!r}")
+    if Path(bad).read_bytes() != b"\xA5" * 1000:
+        fail("nvm wrong-size: backing file was modified (must never truncate/recreate)")
+
+    # Missing file -> created 0x00-filled 2048 B before the loop starts.
+    fresh = str(Path(tmp) / "fresh.bin")
+    proc = subprocess.Popen(
+        [binary, "--tcp", f"127.0.0.1:{free_port()}", "--nvm-file", fresh],
+        stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+    )
+    try:
+        deadline = time.monotonic() + 5.0
+        while not Path(fresh).exists() and time.monotonic() < deadline:
+            if proc.poll() is not None:
+                fail(f"nvm create: sim exited early with code {proc.returncode}")
+            time.sleep(0.05)
+        if not Path(fresh).exists():
+            fail("nvm create: backing file was not created")
+    finally:
+        proc.terminate()
+        proc.wait(timeout=5)
+    data = Path(fresh).read_bytes()
+    if len(data) != 2048 or any(data):
+        fail(f"nvm create: file is {len(data)} B, "
+             f"{'nonzero' if any(data) else 'ok'} (expected 2048 B of 0x00)")
 
 
 def smoke_session(binary: str, nvm_path: str) -> None:
@@ -155,6 +196,7 @@ def main() -> int:
     check_cli(binary, ["--tcp", "127.0.0.1:12345", "--tcp", "127.0.0.1:12346"], ["--tcp"])
 
     with tempfile.TemporaryDirectory() as tmp:
+        check_nvm_policy(binary, tmp)
         smoke_session(binary, str(Path(tmp) / "nvm.bin"))
 
     if failures:

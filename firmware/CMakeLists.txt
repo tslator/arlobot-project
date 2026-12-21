@@ -58,6 +58,7 @@ enable_testing()
 add_executable(arlobot_sim
     adapters/sim/main.c
     adapters/sim/link_tcp.c
+    adapters/sim/nvm_file.c # nvm port over the 2048 B file, nvram §9 policy (bead arlobot-v71.1.2, S1-ii)
 )
 target_link_libraries(arlobot_sim PRIVATE arlobot_core pthread)
 target_compile_options(arlobot_sim PRIVATE -std=c11 -Wall -Wextra -Werror)
@@ -77,6 +78,19 @@ if(ARLO_SMOKE_PYTHON)
 else()
     message(STATUS "sim_smoke: no python3 found on PATH — smoke test not registered")
 endif()
+
+# test_nvm_file — Unity suite for the sim file-NVRAM adapter (bead
+# arlobot-v71.1.2, S1-ii): nvram §9 file policy (T15: missing -> created
+# 0x00-filled; wrong size -> refuse start untouched; 2048 B used as-is)
+# plus row read/write/erase bounds and the ports/nvm.h global delegation.
+add_executable(test_nvm_file test/test_nvm_file.c adapters/sim/nvm_file.c)
+target_include_directories(test_nvm_file PRIVATE
+    ${CMAKE_CURRENT_SOURCE_DIR}/ports
+    ${CMAKE_CURRENT_SOURCE_DIR}/adapters/sim
+)
+target_link_libraries(test_nvm_file PRIVATE unity)
+target_compile_options(test_nvm_file PRIVATE -std=c11 -Wall -Wextra -Werror)
+add_test(NAME test_nvm_file COMMAND test_nvm_file)
 
 # test_vectors — replays the protocol/vectors golden corpus in C (bead
 # workspace-x85.1.2, C1b). One Unity case per vector / negative case.
