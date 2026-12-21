@@ -49,6 +49,35 @@ target_compile_options(arlobot_core PRIVATE -std=c11 -Wall -Wextra -Werror)
 # ---- CTest suites -------------------------------------------------------------
 enable_testing()
 
+# ---- arlobot_sim -------------------------------------------------------------
+# Linux sim binary (bead arlobot-v71.1.1, S1-i; repo-plan §3.1): CLI
+# contract + single-client TCP link + framed superloop over the core
+# framing/session modules. Adapters may use libc/POSIX and link pthread —
+# the core libm-free / minimal-libc discipline (A6) applies to
+# arlobot_core only, and this target does not link "m".
+add_executable(arlobot_sim
+    adapters/sim/main.c
+    adapters/sim/link_tcp.c
+)
+target_link_libraries(arlobot_sim PRIVATE arlobot_core pthread)
+target_compile_options(arlobot_sim PRIVATE -std=c11 -Wall -Wextra -Werror)
+
+# sim_smoke — loopback smoke test (bead arlobot-v71.1.1, S1-i): launches
+# the built binary on loopback, sends framed HELLO/PING over a raw socket,
+# asserts well-formed HELLO_ACK/PONG replies (CRC valid) + the bad-CLI
+# nonzero-exit contract. Uses the generated Python codec for framing, so
+# it needs a python3 that can import arlobot (the repo venv; ci.sh puts
+# .venv/bin on PATH when configuring).
+find_program(ARLO_SMOKE_PYTHON NAMES python3 python)
+if(ARLO_SMOKE_PYTHON)
+    add_test(NAME sim_smoke
+        COMMAND ${ARLO_SMOKE_PYTHON} ${CMAKE_CURRENT_SOURCE_DIR}/test/sim_smoke.py
+                $<TARGET_FILE:arlobot_sim>)
+    set_tests_properties(sim_smoke PROPERTIES TIMEOUT 60)
+else()
+    message(STATUS "sim_smoke: no python3 found on PATH — smoke test not registered")
+endif()
+
 # test_vectors — replays the protocol/vectors golden corpus in C (bead
 # workspace-x85.1.2, C1b). One Unity case per vector / negative case.
 add_executable(test_vectors test/test_vectors.c)
