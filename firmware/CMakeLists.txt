@@ -30,13 +30,24 @@ add_subdirectory(vendor)
 # into host test binaries. Do not add "m" to any target_link_libraries here.
 add_library(arlobot_core STATIC
     core/core_stub.c   # placeholder TU — replaced by real core/*.c modules in bead C1+
+    gen/arlobot_codec.c # generated protocol codec (bead workspace-x85.1.1, C1a)
 )
-target_include_directories(arlobot_core PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/ports)
+target_include_directories(arlobot_core PUBLIC
+    ${CMAKE_CURRENT_SOURCE_DIR}/ports
+    ${CMAKE_CURRENT_SOURCE_DIR}/gen
+)
 target_compile_features(arlobot_core PUBLIC c_std_11)
 target_compile_options(arlobot_core PRIVATE -std=c11 -Wall -Wextra -Werror)
 
-# ---- CTest (zero real suites yet) --------------------------------------------
+# ---- CTest suites -------------------------------------------------------------
 enable_testing()
-# Placeholder smoke test so `ctest` exits 0 with zero registered suites;
-# replaced by real test_*.c executables in bead C1.
-add_test(NAME placeholder_smoke COMMAND ${CMAKE_COMMAND} -E echo "no test suites yet (V0b stub)")
+
+# test_vectors — replays the protocol/vectors golden corpus in C (bead
+# workspace-x85.1.2, C1b). One Unity case per vector / negative case.
+add_executable(test_vectors test/test_vectors.c)
+target_link_libraries(test_vectors PRIVATE arlobot_core unity)
+target_compile_options(test_vectors PRIVATE -std=c11 -Wall -Wextra -Werror)
+target_compile_definitions(test_vectors PRIVATE
+    ARLO_VECTORS_DIR="${CMAKE_SOURCE_DIR}/../protocol/vectors"
+)
+add_test(NAME test_vectors COMMAND test_vectors)
