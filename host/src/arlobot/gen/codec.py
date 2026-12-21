@@ -6,8 +6,9 @@ docs/specs/safety-v0.md; spec.yaml is their re-expression.
 
 Host-side frame codec: message ids, enums, §7 config-key table with
 safety-v0 §7 ROM bounds, §9 timings, CRC-16 (§1.4), COBS framing (§1.1),
-and envelope encode/decode (§1.2). Pure stdlib; mirrors the C codec in
-firmware/gen/arlobot_codec.c exactly.
+envelope encode/decode (§1.2), and per-message frozen field dataclasses
+with body encode/decode on the exact §1 little-endian layout (§4/§5.1/§6).
+Pure stdlib; mirrors the C codec in firmware/gen/arlobot_codec.c exactly.
 """
 
 from __future__ import annotations
@@ -733,3 +734,1050 @@ def frame_decode(data: bytes) -> Frame:
     if raw[0] not in _KNOWN_MSG_IDS:
         raise CodecError(CodecStatus.ERR_UNKNOWN_MSG)
     return Frame(msg_id=raw[0], seq=raw[1], body=bytes(raw[2:-2]))
+
+
+# Per-message field codecs (§4/§5.1/§6): each message gets a frozen
+# dataclass of its fields plus a codec pair over the exact §1
+# little-endian body bytes. Decode requires the exact body length:
+# a short body raises ERR_TRUNCATED, a long body ERR_TOO_LONG
+# (mirrors the C codec).
+
+HELLO_BODY_BYTES = 18
+
+
+@dataclass(frozen=True)
+class HelloFields:
+    """Fields of HELLO (§4 message map)."""
+
+    major: int
+    minor: int
+    host_id: str
+
+
+_HELLO_BODY = struct.Struct("<BB16s")
+
+
+def hello_encode(fields: HelloFields) -> bytes:
+    """Pack HelloFields into the 18-byte HELLO body (§1 little-endian)."""
+    host_id_bytes = fields.host_id.encode("ascii")
+    if len(host_id_bytes) != 16:
+        raise ValueError("host_id must be exactly 16 ASCII characters")
+    return _HELLO_BODY.pack(fields.major, fields.minor, host_id_bytes)
+
+
+def hello_decode(body: bytes) -> HelloFields:
+    """Unpack HELLO body bytes into HelloFields (exact length)."""
+    if len(body) < 18:
+        raise CodecError(CodecStatus.ERR_TRUNCATED)
+    if len(body) > 18:
+        raise CodecError(CodecStatus.ERR_TOO_LONG)
+    v = _HELLO_BODY.unpack(body)
+    return HelloFields(major=v[0], minor=v[1], host_id=v[2].decode("ascii"))
+
+
+HELLO_ACK_BODY_BYTES = 24
+
+
+@dataclass(frozen=True)
+class HelloAckFields:
+    """Fields of HELLO_ACK (§4 message map)."""
+
+    major: int
+    minor: int
+    fw_maj: int
+    fw_min: int
+    fw_patch: int
+    board_id: int
+    caps: int
+    max_sample_hz: int
+    git_hash: str
+    build_date: int
+
+
+_HELLO_ACK_BODY = struct.Struct("<BBBBBIHB8sI")
+
+
+def hello_ack_encode(fields: HelloAckFields) -> bytes:
+    """Pack HelloAckFields into the 24-byte HELLO_ACK body (§1 little-endian)."""
+    git_hash_bytes = fields.git_hash.encode("ascii")
+    if len(git_hash_bytes) != 8:
+        raise ValueError("git_hash must be exactly 8 ASCII characters")
+    return _HELLO_ACK_BODY.pack(
+        fields.major,
+        fields.minor,
+        fields.fw_maj,
+        fields.fw_min,
+        fields.fw_patch,
+        fields.board_id,
+        fields.caps,
+        fields.max_sample_hz,
+        git_hash_bytes,
+        fields.build_date,
+    )
+
+
+def hello_ack_decode(body: bytes) -> HelloAckFields:
+    """Unpack HELLO_ACK body bytes into HelloAckFields (exact length)."""
+    if len(body) < 24:
+        raise CodecError(CodecStatus.ERR_TRUNCATED)
+    if len(body) > 24:
+        raise CodecError(CodecStatus.ERR_TOO_LONG)
+    v = _HELLO_ACK_BODY.unpack(body)
+    return HelloAckFields(
+        major=v[0],
+        minor=v[1],
+        fw_maj=v[2],
+        fw_min=v[3],
+        fw_patch=v[4],
+        board_id=v[5],
+        caps=v[6],
+        max_sample_hz=v[7],
+        git_hash=v[8].decode("ascii"),
+        build_date=v[9],
+    )
+
+
+PING_BODY_BYTES = 4
+
+
+@dataclass(frozen=True)
+class PingFields:
+    """Fields of PING (§4 message map)."""
+
+    t_ms: int
+
+
+_PING_BODY = struct.Struct("<I")
+
+
+def ping_encode(fields: PingFields) -> bytes:
+    """Pack PingFields into the 4-byte PING body (§1 little-endian)."""
+    return _PING_BODY.pack(fields.t_ms)
+
+
+def ping_decode(body: bytes) -> PingFields:
+    """Unpack PING body bytes into PingFields (exact length)."""
+    if len(body) < 4:
+        raise CodecError(CodecStatus.ERR_TRUNCATED)
+    if len(body) > 4:
+        raise CodecError(CodecStatus.ERR_TOO_LONG)
+    v = _PING_BODY.unpack(body)
+    return PingFields(t_ms=v[0])
+
+
+PONG_BODY_BYTES = 4
+
+
+@dataclass(frozen=True)
+class PongFields:
+    """Fields of PONG (§4 message map)."""
+
+    t_ms: int
+
+
+_PONG_BODY = struct.Struct("<I")
+
+
+def pong_encode(fields: PongFields) -> bytes:
+    """Pack PongFields into the 4-byte PONG body (§1 little-endian)."""
+    return _PONG_BODY.pack(fields.t_ms)
+
+
+def pong_decode(body: bytes) -> PongFields:
+    """Unpack PONG body bytes into PongFields (exact length)."""
+    if len(body) < 4:
+        raise CodecError(CodecStatus.ERR_TRUNCATED)
+    if len(body) > 4:
+        raise CodecError(CodecStatus.ERR_TOO_LONG)
+    v = _PONG_BODY.unpack(body)
+    return PongFields(t_ms=v[0])
+
+
+ACK_BODY_BYTES = 2
+
+
+@dataclass(frozen=True)
+class AckFields:
+    """Fields of ACK (§4 message map)."""
+
+    ref_id: int
+    ref_seq: int
+
+
+_ACK_BODY = struct.Struct("<BB")
+
+
+def ack_encode(fields: AckFields) -> bytes:
+    """Pack AckFields into the 2-byte ACK body (§1 little-endian)."""
+    return _ACK_BODY.pack(fields.ref_id, fields.ref_seq)
+
+
+def ack_decode(body: bytes) -> AckFields:
+    """Unpack ACK body bytes into AckFields (exact length)."""
+    if len(body) < 2:
+        raise CodecError(CodecStatus.ERR_TRUNCATED)
+    if len(body) > 2:
+        raise CodecError(CodecStatus.ERR_TOO_LONG)
+    v = _ACK_BODY.unpack(body)
+    return AckFields(ref_id=v[0], ref_seq=v[1])
+
+
+NACK_BODY_BYTES = 3
+
+
+@dataclass(frozen=True)
+class NackFields:
+    """Fields of NACK (§4 message map)."""
+
+    ref_id: int
+    ref_seq: int
+    err_code: int
+
+
+_NACK_BODY = struct.Struct("<BBB")
+
+
+def nack_encode(fields: NackFields) -> bytes:
+    """Pack NackFields into the 3-byte NACK body (§1 little-endian)."""
+    return _NACK_BODY.pack(fields.ref_id, fields.ref_seq, fields.err_code)
+
+
+def nack_decode(body: bytes) -> NackFields:
+    """Unpack NACK body bytes into NackFields (exact length)."""
+    if len(body) < 3:
+        raise CodecError(CodecStatus.ERR_TRUNCATED)
+    if len(body) > 3:
+        raise CodecError(CodecStatus.ERR_TOO_LONG)
+    v = _NACK_BODY.unpack(body)
+    return NackFields(ref_id=v[0], ref_seq=v[1], err_code=v[2])
+
+
+RESET_BODY_BYTES = 4
+RESET_MAGIC = 0xDEADBEEF
+
+
+@dataclass(frozen=True)
+class ResetFields:
+    """Fields of RESET (§4 message map)."""
+
+    magic: int
+
+
+_RESET_BODY = struct.Struct("<I")
+
+
+def reset_encode(fields: ResetFields) -> bytes:
+    """Pack ResetFields into the 4-byte RESET body (§1 little-endian)."""
+    return _RESET_BODY.pack(fields.magic)
+
+
+def reset_decode(body: bytes) -> ResetFields:
+    """Unpack RESET body bytes into ResetFields (exact length)."""
+    if len(body) < 4:
+        raise CodecError(CodecStatus.ERR_TRUNCATED)
+    if len(body) > 4:
+        raise CodecError(CodecStatus.ERR_TOO_LONG)
+    v = _RESET_BODY.unpack(body)
+    return ResetFields(magic=v[0])
+
+
+NVM_ERASE_BODY_BYTES = 4
+NVM_ERASE_MAGIC = 0xC0FFEE00
+
+
+@dataclass(frozen=True)
+class NvmEraseFields:
+    """Fields of NVM_ERASE (§4 message map)."""
+
+    magic: int
+
+
+_NVM_ERASE_BODY = struct.Struct("<I")
+
+
+def nvm_erase_encode(fields: NvmEraseFields) -> bytes:
+    """Pack NvmEraseFields into the 4-byte NVM_ERASE body (§1 little-endian)."""
+    return _NVM_ERASE_BODY.pack(fields.magic)
+
+
+def nvm_erase_decode(body: bytes) -> NvmEraseFields:
+    """Unpack NVM_ERASE body bytes into NvmEraseFields (exact length)."""
+    if len(body) < 4:
+        raise CodecError(CodecStatus.ERR_TRUNCATED)
+    if len(body) > 4:
+        raise CodecError(CodecStatus.ERR_TOO_LONG)
+    v = _NVM_ERASE_BODY.unpack(body)
+    return NvmEraseFields(magic=v[0])
+
+
+CMD_VEL_BODY_BYTES = 8
+
+
+@dataclass(frozen=True)
+class CmdVelFields:
+    """Fields of CMD_VEL (§4 message map)."""
+
+    v_m_s: float
+    w_rad_s: float
+
+
+_CMD_VEL_BODY = struct.Struct("<ff")
+
+
+def cmd_vel_encode(fields: CmdVelFields) -> bytes:
+    """Pack CmdVelFields into the 8-byte CMD_VEL body (§1 little-endian)."""
+    return _CMD_VEL_BODY.pack(fields.v_m_s, fields.w_rad_s)
+
+
+def cmd_vel_decode(body: bytes) -> CmdVelFields:
+    """Unpack CMD_VEL body bytes into CmdVelFields (exact length)."""
+    if len(body) < 8:
+        raise CodecError(CodecStatus.ERR_TRUNCATED)
+    if len(body) > 8:
+        raise CodecError(CodecStatus.ERR_TOO_LONG)
+    v = _CMD_VEL_BODY.unpack(body)
+    return CmdVelFields(v_m_s=v[0], w_rad_s=v[1])
+
+
+SET_MODE_BODY_BYTES = 1
+
+
+@dataclass(frozen=True)
+class SetModeFields:
+    """Fields of SET_MODE (§4 message map)."""
+
+    mode: int
+
+
+_SET_MODE_BODY = struct.Struct("<B")
+
+
+def set_mode_encode(fields: SetModeFields) -> bytes:
+    """Pack SetModeFields into the 1-byte SET_MODE body (§1 little-endian)."""
+    return _SET_MODE_BODY.pack(fields.mode)
+
+
+def set_mode_decode(body: bytes) -> SetModeFields:
+    """Unpack SET_MODE body bytes into SetModeFields (exact length)."""
+    if len(body) < 1:
+        raise CodecError(CodecStatus.ERR_TRUNCATED)
+    if len(body) > 1:
+        raise CodecError(CodecStatus.ERR_TOO_LONG)
+    v = _SET_MODE_BODY.unpack(body)
+    return SetModeFields(mode=v[0])
+
+
+ESTOP_BODY_BYTES = 0
+
+
+@dataclass(frozen=True)
+class EstopFields:
+    """Fields of ESTOP (§4 message map)."""
+
+
+def estop_encode(fields: EstopFields) -> bytes:
+    """Pack EstopFields into the 0-byte ESTOP body (§1 little-endian)."""
+    return b""
+
+
+def estop_decode(body: bytes) -> EstopFields:
+    """Unpack ESTOP body bytes into EstopFields (exact length)."""
+    if len(body) > 0:
+        raise CodecError(CodecStatus.ERR_TOO_LONG)
+    return EstopFields()
+
+
+ESTOP_CLEAR_BODY_BYTES = 4
+ESTOP_CLEAR_MAGIC = 0x53544F50
+
+
+@dataclass(frozen=True)
+class EstopClearFields:
+    """Fields of ESTOP_CLEAR (§4 message map)."""
+
+    magic: int
+
+
+_ESTOP_CLEAR_BODY = struct.Struct("<I")
+
+
+def estop_clear_encode(fields: EstopClearFields) -> bytes:
+    """Pack EstopClearFields into the 4-byte ESTOP_CLEAR body (§1 little-endian)."""
+    return _ESTOP_CLEAR_BODY.pack(fields.magic)
+
+
+def estop_clear_decode(body: bytes) -> EstopClearFields:
+    """Unpack ESTOP_CLEAR body bytes into EstopClearFields (exact length)."""
+    if len(body) < 4:
+        raise CodecError(CodecStatus.ERR_TRUNCATED)
+    if len(body) > 4:
+        raise CodecError(CodecStatus.ERR_TOO_LONG)
+    v = _ESTOP_CLEAR_BODY.unpack(body)
+    return EstopClearFields(magic=v[0])
+
+
+ODOM_CLEAR_BODY_BYTES = 0
+
+
+@dataclass(frozen=True)
+class OdomClearFields:
+    """Fields of ODOM_CLEAR (§4 message map)."""
+
+
+def odom_clear_encode(fields: OdomClearFields) -> bytes:
+    """Pack OdomClearFields into the 0-byte ODOM_CLEAR body (§1 little-endian)."""
+    return b""
+
+
+def odom_clear_decode(body: bytes) -> OdomClearFields:
+    """Unpack ODOM_CLEAR body bytes into OdomClearFields (exact length)."""
+    if len(body) > 0:
+        raise CodecError(CodecStatus.ERR_TOO_LONG)
+    return OdomClearFields()
+
+
+ENC_CLEAR_BODY_BYTES = 0
+
+
+@dataclass(frozen=True)
+class EncClearFields:
+    """Fields of ENC_CLEAR (§4 message map)."""
+
+
+def enc_clear_encode(fields: EncClearFields) -> bytes:
+    """Pack EncClearFields into the 0-byte ENC_CLEAR body (§1 little-endian)."""
+    return b""
+
+
+def enc_clear_decode(body: bytes) -> EncClearFields:
+    """Unpack ENC_CLEAR body bytes into EncClearFields (exact length)."""
+    if len(body) > 0:
+        raise CodecError(CodecStatus.ERR_TOO_LONG)
+    return EncClearFields()
+
+
+STATUS_BODY_BYTES = 29
+
+
+@dataclass(frozen=True)
+class StatusFields:
+    """Fields of STATUS (§4 message map)."""
+
+    mode: int
+    flags: int
+    cmd_age_ms: int
+    v_cmd: float
+    w_cmd: float
+    v_meas: float
+    w_meas: float
+    uptime_ms: int
+    packet_number: int
+    resync_count: int
+
+
+_STATUS_BODY = struct.Struct("<BHHffffIHH")
+
+
+def status_encode(fields: StatusFields) -> bytes:
+    """Pack StatusFields into the 29-byte STATUS body (§1 little-endian)."""
+    return _STATUS_BODY.pack(
+        fields.mode,
+        fields.flags,
+        fields.cmd_age_ms,
+        fields.v_cmd,
+        fields.w_cmd,
+        fields.v_meas,
+        fields.w_meas,
+        fields.uptime_ms,
+        fields.packet_number,
+        fields.resync_count,
+    )
+
+
+def status_decode(body: bytes) -> StatusFields:
+    """Unpack STATUS body bytes into StatusFields (exact length)."""
+    if len(body) < 29:
+        raise CodecError(CodecStatus.ERR_TRUNCATED)
+    if len(body) > 29:
+        raise CodecError(CodecStatus.ERR_TOO_LONG)
+    v = _STATUS_BODY.unpack(body)
+    return StatusFields(
+        mode=v[0],
+        flags=v[1],
+        cmd_age_ms=v[2],
+        v_cmd=v[3],
+        w_cmd=v[4],
+        v_meas=v[5],
+        w_meas=v[6],
+        uptime_ms=v[7],
+        packet_number=v[8],
+        resync_count=v[9],
+    )
+
+
+ODOM_BODY_BYTES = 32
+
+
+@dataclass(frozen=True)
+class OdomFields:
+    """Fields of ODOM (§4 message map)."""
+
+    x: float
+    y: float
+    theta: float
+    v: float
+    w: float
+    enc_l: int
+    enc_r: int
+    t_ms: int
+
+
+_ODOM_BODY = struct.Struct("<fffffiiI")
+
+
+def odom_encode(fields: OdomFields) -> bytes:
+    """Pack OdomFields into the 32-byte ODOM body (§1 little-endian)."""
+    return _ODOM_BODY.pack(
+        fields.x,
+        fields.y,
+        fields.theta,
+        fields.v,
+        fields.w,
+        fields.enc_l,
+        fields.enc_r,
+        fields.t_ms,
+    )
+
+
+def odom_decode(body: bytes) -> OdomFields:
+    """Unpack ODOM body bytes into OdomFields (exact length)."""
+    if len(body) < 32:
+        raise CodecError(CodecStatus.ERR_TRUNCATED)
+    if len(body) > 32:
+        raise CodecError(CodecStatus.ERR_TOO_LONG)
+    v = _ODOM_BODY.unpack(body)
+    return OdomFields(
+        x=v[0],
+        y=v[1],
+        theta=v[2],
+        v=v[3],
+        w=v[4],
+        enc_l=v[5],
+        enc_r=v[6],
+        t_ms=v[7],
+    )
+
+
+ENCODERS_BODY_BYTES = 20
+
+
+@dataclass(frozen=True)
+class EncodersFields:
+    """Fields of ENCODERS (§4 message map)."""
+
+    enc_l: int
+    enc_r: int
+    cps_l: int
+    cps_r: int
+    t_ms: int
+
+
+_ENCODERS_BODY = struct.Struct("<iiiiI")
+
+
+def encoders_encode(fields: EncodersFields) -> bytes:
+    """Pack EncodersFields into the 20-byte ENCODERS body (§1 little-endian)."""
+    return _ENCODERS_BODY.pack(
+        fields.enc_l,
+        fields.enc_r,
+        fields.cps_l,
+        fields.cps_r,
+        fields.t_ms,
+    )
+
+
+def encoders_decode(body: bytes) -> EncodersFields:
+    """Unpack ENCODERS body bytes into EncodersFields (exact length)."""
+    if len(body) < 20:
+        raise CodecError(CodecStatus.ERR_TRUNCATED)
+    if len(body) > 20:
+        raise CodecError(CodecStatus.ERR_TOO_LONG)
+    v = _ENCODERS_BODY.unpack(body)
+    return EncodersFields(enc_l=v[0], enc_r=v[1], cps_l=v[2], cps_r=v[3], t_ms=v[4])
+
+
+SAMPLE_BODY_BYTES = 16
+
+
+@dataclass(frozen=True)
+class SampleFields:
+    """Fields of SAMPLE (§4 message map)."""
+
+    t_ms: int
+    pwm_l_us: int
+    pwm_r_us: int
+    cps_l: int
+    cps_r: int
+    tgt_cps_l: int
+    tgt_cps_r: int
+
+
+_SAMPLE_BODY = struct.Struct("<Ihhhhhh")
+
+
+def sample_encode(fields: SampleFields) -> bytes:
+    """Pack SampleFields into the 16-byte SAMPLE body (§1 little-endian)."""
+    return _SAMPLE_BODY.pack(
+        fields.t_ms,
+        fields.pwm_l_us,
+        fields.pwm_r_us,
+        fields.cps_l,
+        fields.cps_r,
+        fields.tgt_cps_l,
+        fields.tgt_cps_r,
+    )
+
+
+def sample_decode(body: bytes) -> SampleFields:
+    """Unpack SAMPLE body bytes into SampleFields (exact length)."""
+    if len(body) < 16:
+        raise CodecError(CodecStatus.ERR_TRUNCATED)
+    if len(body) > 16:
+        raise CodecError(CodecStatus.ERR_TOO_LONG)
+    v = _SAMPLE_BODY.unpack(body)
+    return SampleFields(
+        t_ms=v[0],
+        pwm_l_us=v[1],
+        pwm_r_us=v[2],
+        cps_l=v[3],
+        cps_r=v[4],
+        tgt_cps_l=v[5],
+        tgt_cps_r=v[6],
+    )
+
+
+CAL_GET_TABLE_BODY_BYTES = 0
+
+
+@dataclass(frozen=True)
+class CalGetTableFields:
+    """Fields of CAL_GET_TABLE (§4 message map)."""
+
+
+def cal_get_table_encode(fields: CalGetTableFields) -> bytes:
+    """Pack CalGetTableFields into the 0-byte CAL_GET_TABLE body (§1 little-endian)."""
+    return b""
+
+
+def cal_get_table_decode(body: bytes) -> CalGetTableFields:
+    """Unpack CAL_GET_TABLE body bytes into CalGetTableFields (exact length)."""
+    if len(body) > 0:
+        raise CodecError(CodecStatus.ERR_TOO_LONG)
+    return CalGetTableFields()
+
+
+CAL_TABLE_BODY_BYTES = 134
+
+
+@dataclass(frozen=True)
+class CalTableFields:
+    """Fields of CAL_TABLE (§4 message map)."""
+
+    n_left: int
+    n_right: int
+    reserved: tuple[int, ...]
+    pwm_l_us: tuple[int, ...]
+    cps_l: tuple[int, ...]
+    pwm_r_us: tuple[int, ...]
+    cps_r: tuple[int, ...]
+    table_crc: int
+
+
+_CAL_TABLE_BODY = struct.Struct("<BB2B16h16h16h16hH")
+
+
+def cal_table_encode(fields: CalTableFields) -> bytes:
+    """Pack CalTableFields into the 134-byte CAL_TABLE body (§1 little-endian)."""
+    return _CAL_TABLE_BODY.pack(
+        fields.n_left,
+        fields.n_right,
+        *fields.reserved,
+        *fields.pwm_l_us,
+        *fields.cps_l,
+        *fields.pwm_r_us,
+        *fields.cps_r,
+        fields.table_crc,
+    )
+
+
+def cal_table_decode(body: bytes) -> CalTableFields:
+    """Unpack CAL_TABLE body bytes into CalTableFields (exact length)."""
+    if len(body) < 134:
+        raise CodecError(CodecStatus.ERR_TRUNCATED)
+    if len(body) > 134:
+        raise CodecError(CodecStatus.ERR_TOO_LONG)
+    v = _CAL_TABLE_BODY.unpack(body)
+    return CalTableFields(
+        n_left=v[0],
+        n_right=v[1],
+        reserved=tuple(v[2:4]),
+        pwm_l_us=tuple(v[4:20]),
+        cps_l=tuple(v[20:36]),
+        pwm_r_us=tuple(v[36:52]),
+        cps_r=tuple(v[52:68]),
+        table_crc=v[68],
+    )
+
+
+CAL_WRITE_TABLE_BODY_BYTES = 134
+
+
+@dataclass(frozen=True)
+class CalWriteTableFields:
+    """Fields of CAL_WRITE_TABLE (§4 message map)."""
+
+    n_left: int
+    n_right: int
+    reserved: tuple[int, ...]
+    pwm_l_us: tuple[int, ...]
+    cps_l: tuple[int, ...]
+    pwm_r_us: tuple[int, ...]
+    cps_r: tuple[int, ...]
+    table_crc: int
+
+
+_CAL_WRITE_TABLE_BODY = struct.Struct("<BB2B16h16h16h16hH")
+
+
+def cal_write_table_encode(fields: CalWriteTableFields) -> bytes:
+    """Pack CalWriteTableFields into the 134-byte CAL_WRITE_TABLE body (§1 little-endian)."""
+    return _CAL_WRITE_TABLE_BODY.pack(
+        fields.n_left,
+        fields.n_right,
+        *fields.reserved,
+        *fields.pwm_l_us,
+        *fields.cps_l,
+        *fields.pwm_r_us,
+        *fields.cps_r,
+        fields.table_crc,
+    )
+
+
+def cal_write_table_decode(body: bytes) -> CalWriteTableFields:
+    """Unpack CAL_WRITE_TABLE body bytes into CalWriteTableFields (exact length)."""
+    if len(body) < 134:
+        raise CodecError(CodecStatus.ERR_TRUNCATED)
+    if len(body) > 134:
+        raise CodecError(CodecStatus.ERR_TOO_LONG)
+    v = _CAL_WRITE_TABLE_BODY.unpack(body)
+    return CalWriteTableFields(
+        n_left=v[0],
+        n_right=v[1],
+        reserved=tuple(v[2:4]),
+        pwm_l_us=tuple(v[4:20]),
+        cps_l=tuple(v[20:36]),
+        pwm_r_us=tuple(v[36:52]),
+        cps_r=tuple(v[52:68]),
+        table_crc=v[68],
+    )
+
+
+CAL_CLEAR_BODY_BYTES = 4
+CAL_CLEAR_MAGIC = 0x43414C30
+
+
+@dataclass(frozen=True)
+class CalClearFields:
+    """Fields of CAL_CLEAR (§4 message map)."""
+
+    magic: int
+
+
+_CAL_CLEAR_BODY = struct.Struct("<I")
+
+
+def cal_clear_encode(fields: CalClearFields) -> bytes:
+    """Pack CalClearFields into the 4-byte CAL_CLEAR body (§1 little-endian)."""
+    return _CAL_CLEAR_BODY.pack(fields.magic)
+
+
+def cal_clear_decode(body: bytes) -> CalClearFields:
+    """Unpack CAL_CLEAR body bytes into CalClearFields (exact length)."""
+    if len(body) < 4:
+        raise CodecError(CodecStatus.ERR_TRUNCATED)
+    if len(body) > 4:
+        raise CodecError(CodecStatus.ERR_TOO_LONG)
+    v = _CAL_CLEAR_BODY.unpack(body)
+    return CalClearFields(magic=v[0])
+
+
+RAW_MOTOR_BODY_BYTES = 4
+
+
+@dataclass(frozen=True)
+class RawMotorFields:
+    """Fields of RAW_MOTOR (§4 message map)."""
+
+    pwm_l_us: int
+    pwm_r_us: int
+
+
+_RAW_MOTOR_BODY = struct.Struct("<hh")
+
+
+def raw_motor_encode(fields: RawMotorFields) -> bytes:
+    """Pack RawMotorFields into the 4-byte RAW_MOTOR body (§1 little-endian)."""
+    return _RAW_MOTOR_BODY.pack(fields.pwm_l_us, fields.pwm_r_us)
+
+
+def raw_motor_decode(body: bytes) -> RawMotorFields:
+    """Unpack RAW_MOTOR body bytes into RawMotorFields (exact length)."""
+    if len(body) < 4:
+        raise CodecError(CodecStatus.ERR_TRUNCATED)
+    if len(body) > 4:
+        raise CodecError(CodecStatus.ERR_TOO_LONG)
+    v = _RAW_MOTOR_BODY.unpack(body)
+    return RawMotorFields(pwm_l_us=v[0], pwm_r_us=v[1])
+
+
+CFG_GET_BODY_BYTES = 2
+
+
+@dataclass(frozen=True)
+class CfgGetFields:
+    """Fields of CFG_GET (§4 message map)."""
+
+    key: int
+
+
+_CFG_GET_BODY = struct.Struct("<H")
+
+
+def cfg_get_encode(fields: CfgGetFields) -> bytes:
+    """Pack CfgGetFields into the 2-byte CFG_GET body (§1 little-endian)."""
+    return _CFG_GET_BODY.pack(fields.key)
+
+
+def cfg_get_decode(body: bytes) -> CfgGetFields:
+    """Unpack CFG_GET body bytes into CfgGetFields (exact length)."""
+    if len(body) < 2:
+        raise CodecError(CodecStatus.ERR_TRUNCATED)
+    if len(body) > 2:
+        raise CodecError(CodecStatus.ERR_TOO_LONG)
+    v = _CFG_GET_BODY.unpack(body)
+    return CfgGetFields(key=v[0])
+
+
+CFG_SNAPSHOT_BODY_BYTES = 6
+
+
+@dataclass(frozen=True)
+class CfgSnapshotFields:
+    """Fields of CFG_SNAPSHOT (§4 message map)."""
+
+    key: int
+    value: float
+
+
+_CFG_SNAPSHOT_BODY = struct.Struct("<Hf")
+
+
+def cfg_snapshot_encode(fields: CfgSnapshotFields) -> bytes:
+    """Pack CfgSnapshotFields into the 6-byte CFG_SNAPSHOT body (§1 little-endian)."""
+    return _CFG_SNAPSHOT_BODY.pack(fields.key, fields.value)
+
+
+def cfg_snapshot_decode(body: bytes) -> CfgSnapshotFields:
+    """Unpack CFG_SNAPSHOT body bytes into CfgSnapshotFields (exact length)."""
+    if len(body) < 6:
+        raise CodecError(CodecStatus.ERR_TRUNCATED)
+    if len(body) > 6:
+        raise CodecError(CodecStatus.ERR_TOO_LONG)
+    v = _CFG_SNAPSHOT_BODY.unpack(body)
+    return CfgSnapshotFields(key=v[0], value=v[1])
+
+
+CFG_SET_BODY_BYTES = 6
+
+
+@dataclass(frozen=True)
+class CfgSetFields:
+    """Fields of CFG_SET (§4 message map)."""
+
+    key: int
+    value: float
+
+
+_CFG_SET_BODY = struct.Struct("<Hf")
+
+
+def cfg_set_encode(fields: CfgSetFields) -> bytes:
+    """Pack CfgSetFields into the 6-byte CFG_SET body (§1 little-endian)."""
+    return _CFG_SET_BODY.pack(fields.key, fields.value)
+
+
+def cfg_set_decode(body: bytes) -> CfgSetFields:
+    """Unpack CFG_SET body bytes into CfgSetFields (exact length)."""
+    if len(body) < 6:
+        raise CodecError(CodecStatus.ERR_TRUNCATED)
+    if len(body) > 6:
+        raise CodecError(CodecStatus.ERR_TOO_LONG)
+    v = _CFG_SET_BODY.unpack(body)
+    return CfgSetFields(key=v[0], value=v[1])
+
+
+CFG_SAVE_BODY_BYTES = 4
+CFG_SAVE_MAGIC = 0x43464753
+
+
+@dataclass(frozen=True)
+class CfgSaveFields:
+    """Fields of CFG_SAVE (§4 message map)."""
+
+    magic: int
+
+
+_CFG_SAVE_BODY = struct.Struct("<I")
+
+
+def cfg_save_encode(fields: CfgSaveFields) -> bytes:
+    """Pack CfgSaveFields into the 4-byte CFG_SAVE body (§1 little-endian)."""
+    return _CFG_SAVE_BODY.pack(fields.magic)
+
+
+def cfg_save_decode(body: bytes) -> CfgSaveFields:
+    """Unpack CFG_SAVE body bytes into CfgSaveFields (exact length)."""
+    if len(body) < 4:
+        raise CodecError(CodecStatus.ERR_TRUNCATED)
+    if len(body) > 4:
+        raise CodecError(CodecStatus.ERR_TOO_LONG)
+    v = _CFG_SAVE_BODY.unpack(body)
+    return CfgSaveFields(magic=v[0])
+
+
+CFG_LOAD_BODY_BYTES = 4
+CFG_LOAD_MAGIC = 0x4346474C
+
+
+@dataclass(frozen=True)
+class CfgLoadFields:
+    """Fields of CFG_LOAD (§4 message map)."""
+
+    magic: int
+
+
+_CFG_LOAD_BODY = struct.Struct("<I")
+
+
+def cfg_load_encode(fields: CfgLoadFields) -> bytes:
+    """Pack CfgLoadFields into the 4-byte CFG_LOAD body (§1 little-endian)."""
+    return _CFG_LOAD_BODY.pack(fields.magic)
+
+
+def cfg_load_decode(body: bytes) -> CfgLoadFields:
+    """Unpack CFG_LOAD body bytes into CfgLoadFields (exact length)."""
+    if len(body) < 4:
+        raise CodecError(CodecStatus.ERR_TRUNCATED)
+    if len(body) > 4:
+        raise CodecError(CodecStatus.ERR_TOO_LONG)
+    v = _CFG_LOAD_BODY.unpack(body)
+    return CfgLoadFields(magic=v[0])
+
+
+CFG_CLEAR_BODY_BYTES = 4
+CFG_CLEAR_MAGIC = 0x43464743
+
+
+@dataclass(frozen=True)
+class CfgClearFields:
+    """Fields of CFG_CLEAR (§4 message map)."""
+
+    magic: int
+
+
+_CFG_CLEAR_BODY = struct.Struct("<I")
+
+
+def cfg_clear_encode(fields: CfgClearFields) -> bytes:
+    """Pack CfgClearFields into the 4-byte CFG_CLEAR body (§1 little-endian)."""
+    return _CFG_CLEAR_BODY.pack(fields.magic)
+
+
+def cfg_clear_decode(body: bytes) -> CfgClearFields:
+    """Unpack CFG_CLEAR body bytes into CfgClearFields (exact length)."""
+    if len(body) < 4:
+        raise CodecError(CodecStatus.ERR_TRUNCATED)
+    if len(body) > 4:
+        raise CodecError(CodecStatus.ERR_TOO_LONG)
+    v = _CFG_CLEAR_BODY.unpack(body)
+    return CfgClearFields(magic=v[0])
+
+
+FAULT_BODY_BYTES = 16
+
+
+@dataclass(frozen=True)
+class FaultFields:
+    """Fields of FAULT (§4 message map)."""
+
+    active_mask: int
+    latched_mask: int
+    event_count: int
+    near_miss_count: int
+    enc_spike_count: int
+    cmd_reject_count: int
+    t_ms: int
+
+
+_FAULT_BODY = struct.Struct("<HHHHHHI")
+
+
+def fault_encode(fields: FaultFields) -> bytes:
+    """Pack FaultFields into the 16-byte FAULT body (§1 little-endian)."""
+    return _FAULT_BODY.pack(
+        fields.active_mask,
+        fields.latched_mask,
+        fields.event_count,
+        fields.near_miss_count,
+        fields.enc_spike_count,
+        fields.cmd_reject_count,
+        fields.t_ms,
+    )
+
+
+def fault_decode(body: bytes) -> FaultFields:
+    """Unpack FAULT body bytes into FaultFields (exact length)."""
+    if len(body) < 16:
+        raise CodecError(CodecStatus.ERR_TRUNCATED)
+    if len(body) > 16:
+        raise CodecError(CodecStatus.ERR_TOO_LONG)
+    v = _FAULT_BODY.unpack(body)
+    return FaultFields(
+        active_mask=v[0],
+        latched_mask=v[1],
+        event_count=v[2],
+        near_miss_count=v[3],
+        enc_spike_count=v[4],
+        cmd_reject_count=v[5],
+        t_ms=v[6],
+    )
+
+
+FAULT_GET_BODY_BYTES = 0
+
+
+@dataclass(frozen=True)
+class FaultGetFields:
+    """Fields of FAULT_GET (§4 message map)."""
+
+
+def fault_get_encode(fields: FaultGetFields) -> bytes:
+    """Pack FaultGetFields into the 0-byte FAULT_GET body (§1 little-endian)."""
+    return b""
+
+
+def fault_get_decode(body: bytes) -> FaultGetFields:
+    """Unpack FAULT_GET body bytes into FaultGetFields (exact length)."""
+    if len(body) > 0:
+        raise CodecError(CodecStatus.ERR_TOO_LONG)
+    return FaultGetFields()

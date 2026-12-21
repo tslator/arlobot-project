@@ -2,8 +2,12 @@
 
 The Python codec is the host-side mirror of the C codec (render_codec_c.py):
 same message ids, enums, config-key bounds, timing constants, CRC-16 (§1.4),
-COBS framing (§1.1), and envelope encode/decode semantics (§1.2) — one
-source of truth (spec.yaml), two targets.
+COBS framing (§1.1), envelope encode/decode semantics (§1.2), and — per §4
+message — a frozen dataclass of the payload fields plus encode/decode
+functions between the dataclass and the exact §1 little-endian body bytes
+(the same field-level semantics render_vectors.encode_body/decode_body and
+the C emitter implement; no envelope bytes) — one source of truth
+(spec.yaml), two targets.
 
 Constraints: pure stdlib Python 3.11+, IntEnum/dataclass based, full type
 hints (mypy --strict conventions), black- and ruff-clean output.
@@ -15,7 +19,10 @@ Dependencies: stdlib only.
 
 from __future__ import annotations
 
-from .spec import Spec
+from .spec import Field, Message, Spec
+
+# Matches black's default line length; emitted lines must already satisfy it.
+LINE_LIMIT = 88
 
 # Envelope fixed overhead: msg_id u8 + seq u8 + crc16 u16 (§1.2 layout).
 ENVELOPE_OVERHEAD = 4
@@ -28,8 +35,9 @@ docs/specs/safety-v0.md; spec.yaml is their re-expression.
 
 Host-side frame codec: message ids, enums, §7 config-key table with
 safety-v0 §7 ROM bounds, §9 timings, CRC-16 (§1.4), COBS framing (§1.1),
-and envelope encode/decode (§1.2). Pure stdlib; mirrors the C codec in
-firmware/gen/arlobot_codec.c exactly.
+envelope encode/decode (§1.2), and per-message frozen field dataclasses
+with body encode/decode on the exact §1 little-endian layout (§4/§5.1/§6).
+Pure stdlib; mirrors the C codec in firmware/gen/arlobot_codec.c exactly.
 """
 
 from __future__ import annotations
@@ -412,6 +420,215 @@ def _codec_functions() -> list[str]:
     ]
 
 
+_PY_TYPE = {
+    "u8": "int",
+    "u16": "int",
+    "u32": "int",
+    "i16": "int",
+    "i32": "int",
+    "f32": "float",
+    "char": "str",
+}
+
+# struct.Struct format code per element type (§1 little-endian, no padding).
+_STRUCT_CODE = {"u8": "B", "u16": "H", "u32": "I", "i16": "h", "i32": "i", "f32": "f"}
+
+# Byte width per element type (char is one byte per element).
+_FIELD_WIDTH = {"u8": 1, "u16": 2, "u32": 4, "i16": 2, "i32": 4, "f32": 4}
+
+# Hex literal width per pinned-value field type (spec field `value:`).
+_MAGIC_HEX_DIGITS = {"u8": 2, "u16": 4, "u32": 8}
+
+
+def _camel(msg_name: str) -> str:
+    """UPPER_SNAKE message name -> CamelCase dataclass stem (NVM_ERASE -> NvmErase)."""
+    return "".join(part.capitalize() for part in msg_name.split("_"))
+
+
+def _field_bytes(field: Field) -> int:
+    """Wire bytes of one field (arrays are element count x element width)."""
+    width = 1 if field.type == "char" else _FIELD_WIDTH[field.type]
+    return width * (field.array or 1)
+
+
+def _body_bytes(msg: Message) -> int:
+    """Exact body length of a message (§4/§5.1/§6 field layouts)."""
+    return sum(_field_bytes(f) for f in msg.fields)
+
+
+def _annotation(field: Field) -> str:
+    """Python annotation for one dataclass field (char arrays are fixed-width str)."""
+    if field.type == "char":
+        return "str"
+    base = _PY_TYPE[field.type]
+    if field.array:
+        return f"tuple[{base}, ...]"
+    return base
+
+
+def _struct_format(msg: Message) -> str:
+    """struct.Struct format for the exact §1 little-endian body layout."""
+    parts = ["<"]
+    for f in msg.fields:
+        n = f.array or 1
+        if f.type == "char":
+            parts.append(f"{n}s")
+        elif f.array:
+            parts.append(f"{n}{_STRUCT_CODE[f.type]}")
+        else:
+            parts.append(_STRUCT_CODE[f.type])
+    return "".join(parts)
+
+
+def _commented(line: str, note: str | None) -> list[str]:
+    """Emit one line with a trailing comment, or the comment above if too long."""
+    if not note:
+        return [line]
+    tagged = f"{line}  # {note}"
+    if len(tagged) <= LINE_LIMIT:
+        return [tagged]
+    return [f"# {note}", line]
+
+
+def _constants_lines(msg: Message) -> list[str]:
+    """BODY_BYTES plus pinned magic-value constants for one message."""
+    out = [f"{msg.name}_BODY_BYTES = {_body_bytes(msg)}"]
+    for f in msg.fields:
+        if f.value is not None and isinstance(f.value, int):
+            digits = _MAGIC_HEX_DIGITS.get(f.type, 8)
+            line = f"{msg.name}_{f.name.upper()} = 0x{f.value:0{digits}X}"
+            out += _commented(line, _flat(f.note) if f.note else None)
+    return out
+
+
+def _dataclass_lines(msg: Message, cls: str) -> list[str]:
+    """Frozen fields dataclass for one message."""
+    out = [
+        "@dataclass(frozen=True)",
+        f"class {cls}:",
+        f'    """Fields of {msg.name} (§4 message map)."""',
+        "",
+    ]
+    for f in msg.fields:
+        line = f"    {f.name}: {_annotation(f)}"
+        out += _commented(line, _flat(f.note) if f.note else None)
+    return out
+
+
+def _encode_lines(msg: Message, cls: str) -> list[str]:
+    """<msg>_encode: pack the dataclass into the exact body bytes."""
+    name, lower = msg.name, msg.name.lower()
+    n = _body_bytes(msg)
+    out = [
+        f"def {lower}_encode(fields: {cls}) -> bytes:",
+        f'    """Pack {cls} into the {n}-byte {name} body (§1 little-endian)."""',
+    ]
+    if not msg.fields:
+        out.append('    return b""')
+        return out
+    args: list[str] = []
+    for f in msg.fields:
+        if f.type == "char":
+            width = f.array or 1
+            out.append(f'    {f.name}_bytes = fields.{f.name}.encode("ascii")')
+            out.append(f"    if len({f.name}_bytes) != {width}:")
+            out.append(
+                f'        raise ValueError("{f.name} must be exactly {width} '
+                'ASCII characters")'
+            )
+            args.append(f"{f.name}_bytes")
+        elif f.array:
+            args.append(f"*fields.{f.name}")
+        else:
+            args.append(f"fields.{f.name}")
+    call = f"    return _{name}_BODY.pack({', '.join(args)})"
+    if len(call) <= LINE_LIMIT:
+        out.append(call)
+    else:
+        out.append(f"    return _{name}_BODY.pack(")
+        out += [f"        {a}," for a in args]
+        out.append("    )")
+    return out
+
+
+def _decode_lines(msg: Message, lower: str, cls: str) -> list[str]:
+    """<msg>_decode: unpack body bytes, requiring the exact length."""
+    name = msg.name
+    n = _body_bytes(msg)
+    out = [
+        f"def {lower}_decode(body: bytes) -> {cls}:",
+        f'    """Unpack {name} body bytes into {cls} (exact length)."""',
+    ]
+    if not msg.fields:
+        out += [
+            "    if len(body) > 0:",
+            "        raise CodecError(CodecStatus.ERR_TOO_LONG)",
+            f"    return {cls}()",
+        ]
+        return out
+    out += [
+        f"    if len(body) < {n}:",
+        "        raise CodecError(CodecStatus.ERR_TRUNCATED)",
+        f"    if len(body) > {n}:",
+        "        raise CodecError(CodecStatus.ERR_TOO_LONG)",
+        f"    v = _{name}_BODY.unpack(body)",
+    ]
+    kwargs: list[str] = []
+    idx = 0
+    for f in msg.fields:
+        if f.type == "char":
+            kwargs.append(f'{f.name}=v[{idx}].decode("ascii")')
+            idx += 1
+        elif f.array:
+            kwargs.append(f"{f.name}=tuple(v[{idx}:{idx + f.array}])")
+            idx += f.array
+        else:
+            kwargs.append(f"{f.name}=v[{idx}]")
+            idx += 1
+    call = f"    return {cls}({', '.join(kwargs)})"
+    if len(call) <= LINE_LIMIT:
+        out.append(call)
+    else:
+        out.append(f"    return {cls}(")
+        out += [f"        {k}," for k in kwargs]
+        out.append("    )")
+    return out
+
+
+def _message_block(msg: Message) -> list[str]:
+    """One message: constants, fields dataclass, struct, encode, decode."""
+    name = msg.name
+    cls = _camel(name) + "Fields"
+    out = _constants_lines(msg)
+    out.append("")
+    out += _dataclass_lines(msg, cls)
+    if msg.fields:
+        out.append("")
+        out.append(f'_{name}_BODY = struct.Struct("{_struct_format(msg)}")')
+    out.append("")
+    out += _encode_lines(msg, cls)
+    out.append("")
+    out += _decode_lines(msg, name.lower(), cls)
+    return out
+
+
+def _message_codec(spec: Spec) -> list[str]:
+    """Per-message field codec section (spec order, deterministic)."""
+    out = [
+        "",
+        "# Per-message field codecs (§4/§5.1/§6): each message gets a frozen",
+        "# dataclass of its fields plus a codec pair over the exact §1",
+        "# little-endian body bytes. Decode requires the exact body length:",
+        "# a short body raises ERR_TRUNCATED, a long body ERR_TOO_LONG",
+        "# (mirrors the C codec).",
+        "",
+    ]
+    for msg in spec.messages:
+        out.append("")
+        out += _message_block(msg)
+    return out
+
+
 def _blank_lines(lines: list[str]) -> list[str]:
     """Pin black's blank-line rules so the emitted source is black-stable.
 
@@ -460,4 +677,5 @@ def render_codec_py(spec: Spec) -> str:
     lines += _crc_function(spec)
     lines += _frame_dataclass()
     lines += _codec_functions()
+    lines += _message_codec(spec)
     return "\n".join(_blank_lines(lines))
