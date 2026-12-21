@@ -1,6 +1,8 @@
 /* session.c — session state + HELLO handshake (bead workspace-x85.3.1,
  * protocol §2/§2.1), the pre-HELLO gate + §3.3 unknown-ID NACK and the
- * §3.4 ACK-scope classifier (bead workspace-x85.3.2, E2b).
+ * §3.4 ACK-scope classifier (bead workspace-x85.3.2, E2b), and the
+ * window-1 pending slot + RAW_MOTOR fire-and-forget (bead
+ * workspace-x85.3.3, E2c, §3.1/§3.2/§3.4 + B2).
  * See session.h for the rule summary and scope.
  *
  * Pure C11: codec calls only (arlo_* from gen/arlobot_codec.h), no libc
@@ -176,10 +178,13 @@ arlo_session_result_t arlo_session_handle(arlo_session_t *s, uint8_t msg_id, uin
         }
         /* §2.1: any host minor is accepted, including minor > fw minor.
          * A repeated successful HELLO re-sends HELLO_ACK here with no
-         * other effect; the §2.2 handover side effects land in E2d. */
+         * other effect; the §2.2 handover side effects land in E2d.
+         * §2.2/E2c: HELLO_ACK frees the window-1 slot — the handshake
+         * response is emitted right here, so nothing is left in flight. */
         s->host_major = h.major;
         s->host_minor = h.minor;
         s->state = ARLO_SESSION_READY;
+        s->pending_valid = 0;
         emit_hello_ack(s);
         return ARLO_SESSION_HANDLED;
     }
@@ -200,10 +205,56 @@ arlo_session_result_t arlo_session_handle(arlo_session_t *s, uint8_t msg_id, uin
             return ARLO_SESSION_HANDLED;
         }
         if (s->state == ARLO_SESSION_UNSYNC) {
-            /* §2: only HELLO and PING before a successful HELLO. */
+            /* §2: only HELLO and PING before a successful HELLO. The B2
+             * RAW_MOTOR exemption covers ACK scope and the §3.1 window,
+             * not the §2 gate: pre-HELLO it is still NACK(NOT_READY) and
+             * never feeds the liveness counter. */
             emit_nack(s, msg_id, seq, ARLO_NACK_NOT_READY);
             return ARLO_SESSION_HANDLED;
         }
+        if (msg_id == ARLO_MSG_RAW_MOTOR) {
+            /* B2: fire-and-forget. No ACK, no window/pending interaction;
+             * it only feeds the RAW-watchdog liveness counter (§3.2). The
+             * PWM application itself is the motor path's job (later beads
+             * read the counter through the getter). */
+            s->raw_motor_liveness++;
+            return ARLO_SESSION_HANDLED;
+        }
+        if (arlo_session_ack_scope(msg_id) == ARLO_ACK_SCOPE_ACKED) {
+            /* §3.1/§3.4 (E2c): an ACKed-class command handed to the
+             * dispatcher occupies the single pending slot — the dispatcher
+             * owes exactly one ACK or NACK for it, in arrival order. A
+             * second command arriving before the first is answered simply
+             * moves the slot to the newest command: nothing is reordered,
+             * merged, or dropped (window-1 is host-enforced). */
+            s->pending_valid = 1;
+            s->pending_msg_id = msg_id;
+            s->pending_seq = seq;
+        }
+        /* Never-ACKed classes (telemetry echoes, the 0x5 FAULT class,
+         * MCU->host response ids) leave the slot untouched and emit
+         * nothing here: §3.4 says no ACK, and any real reply (e.g. the
+         * FAULT frame answering FAULT_GET) is the dispatcher's. */
         return ARLO_SESSION_UNHANDLED;
     }
+}
+
+int arlo_session_pending(const arlo_session_t *s, uint8_t *msg_id, uint8_t *seq) {
+    if (s == NULL || !s->pending_valid) {
+        return 0;
+    }
+    if (msg_id != NULL) {
+        *msg_id = s->pending_msg_id;
+    }
+    if (seq != NULL) {
+        *seq = s->pending_seq;
+    }
+    return 1;
+}
+
+uint32_t arlo_session_raw_motor_liveness(const arlo_session_t *s) {
+    if (s == NULL) {
+        return 0U;
+    }
+    return s->raw_motor_liveness;
 }

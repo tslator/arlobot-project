@@ -25,6 +25,12 @@
  *  - Unknown msg_ids ARE NACK'd here (§3.3 NACK(UNKNOWN_MSG), E2b), in both
  *    UNSYNC and READY states: the session owns the §2 gate and the §3.3
  *    loud reject; the dispatcher never sees an unknown id.
+ *  - Window-1 enforcement is host-side (§3.1); the MCU-side contract is
+ *    strict arrival order with exactly one response per ACKed-class
+ *    command (E2c). The session tracks the in-flight ACKed-class command
+ *    in a single pending slot (msg_id + seq) so the dispatcher's ACK/NACK
+ *    pairs with it; RAW_MOTOR (0x34) is fire-and-forget (B2): no ACK, no
+ *    window interaction, it only feeds the RAW-watchdog liveness counter.
  *  - Mode gating, ACK-then-act for other classes, telemetry: E2c+.
  *
  * Emitted frames use envelope seq 0: §1.2 reserves the free-running seq
@@ -102,6 +108,22 @@ typedef struct arlo_session {
      * minor accepted; meaningful only once READY). */
     uint8_t host_major;
     uint8_t host_minor;
+    /* E2c — window-1 pending slot (§3.1). Window enforcement is host-side;
+     * the MCU processes commands strictly in arrival order, so the slot
+     * simply records the in-flight ACKed-class command (the last one the
+     * session handed to the dispatcher) that still owes its ACK/NACK. A
+     * second command arriving before the first is answered overwrites the
+     * slot: it is still processed and answered in arrival order (§3.1).
+     * Session-owned commands (HELLO, PING) are answered inside the same
+     * handle call and never leave the slot occupied; a successful HELLO
+     * frees it (§2.2: HELLO_ACK frees the window slot). */
+    uint8_t pending_valid;
+    uint8_t pending_msg_id;
+    uint8_t pending_seq;
+    /* E2c — RAW_MOTOR liveness counter (§3.2 RAW watchdog, B2): incremented
+     * once per RAW_MOTOR frame accepted in the READY state. Fire-and-forget:
+     * RAW_MOTOR never emits a frame and never touches the pending slot. */
+    uint32_t raw_motor_liveness;
     arlo_session_sink sink;
     void *user;
 } arlo_session_t;
@@ -115,8 +137,10 @@ void arlo_session_init(arlo_session_t *s, const arlo_session_init_t *id, arlo_se
 /* Handle one decoded inbound frame — the (msg_id, seq, body) an
  * arlo_framing_t sink delivers. Returns ARLO_SESSION_HANDLED when the
  * session consumed the message (HELLO, PING, a pre-READY NACK(NOT_READY),
- * or a §3.3 NACK(UNKNOWN_MSG) in either state); ARLO_SESSION_UNHANDLED
- * when the dispatcher owns it (known non-session commands once READY).
+ * a §3.3 NACK(UNKNOWN_MSG) in either state, or a READY-state RAW_MOTOR —
+ * fire-and-forget, it only feeds the liveness counter, B2);
+ * ARLO_SESSION_UNHANDLED when the dispatcher owns it (known non-session
+ * commands once READY; ACKed-class ones occupy the pending slot first).
  * Null session/body arguments are UNHANDLED no-ops (body_len 0 is a
  * legitimate empty body). */
 arlo_session_result_t arlo_session_handle(arlo_session_t *s, uint8_t msg_id, uint8_t seq,
@@ -126,6 +150,19 @@ arlo_session_result_t arlo_session_handle(arlo_session_t *s, uint8_t msg_id, uin
  * assigned in §4, UNKNOWN for unassigned ids (the §3.3 NACK path). Does
  * not touch session state; usable by the dispatcher before any handling. */
 arlo_ack_scope_t arlo_session_ack_scope(uint8_t msg_id);
+
+/* Pending-command slot (E2c, §3.1): the in-flight ACKed-class command the
+ * dispatcher still owes exactly one ACK or NACK. Returns 1 and fills
+ * *msg_id and *seq (either may be NULL) when the slot is occupied; 0 when
+ * empty. NULL session returns 0. */
+int arlo_session_pending(const arlo_session_t *s, uint8_t *msg_id, uint8_t *seq);
+
+/* RAW_MOTOR liveness counter (E2c, §3.2 RAW watchdog, B2): one increment
+ * per RAW_MOTOR frame accepted in the READY state. RAW_MOTOR is
+ * fire-and-forget — no ACK, no window interaction — so this getter is the
+ * observable trace of RAW traffic for the watchdog owner (later beads).
+ * Returns 0 for a NULL session. */
+uint32_t arlo_session_raw_motor_liveness(const arlo_session_t *s);
 
 #ifdef __cplusplus
 }

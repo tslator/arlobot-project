@@ -12,6 +12,13 @@
  * commands report UNHANDLED), the §3.4 ACK-scope classifier over every
  * assigned §4 id, malformed-body rejects, and a repeated HELLO re-sending
  * HELLO_ACK (first-HELLO scope; §2.2 handover is E2d).
+ * E2c (§3.1/§3.2/§3.4 + B2) adds: command-to-response pairing for every
+ * ACKed-class id (session-owned answers plus the pending-slot record the
+ * dispatcher's ACK pairs with), in-order responses for back-to-back
+ * commands, RAW_MOTOR fire-and-forget (no ACK, pending slot undisturbed,
+ * liveness counter observable), HELLO freeing the pending slot, NACKs
+ * carrying the correct err_code with exactly one response per reject, and
+ * never-ACKed classes emitting nothing.
  * One end-to-end case drives the session through the framing reader.
  */
 #include <stdint.h>
@@ -104,6 +111,17 @@ static void expect_nack(unsigned i, uint8_t ref_id, uint8_t ref_seq, uint8_t err
     TEST_ASSERT_EQUAL_UINT_MESSAGE(err_code, n.err_code, "NACK err_code");
 }
 
+/* Decode captured frame #i as a PONG echoing t_ms. */
+static void expect_pong(unsigned i, uint32_t t_ms) {
+    uint8_t body[ARLO_FRAME_MAX_BODY_BYTES];
+    arlo_pong_fields_t p;
+    size_t blen = 0;
+    expect_msg(i, ARLO_MSG_PONG, body, sizeof body, &blen);
+    TEST_ASSERT_EQUAL_UINT_MESSAGE(ARLO_PONG_BODY_BYTES, (unsigned)blen, "PONG body length");
+    TEST_ASSERT_EQUAL_INT_MESSAGE(ARLO_OK, arlo_pong_decode(body, blen, &p), "pong_decode");
+    TEST_ASSERT_EQUAL_UINT_MESSAGE(t_ms, p.t_ms, "PONG echoes t_ms");
+}
+
 /* Encode a HELLO body with the codec. */
 static size_t hello_body(uint8_t *body, size_t cap, uint8_t major, uint8_t minor) {
     arlo_hello_fields_t h;
@@ -134,6 +152,18 @@ static void handle_ping(uint32_t t_ms, uint8_t seq) {
     TEST_ASSERT_EQUAL_INT_MESSAGE(
         ARLO_SESSION_HANDLED, arlo_session_handle(&session, ARLO_MSG_PING, seq, body, n),
         "PING handled");
+}
+
+/* E2c: assert the window-1 pending slot (§3.1) records this command. */
+static void expect_pending(uint8_t msg_id, uint8_t seq) {
+    uint8_t pm = 0xFF, ps = 0xFF;
+    TEST_ASSERT_EQUAL_INT_MESSAGE(1, arlo_session_pending(&session, &pm, &ps), "pending occupied");
+    TEST_ASSERT_EQUAL_UINT_MESSAGE(msg_id, pm, "pending msg_id");
+    TEST_ASSERT_EQUAL_UINT_MESSAGE(seq, ps, "pending seq");
+}
+
+static void expect_no_pending(void) {
+    TEST_ASSERT_EQUAL_INT_MESSAGE(0, arlo_session_pending(&session, NULL, NULL), "pending empty");
 }
 
 /* Assert the HELLO_ACK in captured frame #i echoes host major/minor and
@@ -266,13 +296,14 @@ static void test_pre_hello_gate_all_classes(void) {
 }
 
 /* E2b: once READY the same known commands are the dispatcher's — the
- * session hands off (UNHANDLED) and emits nothing extra. */
+ * session hands off (UNHANDLED) and emits nothing extra. (E2c moved
+ * RAW_MOTOR out of this list: the session now consumes it fire-and-forget,
+ * see test_raw_motor_fire_and_forget.) */
 static void test_ready_commands_unhandled(void) {
     static const uint8_t reps[] = {
         ARLO_MSG_RESET,
         ARLO_MSG_SET_MODE,
         ARLO_MSG_CAL_GET_TABLE,
-        ARLO_MSG_RAW_MOTOR,
         ARLO_MSG_CFG_GET,
         ARLO_MSG_FAULT_GET,
     };
@@ -373,6 +404,197 @@ static void test_end_to_end_via_framing(void) {
     TEST_ASSERT_EQUAL_INT_MESSAGE(ARLO_SESSION_READY, session.state, "READY via pipeline");
 }
 
+/* ------------------------------------------------- E2c: §3.1/B2 cases --- */
+
+/* E2c: command-to-response pairing for the session-owned ACKed commands:
+ * each HELLO is answered by exactly one HELLO_ACK and each PING by exactly
+ * one PONG, in call order, and neither leaves the pending slot occupied
+ * (answered inside the same handle call). */
+static void test_acked_pairing_session_owned(void) {
+    handle_hello(TEST_FW_MAJOR, 0U, 10);
+    handle_ping(100U, 11);
+    handle_ping(111U, 12);
+    TEST_ASSERT_EQUAL_UINT_MESSAGE(3, cap.count, "exactly one response per command");
+    expect_hello_ack(0, TEST_FW_MAJOR, 0U);
+    expect_pong(1, 100U);
+    expect_pong(2, 111U);
+    expect_no_pending();
+}
+
+/* E2c: command-to-ACK pairing for every dispatcher-owned ACKed-class id
+ * (§3.4): the session hands the command off and records exactly its
+ * msg_id+seq in the single pending slot — the dispatcher's ACK/NACK
+ * (ref_id/ref_seq) pairs with that record. The session itself emits no
+ * ACK for them. */
+static void test_acked_pairing_dispatcher(void) {
+    static const uint8_t acked[] = {
+        ARLO_MSG_RESET,         ARLO_MSG_NVM_ERASE,   ARLO_MSG_CMD_VEL,
+        ARLO_MSG_SET_MODE,      ARLO_MSG_ESTOP,       ARLO_MSG_ESTOP_CLEAR,
+        ARLO_MSG_ODOM_CLEAR,    ARLO_MSG_ENC_CLEAR,   ARLO_MSG_CAL_GET_TABLE,
+        ARLO_MSG_CAL_WRITE_TABLE, ARLO_MSG_CAL_CLEAR, ARLO_MSG_CFG_GET,
+        ARLO_MSG_CFG_SET,       ARLO_MSG_CFG_SAVE,    ARLO_MSG_CFG_LOAD,
+        ARLO_MSG_CFG_CLEAR,
+    };
+    handle_hello(TEST_FW_MAJOR, 0U, 1);
+    for (unsigned i = 0; i < sizeof acked; i++) {
+        char where[48];
+        uint8_t seq = (uint8_t)(0x20U + i);
+        snprintf(where, sizeof where, "id 0x%02X ACKed", acked[i]);
+        TEST_ASSERT_EQUAL_INT_MESSAGE(ARLO_ACK_SCOPE_ACKED,
+                                      arlo_session_ack_scope(acked[i]), where);
+        TEST_ASSERT_EQUAL_INT_MESSAGE(ARLO_SESSION_UNHANDLED,
+                                      arlo_session_handle(&session, acked[i], seq, NULL, 0),
+                                      "dispatcher owns the command");
+        snprintf(where, sizeof where, "id 0x%02X pending", acked[i]);
+        expect_pending(acked[i], seq);
+    }
+    TEST_ASSERT_EQUAL_UINT_MESSAGE(1, cap.count, "session emits no ACK itself");
+}
+
+/* E2c: back-to-back commands arriving before the previous one is ACKed
+ * (window-1 is host-enforced, §3.1): every command is still processed and
+ * answered in arrival order — no reordering, no merging, none dropped. */
+static void test_back_to_back_in_order(void) {
+    handle_hello(TEST_FW_MAJOR, 0U, 1);
+    /* A dispatcher command followed by a second one before the first is
+     * ACKed: both are handed off in order; the slot moves to the newest
+     * in-flight command. */
+    TEST_ASSERT_EQUAL_INT_MESSAGE(ARLO_SESSION_UNHANDLED,
+                                  arlo_session_handle(&session, ARLO_MSG_CMD_VEL, 2, NULL, 0),
+                                  "first cmd processed");
+    expect_pending(ARLO_MSG_CMD_VEL, 2);
+    TEST_ASSERT_EQUAL_INT_MESSAGE(ARLO_SESSION_UNHANDLED,
+                                  arlo_session_handle(&session, ARLO_MSG_SET_MODE, 3, NULL, 0),
+                                  "second cmd processed in order");
+    expect_pending(ARLO_MSG_SET_MODE, 3);
+    /* Session-owned commands interleaved between them are answered in
+     * arrival order, one response each. */
+    handle_ping(7U, 4);
+    handle_ping(8U, 5);
+    TEST_ASSERT_EQUAL_UINT_MESSAGE(3, cap.count, "HELLO_ACK + both PONGs, in order");
+    expect_hello_ack(0, TEST_FW_MAJOR, 0U);
+    expect_pong(1, 7U);
+    expect_pong(2, 8U);
+}
+
+/* E2c: a successful HELLO frees the window slot (§2.2: HELLO_ACK frees
+ * the window-1 slot). */
+static void test_hello_frees_pending(void) {
+    handle_hello(TEST_FW_MAJOR, 0U, 1);
+    TEST_ASSERT_EQUAL_INT_MESSAGE(
+        ARLO_SESSION_UNHANDLED, arlo_session_handle(&session, ARLO_MSG_SET_MODE, 2, NULL, 0),
+        "command occupies the slot");
+    expect_pending(ARLO_MSG_SET_MODE, 2);
+    handle_hello(TEST_FW_MAJOR, 1U, 3);
+    expect_no_pending();
+    TEST_ASSERT_EQUAL_UINT_MESSAGE(2, cap.count, "two HELLO_ACKs, nothing else");
+}
+
+/* E2c: RAW_MOTOR (0x34) is fire-and-forget (B2): no ACK, no window or
+ * pending interaction — it only feeds the RAW-watchdog liveness counter —
+ * and it never disturbs the ordering of the commands around it. */
+static void test_raw_motor_fire_and_forget(void) {
+    uint8_t pwm[] = {0x01, 0x00, 0x00, 0x02}; /* payload irrelevant to the session */
+    handle_hello(TEST_FW_MAJOR, 0U, 1);
+    TEST_ASSERT_EQUAL_INT_MESSAGE(ARLO_ACK_SCOPE_NEVER,
+                                  arlo_session_ack_scope(ARLO_MSG_RAW_MOTOR),
+                                  "RAW_MOTOR never ACKed (B2)");
+    TEST_ASSERT_EQUAL_INT_MESSAGE(
+        ARLO_SESSION_UNHANDLED, arlo_session_handle(&session, ARLO_MSG_CMD_VEL, 7, NULL, 0),
+        "command occupies the slot");
+    expect_pending(ARLO_MSG_CMD_VEL, 7);
+    for (unsigned i = 0; i < 3; i++) {
+        TEST_ASSERT_EQUAL_INT_MESSAGE(
+            ARLO_SESSION_HANDLED,
+            arlo_session_handle(&session, ARLO_MSG_RAW_MOTOR, (uint8_t)(8 + i), pwm, sizeof pwm),
+            "RAW_MOTOR consumed fire-and-forget");
+    }
+    TEST_ASSERT_EQUAL_UINT_MESSAGE(3, arlo_session_raw_motor_liveness(&session),
+                                   "liveness counter");
+    TEST_ASSERT_EQUAL_UINT_MESSAGE(1, cap.count, "RAW_MOTOR produced no ACK");
+    expect_pending(ARLO_MSG_CMD_VEL, 7); /* slot undisturbed */
+    /* Ordering resumes untouched: the next command is answered normally. */
+    handle_ping(9U, 20);
+    TEST_ASSERT_EQUAL_UINT_MESSAGE(2, cap.count, "HELLO_ACK then PONG");
+    expect_pong(1, 9U);
+}
+
+/* E2c: the liveness counter starts at 0, is NOT fed by a pre-HELLO
+ * RAW_MOTOR (the §2 gate still rejects it with NACK(NOT_READY) — B2
+ * exempts ACK scope and the window, not the handshake), and counts one
+ * per accepted frame. */
+static void test_raw_motor_liveness_counter(void) {
+    uint8_t pwm[] = {0x00, 0x00, 0x00, 0x00};
+    TEST_ASSERT_EQUAL_UINT_MESSAGE(0, arlo_session_raw_motor_liveness(&session), "starts at 0");
+    TEST_ASSERT_EQUAL_INT_MESSAGE(
+        ARLO_SESSION_HANDLED, arlo_session_handle(&session, ARLO_MSG_RAW_MOTOR, 1, pwm, 4),
+        "pre-HELLO RAW_MOTOR gated");
+    expect_nack(0, ARLO_MSG_RAW_MOTOR, 1, ARLO_NACK_NOT_READY);
+    TEST_ASSERT_EQUAL_UINT_MESSAGE(0, arlo_session_raw_motor_liveness(&session),
+                                   "rejected frame does not feed the counter");
+    handle_hello(TEST_FW_MAJOR, 0U, 2);
+    for (unsigned i = 0; i < 5; i++) {
+        TEST_ASSERT_EQUAL_INT_MESSAGE(
+            ARLO_SESSION_HANDLED,
+            arlo_session_handle(&session, ARLO_MSG_RAW_MOTOR, (uint8_t)(3 + i), pwm, 4),
+            "accepted RAW_MOTOR");
+    }
+    TEST_ASSERT_EQUAL_UINT_MESSAGE(5, arlo_session_raw_motor_liveness(&session),
+                                   "one increment per accepted frame");
+    TEST_ASSERT_EQUAL_UINT_MESSAGE(2, cap.count, "only the pre-HELLO NACK + HELLO_ACK");
+}
+
+/* E2c: never-ACKed classes produce no ACK and never touch the pending
+ * slot (§3.4, driven by the E2b classifier). Any real reply they get
+ * (e.g. the FAULT frame answering FAULT_GET) is the dispatcher's job. */
+static void test_never_acked_emit_nothing(void) {
+    static const uint8_t never[] = {
+        ARLO_MSG_HELLO_ACK, ARLO_MSG_PONG,   ARLO_MSG_ACK,      ARLO_MSG_NACK,
+        ARLO_MSG_STATUS,    ARLO_MSG_ODOM,   ARLO_MSG_ENCODERS, ARLO_MSG_SAMPLE,
+        ARLO_MSG_CAL_TABLE, ARLO_MSG_CFG_SNAPSHOT,
+        ARLO_MSG_FAULT,     ARLO_MSG_FAULT_GET,
+    };
+    handle_hello(TEST_FW_MAJOR, 0U, 1);
+    for (unsigned i = 0; i < sizeof never; i++) {
+        char where[48];
+        snprintf(where, sizeof where, "id 0x%02X never-ACKed", never[i]);
+        TEST_ASSERT_EQUAL_INT_MESSAGE(ARLO_ACK_SCOPE_NEVER, arlo_session_ack_scope(never[i]),
+                                      where);
+        TEST_ASSERT_EQUAL_INT_MESSAGE(ARLO_SESSION_UNHANDLED,
+                                      arlo_session_handle(&session, never[i], (uint8_t)i, NULL, 0),
+                                      "dispatcher owns it");
+    }
+    TEST_ASSERT_EQUAL_UINT_MESSAGE(1, cap.count, "no ACK or NACK for never-ACKed ids");
+    expect_no_pending();
+}
+
+/* E2c: every rejection path emits exactly one NACK with the correct
+ * err_code and leaves the pending slot empty (a rejected command is not
+ * in flight). */
+static void test_nack_single_response_err_codes(void) {
+    uint8_t short_hello[4] = {TEST_FW_MAJOR, 0, 'x', 'y'};
+    /* NACK(BAD_PAYLOAD): malformed HELLO body. */
+    TEST_ASSERT_EQUAL_INT_MESSAGE(
+        ARLO_SESSION_HANDLED,
+        arlo_session_handle(&session, ARLO_MSG_HELLO, 3, short_hello, sizeof short_hello),
+        "handled");
+    expect_nack(0, ARLO_MSG_HELLO, 3, ARLO_NACK_BAD_PAYLOAD);
+    /* NACK(VERSION_MISMATCH): wrong major. */
+    handle_hello((uint8_t)(TEST_FW_MAJOR + 1U), 0U, 4);
+    expect_nack(1, ARLO_MSG_HELLO, 4, ARLO_NACK_VERSION_MISMATCH);
+    /* NACK(UNKNOWN_MSG): unassigned id. */
+    TEST_ASSERT_EQUAL_INT_MESSAGE(
+        ARLO_SESSION_HANDLED, arlo_session_handle(&session, 0x7FU, 5, NULL, 0), "handled");
+    expect_nack(2, 0x7FU, 5, ARLO_NACK_UNKNOWN_MSG);
+    /* NACK(NOT_READY): known command pre-HELLO. */
+    TEST_ASSERT_EQUAL_INT_MESSAGE(
+        ARLO_SESSION_HANDLED, arlo_session_handle(&session, ARLO_MSG_SET_MODE, 6, NULL, 0),
+        "handled");
+    expect_nack(3, ARLO_MSG_SET_MODE, 6, ARLO_NACK_NOT_READY);
+    TEST_ASSERT_EQUAL_UINT_MESSAGE(4, cap.count, "exactly one NACK per rejection");
+    expect_no_pending();
+}
+
 /* E2b: §3.4 ACK-scope classifier over every assigned §4 id, plus
  * unassigned ids reporting UNKNOWN (the §3.3 NACK path). */
 typedef struct {
@@ -464,6 +686,14 @@ int main(void) {
     RUN_CASE(test_repeat_hello_reacks);
     RUN_CASE(test_ack_scope_table);
     RUN_CASE(test_ack_scope_unknown_ids);
+    RUN_CASE(test_acked_pairing_session_owned);
+    RUN_CASE(test_acked_pairing_dispatcher);
+    RUN_CASE(test_back_to_back_in_order);
+    RUN_CASE(test_hello_frees_pending);
+    RUN_CASE(test_raw_motor_fire_and_forget);
+    RUN_CASE(test_raw_motor_liveness_counter);
+    RUN_CASE(test_never_acked_emit_nothing);
+    RUN_CASE(test_nack_single_response_err_codes);
     RUN_CASE(test_end_to_end_via_framing);
     return (int)UNITY_END();
 }
