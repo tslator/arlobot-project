@@ -3,8 +3,11 @@
 The C codec is the firmware-side protocol implementation source of record:
 message-id constants, NACK/caps/STATUS/mode enums, the §7 config-key table
 with safety-v0 §7 ROM bounds, §9 timing constants, the §1.4 CRC-16 (table-
-driven, byte-at-a-time), COBS framing (§1.1), and envelope encode/decode
-(§1.2). Every constant is transcribed from spec.yaml — nothing is invented.
+driven, byte-at-a-time), COBS framing (§1.1), envelope encode/decode (§1.2),
+and — per §4 message — a fields struct plus body encode/decode functions
+that mirror the field-level semantics of render_vectors.encode_body/
+decode_body (exact §1 little-endian field bytes, no envelope). Every
+constant is transcribed from spec.yaml — nothing is invented.
 
 Constraints (frozen protocol §1, repo-plan-v0 §2/§3.1): C99, includes only
 stdint.h/stddef.h, no malloc, no VLAs, caller-provided buffers with explicit
@@ -18,7 +21,7 @@ Dependencies: stdlib only.
 
 from __future__ import annotations
 
-from .spec import EnumEntry, Spec
+from .spec import EnumEntry, Field, Message, Spec
 
 # Envelope fixed overhead: msg_id u8 + seq u8 + crc16 u16 (§1.2 layout).
 ENVELOPE_OVERHEAD = 4
@@ -71,6 +74,83 @@ def _c_float(value: float) -> str:
 
 def _c_uint(value: int) -> str:
     return f"{value}U"
+
+
+# Wire field type -> C struct member type (§1 byte order, §5.1/§6 field rows).
+_C_TYPE = {
+    "u8": "uint8_t",
+    "u16": "uint16_t",
+    "u32": "uint32_t",
+    "i16": "int16_t",
+    "i32": "int32_t",
+    "f32": "float",
+    "char": "char",
+}
+
+# Wire field type -> encoded width in bytes (§1 LE ints, IEEE-754 float32).
+_C_WIDTH = {"u8": 1, "u16": 2, "u32": 4, "i16": 2, "i32": 4, "f32": 4, "char": 1}
+
+# Wire field type -> (put helper, get helper); u8/char move single bytes
+# directly and need no helper. i16/i32 reuse the unsigned helpers.
+_C_HELPER = {
+    "u16": ("arlo_put_u16", "arlo_get_u16"),
+    "u32": ("arlo_put_u32", "arlo_get_u32"),
+    "i16": ("arlo_put_i16", "arlo_get_i16"),
+    "i32": ("arlo_put_i32", "arlo_get_i32"),
+    "f32": ("arlo_put_f32", "arlo_get_f32"),
+}
+
+# Hex literal width per pinned-value field type (spec field `value:`).
+_MAGIC_HEX_DIGITS = {"u8": 2, "u16": 4, "u32": 8}
+
+
+def _msg_lower(msg_name: str) -> str:
+    return msg_name.lower()
+
+
+def _fields_struct(msg_name: str) -> str:
+    return f"arlo_{_msg_lower(msg_name)}_fields"
+
+
+def _fields_type(msg_name: str) -> str:
+    return f"{_fields_struct(msg_name)}_t"
+
+
+def _body_macro(msg_name: str) -> str:
+    return f"ARLO_{msg_name}_BODY_BYTES"
+
+
+def _field_bytes(field: Field) -> int:
+    return _C_WIDTH[field.type] * (field.array if field.array is not None else 1)
+
+
+def _body_bytes(msg: Message) -> int:
+    return sum(_field_bytes(f) for f in msg.fields)
+
+
+def _wire_dst(offset: int, width: int, indexed: bool) -> str:
+    """Body destination expression for one field (or one array element)."""
+    if indexed:
+        base = (
+            "body + i * " + str(width)
+            if offset == 0
+            else f"body + {offset} + i * {width}"
+        )
+    else:
+        base = "body" if offset == 0 else f"body + {offset}"
+    return base
+
+
+def _byte_dst(offset: int, indexed: bool) -> str:
+    """Body byte destination (u8/char): body[off] or body[off + i]."""
+    if indexed:
+        return "body[i]" if offset == 0 else f"body[{offset} + i]"
+    return f"body[{offset}]"
+
+
+def _indented(line: str) -> str:
+    """Shift one generated statement (or loop) into a function body."""
+    return "    " + line if line else line
 
 
 def _flat(text: str) -> str:
@@ -436,6 +516,64 @@ def _frame_api() -> list[str]:
     ]
 
 
+def _message_codec_h(spec: Spec) -> list[str]:
+    """Per-message fields structs + body encode/decode declarations."""
+    lines = [
+        "/* Per-message body codec — one fields struct plus encode/decode",
+        " * between the struct and the exact §1 little-endian body bytes",
+        " * (§4 message map, §5.1/§6 field layouts; no envelope bytes).",
+        " * encode: ARLO_ERR_NULL on null args, ARLO_ERR_NO_SPACE if body_cap",
+        " * is below ARLO_<MSG>_BODY_BYTES; writes exactly that many bytes.",
+        " * decode: ARLO_ERR_TRUNCATED if body_len is short, ARLO_ERR_TOO_LONG",
+        " * if long; fills the struct only on the exact length. */",
+    ]
+    for msg in spec.messages:
+        n = _body_bytes(msg)
+        lower = _msg_lower(msg.name)
+        ftype = _fields_type(msg.name)
+        lines.append("")
+        lines.append(f"/* {msg.name} (0x{msg.id:02X}) — body is {n} byte(s). */")
+        lines.append(f"#define {_body_macro(msg.name)} {_c_uint(n)}")
+        for f in msg.fields:
+            if f.value is not None and isinstance(f.value, int):
+                digits = _MAGIC_HEX_DIGITS.get(f.type, 8)
+                macro = f"ARLO_{msg.name}_{f.name.upper()}"
+                comment = f" /* {_flat(f.note)} */" if f.note else ""
+                lines.append(f"#define {macro} 0x{f.value:0{digits}X}U{comment}")
+        lines.append(f"typedef struct {_fields_struct(msg.name)} {{")
+        entries: list[tuple[str, str]] = []
+        if not msg.fields:
+            entries.append(
+                (
+                    "uint8_t _unused;",
+                    "no payload fields (§4: —); C requires at least one member",
+                )
+            )
+        for f in msg.fields:
+            decl = _C_TYPE[f.type] + " " + f.name
+            if f.array is not None:
+                decl += f"[{f.array}]"
+            entries.append((decl + ";", _flat(f.note) if f.note else ""))
+        lines += _align_members(entries)
+        lines.append(f"}} {ftype};")
+        lines += _signature(
+            f"int arlo_{lower}_encode",
+            [
+                f"const {ftype} *fields",
+                "uint8_t *body",
+                "size_t body_cap",
+                "size_t *body_len_out",
+            ],
+            ");",
+        )
+        lines += _signature(
+            f"int arlo_{lower}_decode",
+            ["const uint8_t *body", "size_t body_len", f"{ftype} *fields_out"],
+            ");",
+        )
+    return lines
+
+
 def render_codec_h(spec: Spec) -> str:
     """Render firmware/gen/arlobot_codec.h (deterministic)."""
     lines: list[str] = [BANNER_H]
@@ -474,6 +612,7 @@ def render_codec_h(spec: Spec) -> str:
     lines += _config_section(spec)
     lines += _timings_section(spec)
     lines += _frame_api()
+    lines += ["", *_message_codec_h(spec)]
     lines += [
         "",
         "#ifdef __cplusplus",
@@ -764,6 +903,211 @@ def _frame_functions(spec: Spec) -> list[str]:
     ]
 
 
+def _byte_helper_defs(spec: Spec) -> list[str]:
+    """Static LE put/get helpers, emitted only for types the spec uses.
+
+    i16/i32 delegate to the u16/u32 helpers, so those are emitted whenever
+    either signedness appears (keeps -Wunused-function silent).
+    """
+    used = {f.type for msg in spec.messages for f in msg.fields}
+    need_u16 = "u16" in used or "i16" in used
+    need_u32 = "u32" in used or "i32" in used or "f32" in used
+    lines: list[str] = [
+        "/* Little-endian byte assembly (§1 byte order). f32 assumes the pinned",
+        " * IEEE-754 float32 (frame.float_format) via union type-punning. */",
+    ]
+    if need_u16:
+        lines += [
+            "static void arlo_put_u16(uint8_t *dst, uint16_t v) {",
+            "    dst[0] = (uint8_t)(v & 0xFFU);",
+            "    dst[1] = (uint8_t)(v >> 8);",
+            "}",
+            "",
+            "static uint16_t arlo_get_u16(const uint8_t *src) {",
+            "    return (uint16_t)(src[0] | ((uint16_t)src[1] << 8));",
+            "}",
+            "",
+        ]
+    if need_u32:
+        lines += [
+            "static void arlo_put_u32(uint8_t *dst, uint32_t v) {",
+            "    dst[0] = (uint8_t)(v & 0xFFU);",
+            "    dst[1] = (uint8_t)((v >> 8) & 0xFFU);",
+            "    dst[2] = (uint8_t)((v >> 16) & 0xFFU);",
+            "    dst[3] = (uint8_t)(v >> 24);",
+            "}",
+            "",
+            "static uint32_t arlo_get_u32(const uint8_t *src) {",
+            "    return (uint32_t)src[0] | ((uint32_t)src[1] << 8) | ((uint32_t)src[2] << 16) |",
+            "           ((uint32_t)src[3] << 24);",
+            "}",
+            "",
+        ]
+    if "i16" in used:
+        lines += [
+            "static void arlo_put_i16(uint8_t *dst, int16_t v) { arlo_put_u16(dst, (uint16_t)v); }",
+            "",
+            "static int16_t arlo_get_i16(const uint8_t *src) { return (int16_t)arlo_get_u16(src); }",
+            "",
+        ]
+    if "i32" in used:
+        lines += [
+            "static void arlo_put_i32(uint8_t *dst, int32_t v) { arlo_put_u32(dst, (uint32_t)v); }",
+            "",
+            "static int32_t arlo_get_i32(const uint8_t *src) { return (int32_t)arlo_get_u32(src); }",
+            "",
+        ]
+    if "f32" in used:
+        lines += [
+            "static void arlo_put_f32(uint8_t *dst, float v) {",
+            "    union {",
+            "        float f;",
+            "        uint32_t u;",
+            "    } bits;",
+            "    bits.f = v;",
+            "    arlo_put_u32(dst, bits.u);",
+            "}",
+            "",
+            "static float arlo_get_f32(const uint8_t *src) {",
+            "    union {",
+            "        float f;",
+            "        uint32_t u;",
+            "    } bits;",
+            "    bits.u = arlo_get_u32(src);",
+            "    return bits.f;",
+            "}",
+            "",
+        ]
+    return lines
+
+
+def _encode_stmts(msg: Message) -> list[str]:
+    """Body-write statements for one message (spec field order)."""
+    stmts: list[str] = []
+    offset = 0
+    for f in msg.fields:
+        width = _C_WIDTH[f.type]
+        src = f"fields->{f.name}"
+        if f.array is not None:
+            if f.type in ("u8", "char"):
+                cast = "(uint8_t)" if f.type == "char" else ""
+                stmts.append(f"for (i = 0; i < {f.array}; i++) {{")
+                stmts.append(f"    {_byte_dst(offset, True)} = {cast}{src}[i];")
+                stmts.append("}")
+            else:
+                put = _C_HELPER[f.type][0]
+                stmts.append(f"for (i = 0; i < {f.array}; i++) {{")
+                stmts.append(f"    {put}({_wire_dst(offset, width, True)}, {src}[i]);")
+                stmts.append("}")
+        elif f.type in ("u8", "char"):
+            cast = "(uint8_t)" if f.type == "char" else ""
+            stmts.append(f"{_byte_dst(offset, False)} = {cast}{src};")
+        else:
+            put = _C_HELPER[f.type][0]
+            stmts.append(f"{put}({_wire_dst(offset, width, False)}, {src});")
+        offset += _field_bytes(f)
+    return stmts
+
+
+def _decode_stmts(msg: Message) -> list[str]:
+    """Struct-fill statements for one message (spec field order)."""
+    stmts: list[str] = []
+    offset = 0
+    for f in msg.fields:
+        width = _C_WIDTH[f.type]
+        dst = f"fields_out->{f.name}"
+        if f.array is not None:
+            if f.type in ("u8", "char"):
+                cast = "(char)" if f.type == "char" else ""
+                stmts.append(f"for (i = 0; i < {f.array}; i++) {{")
+                stmts.append(f"    {dst}[i] = {cast}{_byte_dst(offset, True)};")
+                stmts.append("}")
+            else:
+                get = _C_HELPER[f.type][1]
+                stmts.append(f"for (i = 0; i < {f.array}; i++) {{")
+                stmts.append(f"    {dst}[i] = {get}({_wire_dst(offset, width, True)});")
+                stmts.append("}")
+        elif f.type in ("u8", "char"):
+            cast = "(char)" if f.type == "char" else ""
+            stmts.append(f"{dst} = {cast}{_byte_dst(offset, False)};")
+        else:
+            get = _C_HELPER[f.type][1]
+            stmts.append(f"{dst} = {get}({_wire_dst(offset, width, False)});")
+        offset += _field_bytes(f)
+    return stmts
+
+
+def _message_codec_functions(spec: Spec) -> list[str]:
+    """Per-message encode/decode definitions (spec order)."""
+    lines: list[str] = []
+    for msg in spec.messages:
+        lower = _msg_lower(msg.name)
+        ftype = _fields_type(msg.name)
+        macro = _body_macro(msg.name)
+        empty = not msg.fields
+        has_array = any(f.array is not None for f in msg.fields)
+
+        params = [
+            f"const {ftype} *fields",
+            "uint8_t *body",
+            "size_t body_cap",
+            "size_t *body_len_out",
+        ]
+        lines += _signature(f"int arlo_{lower}_encode", params, ") {")
+        if empty:
+            lines += [
+                "    (void)body_cap;",
+                "    if (fields == NULL || body == NULL || body_len_out == NULL) {",
+                "        return ARLO_ERR_NULL;",
+                "    }",
+                "    *body_len_out = 0;",
+                "    return ARLO_OK;",
+                "}",
+            ]
+        else:
+            if has_array:
+                lines += ["    size_t i;", ""]
+            lines += [
+                "    if (fields == NULL || body == NULL || body_len_out == NULL) {",
+                "        return ARLO_ERR_NULL;",
+                "    }",
+                f"    if (body_cap < {macro}) {{",
+                "        return ARLO_ERR_NO_SPACE;",
+                "    }",
+                *[_indented(s) for s in _encode_stmts(msg)],
+                f"    *body_len_out = {macro};",
+                "    return ARLO_OK;",
+                "}",
+            ]
+        lines.append("")
+
+        params = ["const uint8_t *body", "size_t body_len", f"{ftype} *fields_out"]
+        lines += _signature(f"int arlo_{lower}_decode", params, ") {")
+        if has_array:
+            lines += ["    size_t i;", ""]
+        lines += [
+            "    if (body == NULL || fields_out == NULL) {",
+            "        return ARLO_ERR_NULL;",
+            "    }",
+        ]
+        if not empty:
+            lines += [
+                f"    if (body_len < {macro}) {{",
+                "        return ARLO_ERR_TRUNCATED;",
+                "    }",
+            ]
+        lines += [
+            f"    if (body_len > {macro}) {{",
+            "        return ARLO_ERR_TOO_LONG;",
+            "    }",
+            *[_indented(s) for s in _decode_stmts(msg)],
+            "    return ARLO_OK;",
+            "}",
+        ]
+        lines.append("")
+    return lines
+
+
 def render_codec_c(spec: Spec) -> str:
     """Render firmware/gen/arlobot_codec.c (deterministic)."""
     lines: list[str] = [BANNER_C]
@@ -773,4 +1117,5 @@ def render_codec_c(spec: Spec) -> str:
     lines += _timings_values(spec)
     lines += _cobs_functions()
     lines += _frame_functions(spec)
+    lines += ["", *_byte_helper_defs(spec), *_message_codec_functions(spec)]
     return "\n".join(lines)

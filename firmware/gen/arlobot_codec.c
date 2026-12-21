@@ -263,3 +263,1059 @@ int arlo_frame_decode(const uint8_t *src, size_t src_len, uint8_t *msg_id_out, u
     *body_len_out = body_len;
     return ARLO_OK;
 }
+
+/* Little-endian byte assembly (§1 byte order). f32 assumes the pinned
+ * IEEE-754 float32 (frame.float_format) via union type-punning. */
+static void arlo_put_u16(uint8_t *dst, uint16_t v) {
+    dst[0] = (uint8_t)(v & 0xFFU);
+    dst[1] = (uint8_t)(v >> 8);
+}
+
+static uint16_t arlo_get_u16(const uint8_t *src) {
+    return (uint16_t)(src[0] | ((uint16_t)src[1] << 8));
+}
+
+static void arlo_put_u32(uint8_t *dst, uint32_t v) {
+    dst[0] = (uint8_t)(v & 0xFFU);
+    dst[1] = (uint8_t)((v >> 8) & 0xFFU);
+    dst[2] = (uint8_t)((v >> 16) & 0xFFU);
+    dst[3] = (uint8_t)(v >> 24);
+}
+
+static uint32_t arlo_get_u32(const uint8_t *src) {
+    return (uint32_t)src[0] | ((uint32_t)src[1] << 8) | ((uint32_t)src[2] << 16) |
+           ((uint32_t)src[3] << 24);
+}
+
+static void arlo_put_i16(uint8_t *dst, int16_t v) { arlo_put_u16(dst, (uint16_t)v); }
+
+static int16_t arlo_get_i16(const uint8_t *src) { return (int16_t)arlo_get_u16(src); }
+
+static void arlo_put_i32(uint8_t *dst, int32_t v) { arlo_put_u32(dst, (uint32_t)v); }
+
+static int32_t arlo_get_i32(const uint8_t *src) { return (int32_t)arlo_get_u32(src); }
+
+static void arlo_put_f32(uint8_t *dst, float v) {
+    union {
+        float f;
+        uint32_t u;
+    } bits;
+    bits.f = v;
+    arlo_put_u32(dst, bits.u);
+}
+
+static float arlo_get_f32(const uint8_t *src) {
+    union {
+        float f;
+        uint32_t u;
+    } bits;
+    bits.u = arlo_get_u32(src);
+    return bits.f;
+}
+
+int arlo_hello_encode(const arlo_hello_fields_t *fields, uint8_t *body, size_t body_cap,
+                      size_t *body_len_out) {
+    size_t i;
+
+    if (fields == NULL || body == NULL || body_len_out == NULL) {
+        return ARLO_ERR_NULL;
+    }
+    if (body_cap < ARLO_HELLO_BODY_BYTES) {
+        return ARLO_ERR_NO_SPACE;
+    }
+    body[0] = fields->major;
+    body[1] = fields->minor;
+    for (i = 0; i < 16; i++) {
+        body[2 + i] = (uint8_t)fields->host_id[i];
+    }
+    *body_len_out = ARLO_HELLO_BODY_BYTES;
+    return ARLO_OK;
+}
+
+int arlo_hello_decode(const uint8_t *body, size_t body_len, arlo_hello_fields_t *fields_out) {
+    size_t i;
+
+    if (body == NULL || fields_out == NULL) {
+        return ARLO_ERR_NULL;
+    }
+    if (body_len < ARLO_HELLO_BODY_BYTES) {
+        return ARLO_ERR_TRUNCATED;
+    }
+    if (body_len > ARLO_HELLO_BODY_BYTES) {
+        return ARLO_ERR_TOO_LONG;
+    }
+    fields_out->major = body[0];
+    fields_out->minor = body[1];
+    for (i = 0; i < 16; i++) {
+        fields_out->host_id[i] = (char)body[2 + i];
+    }
+    return ARLO_OK;
+}
+
+int arlo_hello_ack_encode(const arlo_hello_ack_fields_t *fields, uint8_t *body, size_t body_cap,
+                          size_t *body_len_out) {
+    size_t i;
+
+    if (fields == NULL || body == NULL || body_len_out == NULL) {
+        return ARLO_ERR_NULL;
+    }
+    if (body_cap < ARLO_HELLO_ACK_BODY_BYTES) {
+        return ARLO_ERR_NO_SPACE;
+    }
+    body[0] = fields->major;
+    body[1] = fields->minor;
+    body[2] = fields->fw_maj;
+    body[3] = fields->fw_min;
+    body[4] = fields->fw_patch;
+    arlo_put_u32(body + 5, fields->board_id);
+    arlo_put_u16(body + 9, fields->caps);
+    body[11] = fields->max_sample_hz;
+    for (i = 0; i < 8; i++) {
+        body[12 + i] = (uint8_t)fields->git_hash[i];
+    }
+    arlo_put_u32(body + 20, fields->build_date);
+    *body_len_out = ARLO_HELLO_ACK_BODY_BYTES;
+    return ARLO_OK;
+}
+
+int arlo_hello_ack_decode(const uint8_t *body, size_t body_len,
+                          arlo_hello_ack_fields_t *fields_out) {
+    size_t i;
+
+    if (body == NULL || fields_out == NULL) {
+        return ARLO_ERR_NULL;
+    }
+    if (body_len < ARLO_HELLO_ACK_BODY_BYTES) {
+        return ARLO_ERR_TRUNCATED;
+    }
+    if (body_len > ARLO_HELLO_ACK_BODY_BYTES) {
+        return ARLO_ERR_TOO_LONG;
+    }
+    fields_out->major = body[0];
+    fields_out->minor = body[1];
+    fields_out->fw_maj = body[2];
+    fields_out->fw_min = body[3];
+    fields_out->fw_patch = body[4];
+    fields_out->board_id = arlo_get_u32(body + 5);
+    fields_out->caps = arlo_get_u16(body + 9);
+    fields_out->max_sample_hz = body[11];
+    for (i = 0; i < 8; i++) {
+        fields_out->git_hash[i] = (char)body[12 + i];
+    }
+    fields_out->build_date = arlo_get_u32(body + 20);
+    return ARLO_OK;
+}
+
+int arlo_ping_encode(const arlo_ping_fields_t *fields, uint8_t *body, size_t body_cap,
+                     size_t *body_len_out) {
+    if (fields == NULL || body == NULL || body_len_out == NULL) {
+        return ARLO_ERR_NULL;
+    }
+    if (body_cap < ARLO_PING_BODY_BYTES) {
+        return ARLO_ERR_NO_SPACE;
+    }
+    arlo_put_u32(body, fields->t_ms);
+    *body_len_out = ARLO_PING_BODY_BYTES;
+    return ARLO_OK;
+}
+
+int arlo_ping_decode(const uint8_t *body, size_t body_len, arlo_ping_fields_t *fields_out) {
+    if (body == NULL || fields_out == NULL) {
+        return ARLO_ERR_NULL;
+    }
+    if (body_len < ARLO_PING_BODY_BYTES) {
+        return ARLO_ERR_TRUNCATED;
+    }
+    if (body_len > ARLO_PING_BODY_BYTES) {
+        return ARLO_ERR_TOO_LONG;
+    }
+    fields_out->t_ms = arlo_get_u32(body);
+    return ARLO_OK;
+}
+
+int arlo_pong_encode(const arlo_pong_fields_t *fields, uint8_t *body, size_t body_cap,
+                     size_t *body_len_out) {
+    if (fields == NULL || body == NULL || body_len_out == NULL) {
+        return ARLO_ERR_NULL;
+    }
+    if (body_cap < ARLO_PONG_BODY_BYTES) {
+        return ARLO_ERR_NO_SPACE;
+    }
+    arlo_put_u32(body, fields->t_ms);
+    *body_len_out = ARLO_PONG_BODY_BYTES;
+    return ARLO_OK;
+}
+
+int arlo_pong_decode(const uint8_t *body, size_t body_len, arlo_pong_fields_t *fields_out) {
+    if (body == NULL || fields_out == NULL) {
+        return ARLO_ERR_NULL;
+    }
+    if (body_len < ARLO_PONG_BODY_BYTES) {
+        return ARLO_ERR_TRUNCATED;
+    }
+    if (body_len > ARLO_PONG_BODY_BYTES) {
+        return ARLO_ERR_TOO_LONG;
+    }
+    fields_out->t_ms = arlo_get_u32(body);
+    return ARLO_OK;
+}
+
+int arlo_ack_encode(const arlo_ack_fields_t *fields, uint8_t *body, size_t body_cap,
+                    size_t *body_len_out) {
+    if (fields == NULL || body == NULL || body_len_out == NULL) {
+        return ARLO_ERR_NULL;
+    }
+    if (body_cap < ARLO_ACK_BODY_BYTES) {
+        return ARLO_ERR_NO_SPACE;
+    }
+    body[0] = fields->ref_id;
+    body[1] = fields->ref_seq;
+    *body_len_out = ARLO_ACK_BODY_BYTES;
+    return ARLO_OK;
+}
+
+int arlo_ack_decode(const uint8_t *body, size_t body_len, arlo_ack_fields_t *fields_out) {
+    if (body == NULL || fields_out == NULL) {
+        return ARLO_ERR_NULL;
+    }
+    if (body_len < ARLO_ACK_BODY_BYTES) {
+        return ARLO_ERR_TRUNCATED;
+    }
+    if (body_len > ARLO_ACK_BODY_BYTES) {
+        return ARLO_ERR_TOO_LONG;
+    }
+    fields_out->ref_id = body[0];
+    fields_out->ref_seq = body[1];
+    return ARLO_OK;
+}
+
+int arlo_nack_encode(const arlo_nack_fields_t *fields, uint8_t *body, size_t body_cap,
+                     size_t *body_len_out) {
+    if (fields == NULL || body == NULL || body_len_out == NULL) {
+        return ARLO_ERR_NULL;
+    }
+    if (body_cap < ARLO_NACK_BODY_BYTES) {
+        return ARLO_ERR_NO_SPACE;
+    }
+    body[0] = fields->ref_id;
+    body[1] = fields->ref_seq;
+    body[2] = fields->err_code;
+    *body_len_out = ARLO_NACK_BODY_BYTES;
+    return ARLO_OK;
+}
+
+int arlo_nack_decode(const uint8_t *body, size_t body_len, arlo_nack_fields_t *fields_out) {
+    if (body == NULL || fields_out == NULL) {
+        return ARLO_ERR_NULL;
+    }
+    if (body_len < ARLO_NACK_BODY_BYTES) {
+        return ARLO_ERR_TRUNCATED;
+    }
+    if (body_len > ARLO_NACK_BODY_BYTES) {
+        return ARLO_ERR_TOO_LONG;
+    }
+    fields_out->ref_id = body[0];
+    fields_out->ref_seq = body[1];
+    fields_out->err_code = body[2];
+    return ARLO_OK;
+}
+
+int arlo_reset_encode(const arlo_reset_fields_t *fields, uint8_t *body, size_t body_cap,
+                      size_t *body_len_out) {
+    if (fields == NULL || body == NULL || body_len_out == NULL) {
+        return ARLO_ERR_NULL;
+    }
+    if (body_cap < ARLO_RESET_BODY_BYTES) {
+        return ARLO_ERR_NO_SPACE;
+    }
+    arlo_put_u32(body, fields->magic);
+    *body_len_out = ARLO_RESET_BODY_BYTES;
+    return ARLO_OK;
+}
+
+int arlo_reset_decode(const uint8_t *body, size_t body_len, arlo_reset_fields_t *fields_out) {
+    if (body == NULL || fields_out == NULL) {
+        return ARLO_ERR_NULL;
+    }
+    if (body_len < ARLO_RESET_BODY_BYTES) {
+        return ARLO_ERR_TRUNCATED;
+    }
+    if (body_len > ARLO_RESET_BODY_BYTES) {
+        return ARLO_ERR_TOO_LONG;
+    }
+    fields_out->magic = arlo_get_u32(body);
+    return ARLO_OK;
+}
+
+int arlo_nvm_erase_encode(const arlo_nvm_erase_fields_t *fields, uint8_t *body, size_t body_cap,
+                          size_t *body_len_out) {
+    if (fields == NULL || body == NULL || body_len_out == NULL) {
+        return ARLO_ERR_NULL;
+    }
+    if (body_cap < ARLO_NVM_ERASE_BODY_BYTES) {
+        return ARLO_ERR_NO_SPACE;
+    }
+    arlo_put_u32(body, fields->magic);
+    *body_len_out = ARLO_NVM_ERASE_BODY_BYTES;
+    return ARLO_OK;
+}
+
+int arlo_nvm_erase_decode(const uint8_t *body, size_t body_len,
+                          arlo_nvm_erase_fields_t *fields_out) {
+    if (body == NULL || fields_out == NULL) {
+        return ARLO_ERR_NULL;
+    }
+    if (body_len < ARLO_NVM_ERASE_BODY_BYTES) {
+        return ARLO_ERR_TRUNCATED;
+    }
+    if (body_len > ARLO_NVM_ERASE_BODY_BYTES) {
+        return ARLO_ERR_TOO_LONG;
+    }
+    fields_out->magic = arlo_get_u32(body);
+    return ARLO_OK;
+}
+
+int arlo_cmd_vel_encode(const arlo_cmd_vel_fields_t *fields, uint8_t *body, size_t body_cap,
+                        size_t *body_len_out) {
+    if (fields == NULL || body == NULL || body_len_out == NULL) {
+        return ARLO_ERR_NULL;
+    }
+    if (body_cap < ARLO_CMD_VEL_BODY_BYTES) {
+        return ARLO_ERR_NO_SPACE;
+    }
+    arlo_put_f32(body, fields->v_m_s);
+    arlo_put_f32(body + 4, fields->w_rad_s);
+    *body_len_out = ARLO_CMD_VEL_BODY_BYTES;
+    return ARLO_OK;
+}
+
+int arlo_cmd_vel_decode(const uint8_t *body, size_t body_len, arlo_cmd_vel_fields_t *fields_out) {
+    if (body == NULL || fields_out == NULL) {
+        return ARLO_ERR_NULL;
+    }
+    if (body_len < ARLO_CMD_VEL_BODY_BYTES) {
+        return ARLO_ERR_TRUNCATED;
+    }
+    if (body_len > ARLO_CMD_VEL_BODY_BYTES) {
+        return ARLO_ERR_TOO_LONG;
+    }
+    fields_out->v_m_s = arlo_get_f32(body);
+    fields_out->w_rad_s = arlo_get_f32(body + 4);
+    return ARLO_OK;
+}
+
+int arlo_set_mode_encode(const arlo_set_mode_fields_t *fields, uint8_t *body, size_t body_cap,
+                         size_t *body_len_out) {
+    if (fields == NULL || body == NULL || body_len_out == NULL) {
+        return ARLO_ERR_NULL;
+    }
+    if (body_cap < ARLO_SET_MODE_BODY_BYTES) {
+        return ARLO_ERR_NO_SPACE;
+    }
+    body[0] = fields->mode;
+    *body_len_out = ARLO_SET_MODE_BODY_BYTES;
+    return ARLO_OK;
+}
+
+int arlo_set_mode_decode(const uint8_t *body, size_t body_len, arlo_set_mode_fields_t *fields_out) {
+    if (body == NULL || fields_out == NULL) {
+        return ARLO_ERR_NULL;
+    }
+    if (body_len < ARLO_SET_MODE_BODY_BYTES) {
+        return ARLO_ERR_TRUNCATED;
+    }
+    if (body_len > ARLO_SET_MODE_BODY_BYTES) {
+        return ARLO_ERR_TOO_LONG;
+    }
+    fields_out->mode = body[0];
+    return ARLO_OK;
+}
+
+int arlo_estop_encode(const arlo_estop_fields_t *fields, uint8_t *body, size_t body_cap,
+                      size_t *body_len_out) {
+    (void)body_cap;
+    if (fields == NULL || body == NULL || body_len_out == NULL) {
+        return ARLO_ERR_NULL;
+    }
+    *body_len_out = 0;
+    return ARLO_OK;
+}
+
+int arlo_estop_decode(const uint8_t *body, size_t body_len, arlo_estop_fields_t *fields_out) {
+    if (body == NULL || fields_out == NULL) {
+        return ARLO_ERR_NULL;
+    }
+    if (body_len > ARLO_ESTOP_BODY_BYTES) {
+        return ARLO_ERR_TOO_LONG;
+    }
+    return ARLO_OK;
+}
+
+int arlo_estop_clear_encode(const arlo_estop_clear_fields_t *fields, uint8_t *body, size_t body_cap,
+                            size_t *body_len_out) {
+    if (fields == NULL || body == NULL || body_len_out == NULL) {
+        return ARLO_ERR_NULL;
+    }
+    if (body_cap < ARLO_ESTOP_CLEAR_BODY_BYTES) {
+        return ARLO_ERR_NO_SPACE;
+    }
+    arlo_put_u32(body, fields->magic);
+    *body_len_out = ARLO_ESTOP_CLEAR_BODY_BYTES;
+    return ARLO_OK;
+}
+
+int arlo_estop_clear_decode(const uint8_t *body, size_t body_len,
+                            arlo_estop_clear_fields_t *fields_out) {
+    if (body == NULL || fields_out == NULL) {
+        return ARLO_ERR_NULL;
+    }
+    if (body_len < ARLO_ESTOP_CLEAR_BODY_BYTES) {
+        return ARLO_ERR_TRUNCATED;
+    }
+    if (body_len > ARLO_ESTOP_CLEAR_BODY_BYTES) {
+        return ARLO_ERR_TOO_LONG;
+    }
+    fields_out->magic = arlo_get_u32(body);
+    return ARLO_OK;
+}
+
+int arlo_odom_clear_encode(const arlo_odom_clear_fields_t *fields, uint8_t *body, size_t body_cap,
+                           size_t *body_len_out) {
+    (void)body_cap;
+    if (fields == NULL || body == NULL || body_len_out == NULL) {
+        return ARLO_ERR_NULL;
+    }
+    *body_len_out = 0;
+    return ARLO_OK;
+}
+
+int arlo_odom_clear_decode(const uint8_t *body, size_t body_len,
+                           arlo_odom_clear_fields_t *fields_out) {
+    if (body == NULL || fields_out == NULL) {
+        return ARLO_ERR_NULL;
+    }
+    if (body_len > ARLO_ODOM_CLEAR_BODY_BYTES) {
+        return ARLO_ERR_TOO_LONG;
+    }
+    return ARLO_OK;
+}
+
+int arlo_enc_clear_encode(const arlo_enc_clear_fields_t *fields, uint8_t *body, size_t body_cap,
+                          size_t *body_len_out) {
+    (void)body_cap;
+    if (fields == NULL || body == NULL || body_len_out == NULL) {
+        return ARLO_ERR_NULL;
+    }
+    *body_len_out = 0;
+    return ARLO_OK;
+}
+
+int arlo_enc_clear_decode(const uint8_t *body, size_t body_len,
+                          arlo_enc_clear_fields_t *fields_out) {
+    if (body == NULL || fields_out == NULL) {
+        return ARLO_ERR_NULL;
+    }
+    if (body_len > ARLO_ENC_CLEAR_BODY_BYTES) {
+        return ARLO_ERR_TOO_LONG;
+    }
+    return ARLO_OK;
+}
+
+int arlo_status_encode(const arlo_status_fields_t *fields, uint8_t *body, size_t body_cap,
+                       size_t *body_len_out) {
+    if (fields == NULL || body == NULL || body_len_out == NULL) {
+        return ARLO_ERR_NULL;
+    }
+    if (body_cap < ARLO_STATUS_BODY_BYTES) {
+        return ARLO_ERR_NO_SPACE;
+    }
+    body[0] = fields->mode;
+    arlo_put_u16(body + 1, fields->flags);
+    arlo_put_u16(body + 3, fields->cmd_age_ms);
+    arlo_put_f32(body + 5, fields->v_cmd);
+    arlo_put_f32(body + 9, fields->w_cmd);
+    arlo_put_f32(body + 13, fields->v_meas);
+    arlo_put_f32(body + 17, fields->w_meas);
+    arlo_put_u32(body + 21, fields->uptime_ms);
+    arlo_put_u16(body + 25, fields->packet_number);
+    arlo_put_u16(body + 27, fields->resync_count);
+    *body_len_out = ARLO_STATUS_BODY_BYTES;
+    return ARLO_OK;
+}
+
+int arlo_status_decode(const uint8_t *body, size_t body_len, arlo_status_fields_t *fields_out) {
+    if (body == NULL || fields_out == NULL) {
+        return ARLO_ERR_NULL;
+    }
+    if (body_len < ARLO_STATUS_BODY_BYTES) {
+        return ARLO_ERR_TRUNCATED;
+    }
+    if (body_len > ARLO_STATUS_BODY_BYTES) {
+        return ARLO_ERR_TOO_LONG;
+    }
+    fields_out->mode = body[0];
+    fields_out->flags = arlo_get_u16(body + 1);
+    fields_out->cmd_age_ms = arlo_get_u16(body + 3);
+    fields_out->v_cmd = arlo_get_f32(body + 5);
+    fields_out->w_cmd = arlo_get_f32(body + 9);
+    fields_out->v_meas = arlo_get_f32(body + 13);
+    fields_out->w_meas = arlo_get_f32(body + 17);
+    fields_out->uptime_ms = arlo_get_u32(body + 21);
+    fields_out->packet_number = arlo_get_u16(body + 25);
+    fields_out->resync_count = arlo_get_u16(body + 27);
+    return ARLO_OK;
+}
+
+int arlo_odom_encode(const arlo_odom_fields_t *fields, uint8_t *body, size_t body_cap,
+                     size_t *body_len_out) {
+    if (fields == NULL || body == NULL || body_len_out == NULL) {
+        return ARLO_ERR_NULL;
+    }
+    if (body_cap < ARLO_ODOM_BODY_BYTES) {
+        return ARLO_ERR_NO_SPACE;
+    }
+    arlo_put_f32(body, fields->x);
+    arlo_put_f32(body + 4, fields->y);
+    arlo_put_f32(body + 8, fields->theta);
+    arlo_put_f32(body + 12, fields->v);
+    arlo_put_f32(body + 16, fields->w);
+    arlo_put_i32(body + 20, fields->enc_l);
+    arlo_put_i32(body + 24, fields->enc_r);
+    arlo_put_u32(body + 28, fields->t_ms);
+    *body_len_out = ARLO_ODOM_BODY_BYTES;
+    return ARLO_OK;
+}
+
+int arlo_odom_decode(const uint8_t *body, size_t body_len, arlo_odom_fields_t *fields_out) {
+    if (body == NULL || fields_out == NULL) {
+        return ARLO_ERR_NULL;
+    }
+    if (body_len < ARLO_ODOM_BODY_BYTES) {
+        return ARLO_ERR_TRUNCATED;
+    }
+    if (body_len > ARLO_ODOM_BODY_BYTES) {
+        return ARLO_ERR_TOO_LONG;
+    }
+    fields_out->x = arlo_get_f32(body);
+    fields_out->y = arlo_get_f32(body + 4);
+    fields_out->theta = arlo_get_f32(body + 8);
+    fields_out->v = arlo_get_f32(body + 12);
+    fields_out->w = arlo_get_f32(body + 16);
+    fields_out->enc_l = arlo_get_i32(body + 20);
+    fields_out->enc_r = arlo_get_i32(body + 24);
+    fields_out->t_ms = arlo_get_u32(body + 28);
+    return ARLO_OK;
+}
+
+int arlo_encoders_encode(const arlo_encoders_fields_t *fields, uint8_t *body, size_t body_cap,
+                         size_t *body_len_out) {
+    if (fields == NULL || body == NULL || body_len_out == NULL) {
+        return ARLO_ERR_NULL;
+    }
+    if (body_cap < ARLO_ENCODERS_BODY_BYTES) {
+        return ARLO_ERR_NO_SPACE;
+    }
+    arlo_put_i32(body, fields->enc_l);
+    arlo_put_i32(body + 4, fields->enc_r);
+    arlo_put_i32(body + 8, fields->cps_l);
+    arlo_put_i32(body + 12, fields->cps_r);
+    arlo_put_u32(body + 16, fields->t_ms);
+    *body_len_out = ARLO_ENCODERS_BODY_BYTES;
+    return ARLO_OK;
+}
+
+int arlo_encoders_decode(const uint8_t *body, size_t body_len, arlo_encoders_fields_t *fields_out) {
+    if (body == NULL || fields_out == NULL) {
+        return ARLO_ERR_NULL;
+    }
+    if (body_len < ARLO_ENCODERS_BODY_BYTES) {
+        return ARLO_ERR_TRUNCATED;
+    }
+    if (body_len > ARLO_ENCODERS_BODY_BYTES) {
+        return ARLO_ERR_TOO_LONG;
+    }
+    fields_out->enc_l = arlo_get_i32(body);
+    fields_out->enc_r = arlo_get_i32(body + 4);
+    fields_out->cps_l = arlo_get_i32(body + 8);
+    fields_out->cps_r = arlo_get_i32(body + 12);
+    fields_out->t_ms = arlo_get_u32(body + 16);
+    return ARLO_OK;
+}
+
+int arlo_sample_encode(const arlo_sample_fields_t *fields, uint8_t *body, size_t body_cap,
+                       size_t *body_len_out) {
+    if (fields == NULL || body == NULL || body_len_out == NULL) {
+        return ARLO_ERR_NULL;
+    }
+    if (body_cap < ARLO_SAMPLE_BODY_BYTES) {
+        return ARLO_ERR_NO_SPACE;
+    }
+    arlo_put_u32(body, fields->t_ms);
+    arlo_put_i16(body + 4, fields->pwm_l_us);
+    arlo_put_i16(body + 6, fields->pwm_r_us);
+    arlo_put_i16(body + 8, fields->cps_l);
+    arlo_put_i16(body + 10, fields->cps_r);
+    arlo_put_i16(body + 12, fields->tgt_cps_l);
+    arlo_put_i16(body + 14, fields->tgt_cps_r);
+    *body_len_out = ARLO_SAMPLE_BODY_BYTES;
+    return ARLO_OK;
+}
+
+int arlo_sample_decode(const uint8_t *body, size_t body_len, arlo_sample_fields_t *fields_out) {
+    if (body == NULL || fields_out == NULL) {
+        return ARLO_ERR_NULL;
+    }
+    if (body_len < ARLO_SAMPLE_BODY_BYTES) {
+        return ARLO_ERR_TRUNCATED;
+    }
+    if (body_len > ARLO_SAMPLE_BODY_BYTES) {
+        return ARLO_ERR_TOO_LONG;
+    }
+    fields_out->t_ms = arlo_get_u32(body);
+    fields_out->pwm_l_us = arlo_get_i16(body + 4);
+    fields_out->pwm_r_us = arlo_get_i16(body + 6);
+    fields_out->cps_l = arlo_get_i16(body + 8);
+    fields_out->cps_r = arlo_get_i16(body + 10);
+    fields_out->tgt_cps_l = arlo_get_i16(body + 12);
+    fields_out->tgt_cps_r = arlo_get_i16(body + 14);
+    return ARLO_OK;
+}
+
+int arlo_cal_get_table_encode(const arlo_cal_get_table_fields_t *fields, uint8_t *body,
+                              size_t body_cap, size_t *body_len_out) {
+    (void)body_cap;
+    if (fields == NULL || body == NULL || body_len_out == NULL) {
+        return ARLO_ERR_NULL;
+    }
+    *body_len_out = 0;
+    return ARLO_OK;
+}
+
+int arlo_cal_get_table_decode(const uint8_t *body, size_t body_len,
+                              arlo_cal_get_table_fields_t *fields_out) {
+    if (body == NULL || fields_out == NULL) {
+        return ARLO_ERR_NULL;
+    }
+    if (body_len > ARLO_CAL_GET_TABLE_BODY_BYTES) {
+        return ARLO_ERR_TOO_LONG;
+    }
+    return ARLO_OK;
+}
+
+int arlo_cal_table_encode(const arlo_cal_table_fields_t *fields, uint8_t *body, size_t body_cap,
+                          size_t *body_len_out) {
+    size_t i;
+
+    if (fields == NULL || body == NULL || body_len_out == NULL) {
+        return ARLO_ERR_NULL;
+    }
+    if (body_cap < ARLO_CAL_TABLE_BODY_BYTES) {
+        return ARLO_ERR_NO_SPACE;
+    }
+    body[0] = fields->n_left;
+    body[1] = fields->n_right;
+    for (i = 0; i < 2; i++) {
+        body[2 + i] = fields->reserved[i];
+    }
+    for (i = 0; i < 16; i++) {
+        arlo_put_i16(body + 4 + i * 2, fields->pwm_l_us[i]);
+    }
+    for (i = 0; i < 16; i++) {
+        arlo_put_i16(body + 36 + i * 2, fields->cps_l[i]);
+    }
+    for (i = 0; i < 16; i++) {
+        arlo_put_i16(body + 68 + i * 2, fields->pwm_r_us[i]);
+    }
+    for (i = 0; i < 16; i++) {
+        arlo_put_i16(body + 100 + i * 2, fields->cps_r[i]);
+    }
+    arlo_put_u16(body + 132, fields->table_crc);
+    *body_len_out = ARLO_CAL_TABLE_BODY_BYTES;
+    return ARLO_OK;
+}
+
+int arlo_cal_table_decode(const uint8_t *body, size_t body_len,
+                          arlo_cal_table_fields_t *fields_out) {
+    size_t i;
+
+    if (body == NULL || fields_out == NULL) {
+        return ARLO_ERR_NULL;
+    }
+    if (body_len < ARLO_CAL_TABLE_BODY_BYTES) {
+        return ARLO_ERR_TRUNCATED;
+    }
+    if (body_len > ARLO_CAL_TABLE_BODY_BYTES) {
+        return ARLO_ERR_TOO_LONG;
+    }
+    fields_out->n_left = body[0];
+    fields_out->n_right = body[1];
+    for (i = 0; i < 2; i++) {
+        fields_out->reserved[i] = body[2 + i];
+    }
+    for (i = 0; i < 16; i++) {
+        fields_out->pwm_l_us[i] = arlo_get_i16(body + 4 + i * 2);
+    }
+    for (i = 0; i < 16; i++) {
+        fields_out->cps_l[i] = arlo_get_i16(body + 36 + i * 2);
+    }
+    for (i = 0; i < 16; i++) {
+        fields_out->pwm_r_us[i] = arlo_get_i16(body + 68 + i * 2);
+    }
+    for (i = 0; i < 16; i++) {
+        fields_out->cps_r[i] = arlo_get_i16(body + 100 + i * 2);
+    }
+    fields_out->table_crc = arlo_get_u16(body + 132);
+    return ARLO_OK;
+}
+
+int arlo_cal_write_table_encode(const arlo_cal_write_table_fields_t *fields, uint8_t *body,
+                                size_t body_cap, size_t *body_len_out) {
+    size_t i;
+
+    if (fields == NULL || body == NULL || body_len_out == NULL) {
+        return ARLO_ERR_NULL;
+    }
+    if (body_cap < ARLO_CAL_WRITE_TABLE_BODY_BYTES) {
+        return ARLO_ERR_NO_SPACE;
+    }
+    body[0] = fields->n_left;
+    body[1] = fields->n_right;
+    for (i = 0; i < 2; i++) {
+        body[2 + i] = fields->reserved[i];
+    }
+    for (i = 0; i < 16; i++) {
+        arlo_put_i16(body + 4 + i * 2, fields->pwm_l_us[i]);
+    }
+    for (i = 0; i < 16; i++) {
+        arlo_put_i16(body + 36 + i * 2, fields->cps_l[i]);
+    }
+    for (i = 0; i < 16; i++) {
+        arlo_put_i16(body + 68 + i * 2, fields->pwm_r_us[i]);
+    }
+    for (i = 0; i < 16; i++) {
+        arlo_put_i16(body + 100 + i * 2, fields->cps_r[i]);
+    }
+    arlo_put_u16(body + 132, fields->table_crc);
+    *body_len_out = ARLO_CAL_WRITE_TABLE_BODY_BYTES;
+    return ARLO_OK;
+}
+
+int arlo_cal_write_table_decode(const uint8_t *body, size_t body_len,
+                                arlo_cal_write_table_fields_t *fields_out) {
+    size_t i;
+
+    if (body == NULL || fields_out == NULL) {
+        return ARLO_ERR_NULL;
+    }
+    if (body_len < ARLO_CAL_WRITE_TABLE_BODY_BYTES) {
+        return ARLO_ERR_TRUNCATED;
+    }
+    if (body_len > ARLO_CAL_WRITE_TABLE_BODY_BYTES) {
+        return ARLO_ERR_TOO_LONG;
+    }
+    fields_out->n_left = body[0];
+    fields_out->n_right = body[1];
+    for (i = 0; i < 2; i++) {
+        fields_out->reserved[i] = body[2 + i];
+    }
+    for (i = 0; i < 16; i++) {
+        fields_out->pwm_l_us[i] = arlo_get_i16(body + 4 + i * 2);
+    }
+    for (i = 0; i < 16; i++) {
+        fields_out->cps_l[i] = arlo_get_i16(body + 36 + i * 2);
+    }
+    for (i = 0; i < 16; i++) {
+        fields_out->pwm_r_us[i] = arlo_get_i16(body + 68 + i * 2);
+    }
+    for (i = 0; i < 16; i++) {
+        fields_out->cps_r[i] = arlo_get_i16(body + 100 + i * 2);
+    }
+    fields_out->table_crc = arlo_get_u16(body + 132);
+    return ARLO_OK;
+}
+
+int arlo_cal_clear_encode(const arlo_cal_clear_fields_t *fields, uint8_t *body, size_t body_cap,
+                          size_t *body_len_out) {
+    if (fields == NULL || body == NULL || body_len_out == NULL) {
+        return ARLO_ERR_NULL;
+    }
+    if (body_cap < ARLO_CAL_CLEAR_BODY_BYTES) {
+        return ARLO_ERR_NO_SPACE;
+    }
+    arlo_put_u32(body, fields->magic);
+    *body_len_out = ARLO_CAL_CLEAR_BODY_BYTES;
+    return ARLO_OK;
+}
+
+int arlo_cal_clear_decode(const uint8_t *body, size_t body_len,
+                          arlo_cal_clear_fields_t *fields_out) {
+    if (body == NULL || fields_out == NULL) {
+        return ARLO_ERR_NULL;
+    }
+    if (body_len < ARLO_CAL_CLEAR_BODY_BYTES) {
+        return ARLO_ERR_TRUNCATED;
+    }
+    if (body_len > ARLO_CAL_CLEAR_BODY_BYTES) {
+        return ARLO_ERR_TOO_LONG;
+    }
+    fields_out->magic = arlo_get_u32(body);
+    return ARLO_OK;
+}
+
+int arlo_raw_motor_encode(const arlo_raw_motor_fields_t *fields, uint8_t *body, size_t body_cap,
+                          size_t *body_len_out) {
+    if (fields == NULL || body == NULL || body_len_out == NULL) {
+        return ARLO_ERR_NULL;
+    }
+    if (body_cap < ARLO_RAW_MOTOR_BODY_BYTES) {
+        return ARLO_ERR_NO_SPACE;
+    }
+    arlo_put_i16(body, fields->pwm_l_us);
+    arlo_put_i16(body + 2, fields->pwm_r_us);
+    *body_len_out = ARLO_RAW_MOTOR_BODY_BYTES;
+    return ARLO_OK;
+}
+
+int arlo_raw_motor_decode(const uint8_t *body, size_t body_len,
+                          arlo_raw_motor_fields_t *fields_out) {
+    if (body == NULL || fields_out == NULL) {
+        return ARLO_ERR_NULL;
+    }
+    if (body_len < ARLO_RAW_MOTOR_BODY_BYTES) {
+        return ARLO_ERR_TRUNCATED;
+    }
+    if (body_len > ARLO_RAW_MOTOR_BODY_BYTES) {
+        return ARLO_ERR_TOO_LONG;
+    }
+    fields_out->pwm_l_us = arlo_get_i16(body);
+    fields_out->pwm_r_us = arlo_get_i16(body + 2);
+    return ARLO_OK;
+}
+
+int arlo_cfg_get_encode(const arlo_cfg_get_fields_t *fields, uint8_t *body, size_t body_cap,
+                        size_t *body_len_out) {
+    if (fields == NULL || body == NULL || body_len_out == NULL) {
+        return ARLO_ERR_NULL;
+    }
+    if (body_cap < ARLO_CFG_GET_BODY_BYTES) {
+        return ARLO_ERR_NO_SPACE;
+    }
+    arlo_put_u16(body, fields->key);
+    *body_len_out = ARLO_CFG_GET_BODY_BYTES;
+    return ARLO_OK;
+}
+
+int arlo_cfg_get_decode(const uint8_t *body, size_t body_len, arlo_cfg_get_fields_t *fields_out) {
+    if (body == NULL || fields_out == NULL) {
+        return ARLO_ERR_NULL;
+    }
+    if (body_len < ARLO_CFG_GET_BODY_BYTES) {
+        return ARLO_ERR_TRUNCATED;
+    }
+    if (body_len > ARLO_CFG_GET_BODY_BYTES) {
+        return ARLO_ERR_TOO_LONG;
+    }
+    fields_out->key = arlo_get_u16(body);
+    return ARLO_OK;
+}
+
+int arlo_cfg_snapshot_encode(const arlo_cfg_snapshot_fields_t *fields, uint8_t *body,
+                             size_t body_cap, size_t *body_len_out) {
+    if (fields == NULL || body == NULL || body_len_out == NULL) {
+        return ARLO_ERR_NULL;
+    }
+    if (body_cap < ARLO_CFG_SNAPSHOT_BODY_BYTES) {
+        return ARLO_ERR_NO_SPACE;
+    }
+    arlo_put_u16(body, fields->key);
+    arlo_put_f32(body + 2, fields->value);
+    *body_len_out = ARLO_CFG_SNAPSHOT_BODY_BYTES;
+    return ARLO_OK;
+}
+
+int arlo_cfg_snapshot_decode(const uint8_t *body, size_t body_len,
+                             arlo_cfg_snapshot_fields_t *fields_out) {
+    if (body == NULL || fields_out == NULL) {
+        return ARLO_ERR_NULL;
+    }
+    if (body_len < ARLO_CFG_SNAPSHOT_BODY_BYTES) {
+        return ARLO_ERR_TRUNCATED;
+    }
+    if (body_len > ARLO_CFG_SNAPSHOT_BODY_BYTES) {
+        return ARLO_ERR_TOO_LONG;
+    }
+    fields_out->key = arlo_get_u16(body);
+    fields_out->value = arlo_get_f32(body + 2);
+    return ARLO_OK;
+}
+
+int arlo_cfg_set_encode(const arlo_cfg_set_fields_t *fields, uint8_t *body, size_t body_cap,
+                        size_t *body_len_out) {
+    if (fields == NULL || body == NULL || body_len_out == NULL) {
+        return ARLO_ERR_NULL;
+    }
+    if (body_cap < ARLO_CFG_SET_BODY_BYTES) {
+        return ARLO_ERR_NO_SPACE;
+    }
+    arlo_put_u16(body, fields->key);
+    arlo_put_f32(body + 2, fields->value);
+    *body_len_out = ARLO_CFG_SET_BODY_BYTES;
+    return ARLO_OK;
+}
+
+int arlo_cfg_set_decode(const uint8_t *body, size_t body_len, arlo_cfg_set_fields_t *fields_out) {
+    if (body == NULL || fields_out == NULL) {
+        return ARLO_ERR_NULL;
+    }
+    if (body_len < ARLO_CFG_SET_BODY_BYTES) {
+        return ARLO_ERR_TRUNCATED;
+    }
+    if (body_len > ARLO_CFG_SET_BODY_BYTES) {
+        return ARLO_ERR_TOO_LONG;
+    }
+    fields_out->key = arlo_get_u16(body);
+    fields_out->value = arlo_get_f32(body + 2);
+    return ARLO_OK;
+}
+
+int arlo_cfg_save_encode(const arlo_cfg_save_fields_t *fields, uint8_t *body, size_t body_cap,
+                         size_t *body_len_out) {
+    if (fields == NULL || body == NULL || body_len_out == NULL) {
+        return ARLO_ERR_NULL;
+    }
+    if (body_cap < ARLO_CFG_SAVE_BODY_BYTES) {
+        return ARLO_ERR_NO_SPACE;
+    }
+    arlo_put_u32(body, fields->magic);
+    *body_len_out = ARLO_CFG_SAVE_BODY_BYTES;
+    return ARLO_OK;
+}
+
+int arlo_cfg_save_decode(const uint8_t *body, size_t body_len, arlo_cfg_save_fields_t *fields_out) {
+    if (body == NULL || fields_out == NULL) {
+        return ARLO_ERR_NULL;
+    }
+    if (body_len < ARLO_CFG_SAVE_BODY_BYTES) {
+        return ARLO_ERR_TRUNCATED;
+    }
+    if (body_len > ARLO_CFG_SAVE_BODY_BYTES) {
+        return ARLO_ERR_TOO_LONG;
+    }
+    fields_out->magic = arlo_get_u32(body);
+    return ARLO_OK;
+}
+
+int arlo_cfg_load_encode(const arlo_cfg_load_fields_t *fields, uint8_t *body, size_t body_cap,
+                         size_t *body_len_out) {
+    if (fields == NULL || body == NULL || body_len_out == NULL) {
+        return ARLO_ERR_NULL;
+    }
+    if (body_cap < ARLO_CFG_LOAD_BODY_BYTES) {
+        return ARLO_ERR_NO_SPACE;
+    }
+    arlo_put_u32(body, fields->magic);
+    *body_len_out = ARLO_CFG_LOAD_BODY_BYTES;
+    return ARLO_OK;
+}
+
+int arlo_cfg_load_decode(const uint8_t *body, size_t body_len, arlo_cfg_load_fields_t *fields_out) {
+    if (body == NULL || fields_out == NULL) {
+        return ARLO_ERR_NULL;
+    }
+    if (body_len < ARLO_CFG_LOAD_BODY_BYTES) {
+        return ARLO_ERR_TRUNCATED;
+    }
+    if (body_len > ARLO_CFG_LOAD_BODY_BYTES) {
+        return ARLO_ERR_TOO_LONG;
+    }
+    fields_out->magic = arlo_get_u32(body);
+    return ARLO_OK;
+}
+
+int arlo_cfg_clear_encode(const arlo_cfg_clear_fields_t *fields, uint8_t *body, size_t body_cap,
+                          size_t *body_len_out) {
+    if (fields == NULL || body == NULL || body_len_out == NULL) {
+        return ARLO_ERR_NULL;
+    }
+    if (body_cap < ARLO_CFG_CLEAR_BODY_BYTES) {
+        return ARLO_ERR_NO_SPACE;
+    }
+    arlo_put_u32(body, fields->magic);
+    *body_len_out = ARLO_CFG_CLEAR_BODY_BYTES;
+    return ARLO_OK;
+}
+
+int arlo_cfg_clear_decode(const uint8_t *body, size_t body_len,
+                          arlo_cfg_clear_fields_t *fields_out) {
+    if (body == NULL || fields_out == NULL) {
+        return ARLO_ERR_NULL;
+    }
+    if (body_len < ARLO_CFG_CLEAR_BODY_BYTES) {
+        return ARLO_ERR_TRUNCATED;
+    }
+    if (body_len > ARLO_CFG_CLEAR_BODY_BYTES) {
+        return ARLO_ERR_TOO_LONG;
+    }
+    fields_out->magic = arlo_get_u32(body);
+    return ARLO_OK;
+}
+
+int arlo_fault_encode(const arlo_fault_fields_t *fields, uint8_t *body, size_t body_cap,
+                      size_t *body_len_out) {
+    if (fields == NULL || body == NULL || body_len_out == NULL) {
+        return ARLO_ERR_NULL;
+    }
+    if (body_cap < ARLO_FAULT_BODY_BYTES) {
+        return ARLO_ERR_NO_SPACE;
+    }
+    arlo_put_u16(body, fields->active_mask);
+    arlo_put_u16(body + 2, fields->latched_mask);
+    arlo_put_u16(body + 4, fields->event_count);
+    arlo_put_u16(body + 6, fields->near_miss_count);
+    arlo_put_u16(body + 8, fields->enc_spike_count);
+    arlo_put_u16(body + 10, fields->cmd_reject_count);
+    arlo_put_u32(body + 12, fields->t_ms);
+    *body_len_out = ARLO_FAULT_BODY_BYTES;
+    return ARLO_OK;
+}
+
+int arlo_fault_decode(const uint8_t *body, size_t body_len, arlo_fault_fields_t *fields_out) {
+    if (body == NULL || fields_out == NULL) {
+        return ARLO_ERR_NULL;
+    }
+    if (body_len < ARLO_FAULT_BODY_BYTES) {
+        return ARLO_ERR_TRUNCATED;
+    }
+    if (body_len > ARLO_FAULT_BODY_BYTES) {
+        return ARLO_ERR_TOO_LONG;
+    }
+    fields_out->active_mask = arlo_get_u16(body);
+    fields_out->latched_mask = arlo_get_u16(body + 2);
+    fields_out->event_count = arlo_get_u16(body + 4);
+    fields_out->near_miss_count = arlo_get_u16(body + 6);
+    fields_out->enc_spike_count = arlo_get_u16(body + 8);
+    fields_out->cmd_reject_count = arlo_get_u16(body + 10);
+    fields_out->t_ms = arlo_get_u32(body + 12);
+    return ARLO_OK;
+}
+
+int arlo_fault_get_encode(const arlo_fault_get_fields_t *fields, uint8_t *body, size_t body_cap,
+                          size_t *body_len_out) {
+    (void)body_cap;
+    if (fields == NULL || body == NULL || body_len_out == NULL) {
+        return ARLO_ERR_NULL;
+    }
+    *body_len_out = 0;
+    return ARLO_OK;
+}
+
+int arlo_fault_get_decode(const uint8_t *body, size_t body_len,
+                          arlo_fault_get_fields_t *fields_out) {
+    if (body == NULL || fields_out == NULL) {
+        return ARLO_ERR_NULL;
+    }
+    if (body_len > ARLO_FAULT_GET_BODY_BYTES) {
+        return ARLO_ERR_TOO_LONG;
+    }
+    return ARLO_OK;
+}

@@ -205,6 +205,377 @@ int arlo_frame_encode(uint8_t *dst, size_t dst_cap, size_t *out_len, uint8_t msg
 int arlo_frame_decode(const uint8_t *src, size_t src_len, uint8_t *msg_id_out, uint8_t *seq_out,
                       uint8_t *body_out, size_t body_cap, size_t *body_len_out);
 
+/* Per-message body codec — one fields struct plus encode/decode
+ * between the struct and the exact §1 little-endian body bytes
+ * (§4 message map, §5.1/§6 field layouts; no envelope bytes).
+ * encode: ARLO_ERR_NULL on null args, ARLO_ERR_NO_SPACE if body_cap
+ * is below ARLO_<MSG>_BODY_BYTES; writes exactly that many bytes.
+ * decode: ARLO_ERR_TRUNCATED if body_len is short, ARLO_ERR_TOO_LONG
+ * if long; fills the struct only on the exact length. */
+
+/* HELLO (0x01) — body is 18 byte(s). */
+#define ARLO_HELLO_BODY_BYTES 18U
+typedef struct arlo_hello_fields {
+    uint8_t major;
+    uint8_t minor;
+    char host_id[16];
+} arlo_hello_fields_t;
+int arlo_hello_encode(const arlo_hello_fields_t *fields, uint8_t *body, size_t body_cap,
+                      size_t *body_len_out);
+int arlo_hello_decode(const uint8_t *body, size_t body_len, arlo_hello_fields_t *fields_out);
+
+/* HELLO_ACK (0x02) — body is 24 byte(s). */
+#define ARLO_HELLO_ACK_BODY_BYTES 24U
+typedef struct arlo_hello_ack_fields {
+    uint8_t major;
+    uint8_t minor;
+    uint8_t fw_maj;
+    uint8_t fw_min;
+    uint8_t fw_patch;
+    uint32_t board_id;
+    uint16_t caps;
+    uint8_t max_sample_hz;
+    char git_hash[8];
+    uint32_t build_date;
+} arlo_hello_ack_fields_t;
+int arlo_hello_ack_encode(const arlo_hello_ack_fields_t *fields, uint8_t *body, size_t body_cap,
+                          size_t *body_len_out);
+int arlo_hello_ack_decode(const uint8_t *body, size_t body_len,
+                          arlo_hello_ack_fields_t *fields_out);
+
+/* PING (0x03) — body is 4 byte(s). */
+#define ARLO_PING_BODY_BYTES 4U
+typedef struct arlo_ping_fields {
+    uint32_t t_ms;
+} arlo_ping_fields_t;
+int arlo_ping_encode(const arlo_ping_fields_t *fields, uint8_t *body, size_t body_cap,
+                     size_t *body_len_out);
+int arlo_ping_decode(const uint8_t *body, size_t body_len, arlo_ping_fields_t *fields_out);
+
+/* PONG (0x04) — body is 4 byte(s). */
+#define ARLO_PONG_BODY_BYTES 4U
+typedef struct arlo_pong_fields {
+    uint32_t t_ms;
+} arlo_pong_fields_t;
+int arlo_pong_encode(const arlo_pong_fields_t *fields, uint8_t *body, size_t body_cap,
+                     size_t *body_len_out);
+int arlo_pong_decode(const uint8_t *body, size_t body_len, arlo_pong_fields_t *fields_out);
+
+/* ACK (0x06) — body is 2 byte(s). */
+#define ARLO_ACK_BODY_BYTES 2U
+typedef struct arlo_ack_fields {
+    uint8_t ref_id;
+    uint8_t ref_seq;
+} arlo_ack_fields_t;
+int arlo_ack_encode(const arlo_ack_fields_t *fields, uint8_t *body, size_t body_cap,
+                    size_t *body_len_out);
+int arlo_ack_decode(const uint8_t *body, size_t body_len, arlo_ack_fields_t *fields_out);
+
+/* NACK (0x07) — body is 3 byte(s). */
+#define ARLO_NACK_BODY_BYTES 3U
+typedef struct arlo_nack_fields {
+    uint8_t ref_id;
+    uint8_t ref_seq;
+    uint8_t err_code;
+} arlo_nack_fields_t;
+int arlo_nack_encode(const arlo_nack_fields_t *fields, uint8_t *body, size_t body_cap,
+                     size_t *body_len_out);
+int arlo_nack_decode(const uint8_t *body, size_t body_len, arlo_nack_fields_t *fields_out);
+
+/* RESET (0x08) — body is 4 byte(s). */
+#define ARLO_RESET_BODY_BYTES 4U
+#define ARLO_RESET_MAGIC 0xDEADBEEFU
+typedef struct arlo_reset_fields {
+    uint32_t magic;
+} arlo_reset_fields_t;
+int arlo_reset_encode(const arlo_reset_fields_t *fields, uint8_t *body, size_t body_cap,
+                      size_t *body_len_out);
+int arlo_reset_decode(const uint8_t *body, size_t body_len, arlo_reset_fields_t *fields_out);
+
+/* NVM_ERASE (0x09) — body is 4 byte(s). */
+#define ARLO_NVM_ERASE_BODY_BYTES 4U
+#define ARLO_NVM_ERASE_MAGIC 0xC0FFEE00U
+typedef struct arlo_nvm_erase_fields {
+    uint32_t magic;
+} arlo_nvm_erase_fields_t;
+int arlo_nvm_erase_encode(const arlo_nvm_erase_fields_t *fields, uint8_t *body, size_t body_cap,
+                          size_t *body_len_out);
+int arlo_nvm_erase_decode(const uint8_t *body, size_t body_len,
+                          arlo_nvm_erase_fields_t *fields_out);
+
+/* CMD_VEL (0x10) — body is 8 byte(s). */
+#define ARLO_CMD_VEL_BODY_BYTES 8U
+typedef struct arlo_cmd_vel_fields {
+    float v_m_s;
+    float w_rad_s;
+} arlo_cmd_vel_fields_t;
+int arlo_cmd_vel_encode(const arlo_cmd_vel_fields_t *fields, uint8_t *body, size_t body_cap,
+                        size_t *body_len_out);
+int arlo_cmd_vel_decode(const uint8_t *body, size_t body_len, arlo_cmd_vel_fields_t *fields_out);
+
+/* SET_MODE (0x11) — body is 1 byte(s). */
+#define ARLO_SET_MODE_BODY_BYTES 1U
+typedef struct arlo_set_mode_fields {
+    uint8_t mode;
+} arlo_set_mode_fields_t;
+int arlo_set_mode_encode(const arlo_set_mode_fields_t *fields, uint8_t *body, size_t body_cap,
+                         size_t *body_len_out);
+int arlo_set_mode_decode(const uint8_t *body, size_t body_len, arlo_set_mode_fields_t *fields_out);
+
+/* ESTOP (0x12) — body is 0 byte(s). */
+#define ARLO_ESTOP_BODY_BYTES 0U
+typedef struct arlo_estop_fields {
+    uint8_t _unused; /* no payload fields (§4: —); C requires at least one member */
+} arlo_estop_fields_t;
+int arlo_estop_encode(const arlo_estop_fields_t *fields, uint8_t *body, size_t body_cap,
+                      size_t *body_len_out);
+int arlo_estop_decode(const uint8_t *body, size_t body_len, arlo_estop_fields_t *fields_out);
+
+/* ESTOP_CLEAR (0x13) — body is 4 byte(s). */
+#define ARLO_ESTOP_CLEAR_BODY_BYTES 4U
+#define ARLO_ESTOP_CLEAR_MAGIC 0x53544F50U
+typedef struct arlo_estop_clear_fields {
+    uint32_t magic;
+} arlo_estop_clear_fields_t;
+int arlo_estop_clear_encode(const arlo_estop_clear_fields_t *fields, uint8_t *body, size_t body_cap,
+                            size_t *body_len_out);
+int arlo_estop_clear_decode(const uint8_t *body, size_t body_len,
+                            arlo_estop_clear_fields_t *fields_out);
+
+/* ODOM_CLEAR (0x14) — body is 0 byte(s). */
+#define ARLO_ODOM_CLEAR_BODY_BYTES 0U
+typedef struct arlo_odom_clear_fields {
+    uint8_t _unused; /* no payload fields (§4: —); C requires at least one member */
+} arlo_odom_clear_fields_t;
+int arlo_odom_clear_encode(const arlo_odom_clear_fields_t *fields, uint8_t *body, size_t body_cap,
+                           size_t *body_len_out);
+int arlo_odom_clear_decode(const uint8_t *body, size_t body_len,
+                           arlo_odom_clear_fields_t *fields_out);
+
+/* ENC_CLEAR (0x15) — body is 0 byte(s). */
+#define ARLO_ENC_CLEAR_BODY_BYTES 0U
+typedef struct arlo_enc_clear_fields {
+    uint8_t _unused; /* no payload fields (§4: —); C requires at least one member */
+} arlo_enc_clear_fields_t;
+int arlo_enc_clear_encode(const arlo_enc_clear_fields_t *fields, uint8_t *body, size_t body_cap,
+                          size_t *body_len_out);
+int arlo_enc_clear_decode(const uint8_t *body, size_t body_len,
+                          arlo_enc_clear_fields_t *fields_out);
+
+/* STATUS (0x20) — body is 29 byte(s). */
+#define ARLO_STATUS_BODY_BYTES 29U
+typedef struct arlo_status_fields {
+    uint8_t mode;
+    uint16_t flags;
+    uint16_t cmd_age_ms;
+    float v_cmd;
+    float w_cmd;
+    float v_meas;
+    float w_meas;
+    uint32_t uptime_ms;
+    uint16_t packet_number;
+    uint16_t resync_count;
+} arlo_status_fields_t;
+int arlo_status_encode(const arlo_status_fields_t *fields, uint8_t *body, size_t body_cap,
+                       size_t *body_len_out);
+int arlo_status_decode(const uint8_t *body, size_t body_len, arlo_status_fields_t *fields_out);
+
+/* ODOM (0x21) — body is 32 byte(s). */
+#define ARLO_ODOM_BODY_BYTES 32U
+typedef struct arlo_odom_fields {
+    float x;
+    float y;
+    float theta;
+    float v;
+    float w;
+    int32_t enc_l;
+    int32_t enc_r;
+    uint32_t t_ms;
+} arlo_odom_fields_t;
+int arlo_odom_encode(const arlo_odom_fields_t *fields, uint8_t *body, size_t body_cap,
+                     size_t *body_len_out);
+int arlo_odom_decode(const uint8_t *body, size_t body_len, arlo_odom_fields_t *fields_out);
+
+/* ENCODERS (0x22) — body is 20 byte(s). */
+#define ARLO_ENCODERS_BODY_BYTES 20U
+typedef struct arlo_encoders_fields {
+    int32_t enc_l;
+    int32_t enc_r;
+    int32_t cps_l;
+    int32_t cps_r;
+    uint32_t t_ms;
+} arlo_encoders_fields_t;
+int arlo_encoders_encode(const arlo_encoders_fields_t *fields, uint8_t *body, size_t body_cap,
+                         size_t *body_len_out);
+int arlo_encoders_decode(const uint8_t *body, size_t body_len, arlo_encoders_fields_t *fields_out);
+
+/* SAMPLE (0x23) — body is 16 byte(s). */
+#define ARLO_SAMPLE_BODY_BYTES 16U
+typedef struct arlo_sample_fields {
+    uint32_t t_ms;
+    int16_t pwm_l_us;
+    int16_t pwm_r_us;
+    int16_t cps_l;
+    int16_t cps_r;
+    int16_t tgt_cps_l;
+    int16_t tgt_cps_r;
+} arlo_sample_fields_t;
+int arlo_sample_encode(const arlo_sample_fields_t *fields, uint8_t *body, size_t body_cap,
+                       size_t *body_len_out);
+int arlo_sample_decode(const uint8_t *body, size_t body_len, arlo_sample_fields_t *fields_out);
+
+/* CAL_GET_TABLE (0x30) — body is 0 byte(s). */
+#define ARLO_CAL_GET_TABLE_BODY_BYTES 0U
+typedef struct arlo_cal_get_table_fields {
+    uint8_t _unused; /* no payload fields (§4: —); C requires at least one member */
+} arlo_cal_get_table_fields_t;
+int arlo_cal_get_table_encode(const arlo_cal_get_table_fields_t *fields, uint8_t *body,
+                              size_t body_cap, size_t *body_len_out);
+int arlo_cal_get_table_decode(const uint8_t *body, size_t body_len,
+                              arlo_cal_get_table_fields_t *fields_out);
+
+/* CAL_TABLE (0x31) — body is 134 byte(s). */
+#define ARLO_CAL_TABLE_BODY_BYTES 134U
+typedef struct arlo_cal_table_fields {
+    uint8_t n_left;
+    uint8_t n_right;
+    uint8_t reserved[2];
+    int16_t pwm_l_us[16];
+    int16_t cps_l[16];
+    int16_t pwm_r_us[16];
+    int16_t cps_r[16];
+    uint16_t table_crc;
+} arlo_cal_table_fields_t;
+int arlo_cal_table_encode(const arlo_cal_table_fields_t *fields, uint8_t *body, size_t body_cap,
+                          size_t *body_len_out);
+int arlo_cal_table_decode(const uint8_t *body, size_t body_len,
+                          arlo_cal_table_fields_t *fields_out);
+
+/* CAL_WRITE_TABLE (0x32) — body is 134 byte(s). */
+#define ARLO_CAL_WRITE_TABLE_BODY_BYTES 134U
+typedef struct arlo_cal_write_table_fields {
+    uint8_t n_left;
+    uint8_t n_right;
+    uint8_t reserved[2];
+    int16_t pwm_l_us[16];
+    int16_t cps_l[16];
+    int16_t pwm_r_us[16];
+    int16_t cps_r[16];
+    uint16_t table_crc;
+} arlo_cal_write_table_fields_t;
+int arlo_cal_write_table_encode(const arlo_cal_write_table_fields_t *fields, uint8_t *body,
+                                size_t body_cap, size_t *body_len_out);
+int arlo_cal_write_table_decode(const uint8_t *body, size_t body_len,
+                                arlo_cal_write_table_fields_t *fields_out);
+
+/* CAL_CLEAR (0x33) — body is 4 byte(s). */
+#define ARLO_CAL_CLEAR_BODY_BYTES 4U
+#define ARLO_CAL_CLEAR_MAGIC 0x43414C30U
+typedef struct arlo_cal_clear_fields {
+    uint32_t magic;
+} arlo_cal_clear_fields_t;
+int arlo_cal_clear_encode(const arlo_cal_clear_fields_t *fields, uint8_t *body, size_t body_cap,
+                          size_t *body_len_out);
+int arlo_cal_clear_decode(const uint8_t *body, size_t body_len,
+                          arlo_cal_clear_fields_t *fields_out);
+
+/* RAW_MOTOR (0x34) — body is 4 byte(s). */
+#define ARLO_RAW_MOTOR_BODY_BYTES 4U
+typedef struct arlo_raw_motor_fields {
+    int16_t pwm_l_us;
+    int16_t pwm_r_us;
+} arlo_raw_motor_fields_t;
+int arlo_raw_motor_encode(const arlo_raw_motor_fields_t *fields, uint8_t *body, size_t body_cap,
+                          size_t *body_len_out);
+int arlo_raw_motor_decode(const uint8_t *body, size_t body_len,
+                          arlo_raw_motor_fields_t *fields_out);
+
+/* CFG_GET (0x40) — body is 2 byte(s). */
+#define ARLO_CFG_GET_BODY_BYTES 2U
+typedef struct arlo_cfg_get_fields {
+    uint16_t key;
+} arlo_cfg_get_fields_t;
+int arlo_cfg_get_encode(const arlo_cfg_get_fields_t *fields, uint8_t *body, size_t body_cap,
+                        size_t *body_len_out);
+int arlo_cfg_get_decode(const uint8_t *body, size_t body_len, arlo_cfg_get_fields_t *fields_out);
+
+/* CFG_SNAPSHOT (0x41) — body is 6 byte(s). */
+#define ARLO_CFG_SNAPSHOT_BODY_BYTES 6U
+typedef struct arlo_cfg_snapshot_fields {
+    uint16_t key;
+    float value;
+} arlo_cfg_snapshot_fields_t;
+int arlo_cfg_snapshot_encode(const arlo_cfg_snapshot_fields_t *fields, uint8_t *body,
+                             size_t body_cap, size_t *body_len_out);
+int arlo_cfg_snapshot_decode(const uint8_t *body, size_t body_len,
+                             arlo_cfg_snapshot_fields_t *fields_out);
+
+/* CFG_SET (0x42) — body is 6 byte(s). */
+#define ARLO_CFG_SET_BODY_BYTES 6U
+typedef struct arlo_cfg_set_fields {
+    uint16_t key;
+    float value;
+} arlo_cfg_set_fields_t;
+int arlo_cfg_set_encode(const arlo_cfg_set_fields_t *fields, uint8_t *body, size_t body_cap,
+                        size_t *body_len_out);
+int arlo_cfg_set_decode(const uint8_t *body, size_t body_len, arlo_cfg_set_fields_t *fields_out);
+
+/* CFG_SAVE (0x43) — body is 4 byte(s). */
+#define ARLO_CFG_SAVE_BODY_BYTES 4U
+#define ARLO_CFG_SAVE_MAGIC 0x43464753U
+typedef struct arlo_cfg_save_fields {
+    uint32_t magic;
+} arlo_cfg_save_fields_t;
+int arlo_cfg_save_encode(const arlo_cfg_save_fields_t *fields, uint8_t *body, size_t body_cap,
+                         size_t *body_len_out);
+int arlo_cfg_save_decode(const uint8_t *body, size_t body_len, arlo_cfg_save_fields_t *fields_out);
+
+/* CFG_LOAD (0x44) — body is 4 byte(s). */
+#define ARLO_CFG_LOAD_BODY_BYTES 4U
+#define ARLO_CFG_LOAD_MAGIC 0x4346474CU
+typedef struct arlo_cfg_load_fields {
+    uint32_t magic;
+} arlo_cfg_load_fields_t;
+int arlo_cfg_load_encode(const arlo_cfg_load_fields_t *fields, uint8_t *body, size_t body_cap,
+                         size_t *body_len_out);
+int arlo_cfg_load_decode(const uint8_t *body, size_t body_len, arlo_cfg_load_fields_t *fields_out);
+
+/* CFG_CLEAR (0x45) — body is 4 byte(s). */
+#define ARLO_CFG_CLEAR_BODY_BYTES 4U
+#define ARLO_CFG_CLEAR_MAGIC 0x43464743U
+typedef struct arlo_cfg_clear_fields {
+    uint32_t magic;
+} arlo_cfg_clear_fields_t;
+int arlo_cfg_clear_encode(const arlo_cfg_clear_fields_t *fields, uint8_t *body, size_t body_cap,
+                          size_t *body_len_out);
+int arlo_cfg_clear_decode(const uint8_t *body, size_t body_len,
+                          arlo_cfg_clear_fields_t *fields_out);
+
+/* FAULT (0x50) — body is 16 byte(s). */
+#define ARLO_FAULT_BODY_BYTES 16U
+typedef struct arlo_fault_fields {
+    uint16_t active_mask;
+    uint16_t latched_mask;
+    uint16_t event_count;
+    uint16_t near_miss_count;
+    uint16_t enc_spike_count;
+    uint16_t cmd_reject_count;
+    uint32_t t_ms;
+} arlo_fault_fields_t;
+int arlo_fault_encode(const arlo_fault_fields_t *fields, uint8_t *body, size_t body_cap,
+                      size_t *body_len_out);
+int arlo_fault_decode(const uint8_t *body, size_t body_len, arlo_fault_fields_t *fields_out);
+
+/* FAULT_GET (0x51) — body is 0 byte(s). */
+#define ARLO_FAULT_GET_BODY_BYTES 0U
+typedef struct arlo_fault_get_fields {
+    uint8_t _unused; /* no payload fields (§4: —); C requires at least one member */
+} arlo_fault_get_fields_t;
+int arlo_fault_get_encode(const arlo_fault_get_fields_t *fields, uint8_t *body, size_t body_cap,
+                          size_t *body_len_out);
+int arlo_fault_get_decode(const uint8_t *body, size_t body_len,
+                          arlo_fault_get_fields_t *fields_out);
+
 #ifdef __cplusplus
 }
 #endif
