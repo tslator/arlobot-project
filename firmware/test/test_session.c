@@ -10,15 +10,21 @@
  * representative command of every §4 class, §3.3 NACK(UNKNOWN_MSG) for
  * unknown ids in both states, dispatcher hand-off (known READY-state
  * commands report UNHANDLED), the §3.4 ACK-scope classifier over every
- * assigned §4 id, malformed-body rejects, and a repeated HELLO re-sending
- * HELLO_ACK (first-HELLO scope; §2.2 handover is E2d).
+ * assigned §4 id, and malformed-body rejects.
  * E2c (§3.1/§3.2/§3.4 + B2) adds: command-to-response pairing for every
  * ACKed-class id (session-owned answers plus the pending-slot record the
  * dispatcher's ACK pairs with), in-order responses for back-to-back
  * commands, RAW_MOTOR fire-and-forget (no ACK, pending slot undisturbed,
  * liveness counter observable), HELLO freeing the pending slot, NACKs
  * carrying the correct err_code with exactly one response per reject, and
- * never-ACKed classes emitting nothing.
+ * never-ACKed classes emitting nothing. A repeated HELLO with no handover
+ * hooks installed re-sends HELLO_ACK and frees the slot (hooks are opt-in).
+ * E2d (§2.2 + C7) adds: the repeated-HELLO control handover (ACK-then-act
+ * ordering via an event log, window slot freed, decoder-flush and
+ * force-IDLE callbacks fired, stub latch/diagnostic-counter state proven to
+ * survive), the failed-HELLO complete no-op, and the controlling-client
+ * rule — NACK(BUSY err 7) for non-controlling clients until they re-HELLO
+ * and transfer control.
  * One end-to-end case drives the session through the framing reader.
  */
 #include <stdint.h>
@@ -54,6 +60,66 @@ typedef struct {
 
 static capture cap;
 
+/* ---- E2d stubs: §2.2 handover hooks + latch/counter stub state ---------
+ * Safety latches (estop_latched, latched fw_fault, nvm_error) and
+ * diagnostic counters (resync_count, FAULT event counters) live outside the
+ * session (mode/motor path, E3+). §2.2 forbids a repeated HELLO from
+ * clearing them; these stubs stand in for that external state so the tests
+ * can prove the handover leaves it untouched. The session's own
+ * raw_motor_liveness counter doubles as an in-session diagnostic counter. */
+static struct {
+    unsigned estop_latched;
+    unsigned fw_fault_latched;
+    unsigned nvm_error;
+    uint32_t resync_count;
+    uint32_t fault_event_count;
+} stub_latches;
+
+/* Handover hook bookkeeping: call counts plus an event log proving the
+ * §2.2 ACK-then-act order — 'A' = frame emitted (sink), 'F' = decoder-flush
+ * callback, 'I' = force-IDLE callback. A repeated HELLO must log "AFI". */
+static struct {
+    unsigned flush_calls;
+    unsigned force_idle_calls;
+} stub_hooks;
+static char evt[32];
+static unsigned evt_n;
+
+static void evt_push(char c) {
+    if (evt_n + 1U < sizeof evt) {
+        evt[evt_n++] = c;
+        evt[evt_n] = '\0';
+    }
+}
+
+static void stub_decoder_flush(void *user) {
+    (void)user;
+    stub_hooks.flush_calls++;
+    evt_push('F');
+}
+
+static void stub_force_idle(void *user) {
+    (void)user;
+    stub_hooks.force_idle_calls++;
+    evt_push('I');
+}
+
+static void seed_latches(void) {
+    stub_latches.estop_latched = 1;
+    stub_latches.fw_fault_latched = 1;
+    stub_latches.nvm_error = 1;
+    stub_latches.resync_count = 7U;
+    stub_latches.fault_event_count = 3U;
+}
+
+static void expect_latches_untouched(const char *where) {
+    TEST_ASSERT_EQUAL_UINT_MESSAGE(1, stub_latches.estop_latched, "estop_latched survives");
+    TEST_ASSERT_EQUAL_UINT_MESSAGE(1, stub_latches.fw_fault_latched, "latched fw_fault survives");
+    TEST_ASSERT_EQUAL_UINT_MESSAGE(1, stub_latches.nvm_error, "nvm_error survives");
+    TEST_ASSERT_EQUAL_UINT_MESSAGE(7, stub_latches.resync_count, where);
+    TEST_ASSERT_EQUAL_UINT_MESSAGE(3, stub_latches.fault_event_count, "fault counters survive");
+}
+
 static const arlo_session_init_t test_id = {
     TEST_BOARD_ID, TEST_FW_MAJOR,  TEST_FW_MINOR, TEST_FW_PATCH,
     TEST_CAPS,     TEST_MAX_SAMPLE_HZ,
@@ -62,6 +128,7 @@ static const arlo_session_init_t test_id = {
 
 static void sink(void *user, const uint8_t *frame, size_t frame_len) {
     capture *c = (capture *)user;
+    evt_push('A'); /* E2d: record emission order against the handover hooks */
     if (c->count < CAP_MAX && frame_len <= CAP_WIRE_MAX) {
         unsigned i = c->count;
         c->len[i] = frame_len;
@@ -72,6 +139,10 @@ static void sink(void *user, const uint8_t *frame, size_t frame_len) {
 
 void setUp(void) {
     memset(&cap, 0, sizeof cap);
+    memset(&stub_latches, 0, sizeof stub_latches);
+    memset(&stub_hooks, 0, sizeof stub_hooks);
+    memset(evt, 0, sizeof evt);
+    evt_n = 0;
     arlo_session_init(&session, &test_id, sink, &cap);
 }
 
@@ -152,6 +223,28 @@ static void handle_ping(uint32_t t_ms, uint8_t seq) {
     TEST_ASSERT_EQUAL_INT_MESSAGE(
         ARLO_SESSION_HANDLED, arlo_session_handle(&session, ARLO_MSG_PING, seq, body, n),
         "PING handled");
+}
+
+/* E2d (C7): HELLO/PING attributed to a specific client id. */
+static void handle_hello_from(uint32_t client, uint8_t major, uint8_t minor, uint8_t seq) {
+    uint8_t body[ARLO_HELLO_BODY_BYTES];
+    size_t n = hello_body(body, sizeof body, major, minor);
+    TEST_ASSERT_EQUAL_INT_MESSAGE(ARLO_SESSION_HANDLED,
+                                  arlo_session_handle_from(&session, client, ARLO_MSG_HELLO, seq,
+                                                           body, n),
+                                  "HELLO handled");
+}
+
+static void handle_ping_from(uint32_t client, uint32_t t_ms, uint8_t seq) {
+    arlo_ping_fields_t p;
+    uint8_t body[ARLO_PING_BODY_BYTES];
+    size_t n = 0;
+    p.t_ms = t_ms;
+    TEST_ASSERT_EQUAL_INT_MESSAGE(ARLO_OK, arlo_ping_encode(&p, body, sizeof body, &n),
+                                  "ping_encode");
+    TEST_ASSERT_EQUAL_INT_MESSAGE(
+        ARLO_SESSION_HANDLED,
+        arlo_session_handle_from(&session, client, ARLO_MSG_PING, seq, body, n), "PING handled");
 }
 
 /* E2c: assert the window-1 pending slot (§3.1) records this command. */
@@ -362,8 +455,9 @@ static void test_bad_hello_payload(void) {
 }
 
 static void test_repeat_hello_reacks(void) {
-    /* First-HELLO scope (E2d adds the §2.2 handover side effects): a
-     * repeated successful HELLO re-sends HELLO_ACK and stays READY. */
+    /* A repeated successful HELLO re-sends HELLO_ACK and stays READY.
+     * No handover hooks are installed here: the §2.2 effects are opt-in
+     * callbacks (see the E2d cases for the full handover). */
     handle_hello(TEST_FW_MAJOR, 0U, 1);
     handle_hello(TEST_FW_MAJOR, 4U, 2);
     TEST_ASSERT_EQUAL_UINT_MESSAGE(2, cap.count, "second HELLO_ACK");
@@ -595,6 +689,168 @@ static void test_nack_single_response_err_codes(void) {
     expect_no_pending();
 }
 
+/* -------------------------------- E2d: §2.2 handover + C7 BUSY cases --- */
+
+/* E2d (§2.2): a repeated successful HELLO is a control handover —
+ * ACK-then-act (HELLO_ACK emitted before the flush and force-IDLE hooks),
+ * the window slot is freed, both hooks fire exactly once, and safety latch /
+ * diagnostic-counter state survives untouched. */
+static void test_handover_ack_then_act(void) {
+    uint8_t pwm[4] = {0x01, 0x00, 0x00, 0x02};
+    uint32_t live_before;
+    arlo_session_set_handover_hooks(&session, stub_decoder_flush, NULL, stub_force_idle, NULL);
+    seed_latches();
+    handle_hello(TEST_FW_MAJOR, 0U, 1); /* first HELLO: establishes, no handover */
+    TEST_ASSERT_EQUAL_UINT_MESSAGE(0, stub_hooks.flush_calls, "first HELLO: no decoder flush");
+    TEST_ASSERT_EQUAL_UINT_MESSAGE(0, stub_hooks.force_idle_calls, "first HELLO: no force-IDLE");
+    /* Leave a command in flight and some RAW traffic behind for the
+     * handover to clean up / leave alone. */
+    TEST_ASSERT_EQUAL_INT_MESSAGE(
+        ARLO_SESSION_UNHANDLED, arlo_session_handle(&session, ARLO_MSG_SET_MODE, 2, NULL, 0),
+        "command occupies the slot");
+    expect_pending(ARLO_MSG_SET_MODE, 2);
+    TEST_ASSERT_EQUAL_INT_MESSAGE(
+        ARLO_SESSION_HANDLED, arlo_session_handle(&session, ARLO_MSG_RAW_MOTOR, 3, pwm, 4),
+        "RAW_MOTOR accepted");
+    live_before = arlo_session_raw_motor_liveness(&session);
+    evt_n = 0;
+    memset(evt, 0, sizeof evt);
+    handle_hello(TEST_FW_MAJOR, 1U, 4); /* repeated HELLO: handover */
+    TEST_ASSERT_EQUAL_UINT_MESSAGE(2, cap.count, "HELLO_ACK emitted");
+    expect_hello_ack(1, TEST_FW_MAJOR, 1U);
+    /* ACK-then-act: HELLO_ACK ('A') precedes the flush ('F') and the
+     * force-IDLE ('I'), which fire in that order. */
+    TEST_ASSERT_EQUAL_STRING_MESSAGE("AFI", evt, "ACK-then-act: HELLO_ACK, flush, force-IDLE");
+    TEST_ASSERT_EQUAL_UINT_MESSAGE(1, stub_hooks.flush_calls, "decoder flush fired once");
+    TEST_ASSERT_EQUAL_UINT_MESSAGE(1, stub_hooks.force_idle_calls, "force-IDLE fired once");
+    expect_no_pending(); /* §2.2: HELLO_ACK frees the window slot */
+    /* §2.2: latches and diagnostic counters are never cleared. */
+    expect_latches_untouched("resync counter survives");
+    TEST_ASSERT_EQUAL_UINT_MESSAGE(live_before, arlo_session_raw_motor_liveness(&session),
+                                   "diagnostic counters untouched by the handover");
+    TEST_ASSERT_EQUAL_INT_MESSAGE(ARLO_SESSION_READY, session.state, "stays READY");
+}
+
+/* E2d (§2.2): a failed HELLO (major mismatch) is a complete no-op — only
+ * the NACK, no HELLO_ACK, no hooks, the pending slot and all counters and
+ * latches untouched, and control does not transfer. */
+static void test_failed_hello_is_complete_noop(void) {
+    uint32_t live_before;
+    arlo_session_set_handover_hooks(&session, stub_decoder_flush, NULL, stub_force_idle, NULL);
+    seed_latches();
+    handle_hello(TEST_FW_MAJOR, 0U, 1);
+    handle_hello_from(7U, TEST_FW_MAJOR, 2U, 2); /* handover to client 7 */
+    TEST_ASSERT_EQUAL_UINT_MESSAGE(7U, arlo_session_controlling_client(&session),
+                                   "client 7 controls");
+    TEST_ASSERT_EQUAL_INT_MESSAGE(
+        ARLO_SESSION_UNHANDLED, arlo_session_handle(&session, ARLO_MSG_SET_MODE, 3, NULL, 0),
+        "command occupies the slot");
+    expect_pending(ARLO_MSG_SET_MODE, 3);
+    live_before = arlo_session_raw_motor_liveness(&session);
+    evt_n = 0;
+    memset(evt, 0, sizeof evt);
+    handle_hello((uint8_t)(TEST_FW_MAJOR + 1U), 9U, 4); /* major mismatch */
+    expect_nack(2, ARLO_MSG_HELLO, 4, ARLO_NACK_VERSION_MISMATCH);
+    TEST_ASSERT_EQUAL_UINT_MESSAGE(3, cap.count, "only the NACK after the HELLO_ACKs");
+    /* Event log holds only the NACK emission ('A'): no flush ('F') and no
+     * force-IDLE ('I') — and the hook counts still show just the one
+     * handover from client 7's HELLO above. */
+    TEST_ASSERT_EQUAL_STRING_MESSAGE("A", evt, "failed HELLO fires no hooks");
+    TEST_ASSERT_EQUAL_UINT_MESSAGE(1, stub_hooks.flush_calls, "no extra decoder flush");
+    TEST_ASSERT_EQUAL_UINT_MESSAGE(1, stub_hooks.force_idle_calls, "no extra force-IDLE");
+    expect_pending(ARLO_MSG_SET_MODE, 3); /* slot untouched: nothing changed */
+    expect_latches_untouched("resync counter survives");
+    TEST_ASSERT_EQUAL_UINT_MESSAGE(live_before, arlo_session_raw_motor_liveness(&session),
+                                   "diagnostic counters untouched");
+    TEST_ASSERT_EQUAL_UINT_MESSAGE(7U, arlo_session_controlling_client(&session),
+                                   "control does not transfer on a failed HELLO");
+    TEST_ASSERT_EQUAL_UINT_MESSAGE(2U, session.host_minor, "rejected HELLO not recorded");
+    TEST_ASSERT_EQUAL_INT_MESSAGE(ARLO_SESSION_READY, session.state, "stays READY");
+}
+
+/* E2d (C7): once a client controls, commands from any other client are
+ * NACK(BUSY) (err 7) — exactly one response, slot untouched — while the
+ * pre-HELLO gate still precedes BUSY in UNSYNC, PING stays answered, a late
+ * RAW_MOTOR is silently rejected, and unknown ids keep the §3.3 loud path. */
+static void test_non_controlling_client_busy(void) {
+    uint8_t pwm[4] = {0x00, 0x00, 0x00, 0x00};
+    /* UNSYNC: the pre-HELLO gate precedes the BUSY rule — NOT_READY, not
+     * BUSY, even though no client controls yet. */
+    TEST_ASSERT_EQUAL_INT_MESSAGE(
+        ARLO_SESSION_HANDLED,
+        arlo_session_handle_from(&session, 2U, ARLO_MSG_SET_MODE, 1, NULL, 0), "pre-HELLO gated");
+    expect_nack(0, ARLO_MSG_SET_MODE, 1, ARLO_NACK_NOT_READY);
+    /* Client 1 completes HELLO and becomes controlling. */
+    handle_hello_from(1U, TEST_FW_MAJOR, 0U, 2);
+    TEST_ASSERT_EQUAL_UINT_MESSAGE(1U, arlo_session_controlling_client(&session),
+                                   "client 1 controls");
+    /* A command from client 2 -> NACK(BUSY), not dispatched, slot free. */
+    TEST_ASSERT_EQUAL_INT_MESSAGE(
+        ARLO_SESSION_HANDLED,
+        arlo_session_handle_from(&session, 2U, ARLO_MSG_CMD_VEL, 3, NULL, 0), "BUSY handled");
+    expect_nack(2, ARLO_MSG_CMD_VEL, 3, ARLO_NACK_BUSY);
+    expect_no_pending();
+    /* PING is link liveness, not control: still answered (§2). */
+    handle_ping_from(2U, 55U, 4);
+    expect_pong(3, 55U);
+    /* A late RAW_MOTOR from a non-controlling client is rejected silently
+     * (§2.2 late-RAW rejection; B2: never ACK/NACK): no reply, no liveness. */
+    TEST_ASSERT_EQUAL_INT_MESSAGE(
+        ARLO_SESSION_HANDLED,
+        arlo_session_handle_from(&session, 2U, ARLO_MSG_RAW_MOTOR, 5, pwm, 4),
+        "late RAW_MOTOR consumed silently");
+    TEST_ASSERT_EQUAL_UINT_MESSAGE(4U, cap.count, "no reply to the rejected RAW_MOTOR");
+    TEST_ASSERT_EQUAL_UINT_MESSAGE(0, arlo_session_raw_motor_liveness(&session),
+                                   "rejected RAW_MOTOR does not feed liveness");
+    /* An unknown id from a non-controlling client keeps the §3.3 loud
+     * reject (it is not a command, so BUSY does not apply). */
+    TEST_ASSERT_EQUAL_INT_MESSAGE(
+        ARLO_SESSION_HANDLED, arlo_session_handle_from(&session, 2U, 0x7FU, 6, NULL, 0),
+        "unknown handled");
+    expect_nack(4, 0x7FU, 6, ARLO_NACK_UNKNOWN_MSG);
+    /* The controlling client's commands still pass through untouched. */
+    TEST_ASSERT_EQUAL_INT_MESSAGE(
+        ARLO_SESSION_UNHANDLED,
+        arlo_session_handle_from(&session, 1U, ARLO_MSG_SET_MODE, 7, NULL, 0),
+        "controlling client unaffected");
+    expect_pending(ARLO_MSG_SET_MODE, 7);
+}
+
+/* E2d (C7): a non-controlling client re-HELLOs and takes control — the
+ * handover effects fire, its commands are dispatched, and the previous
+ * controller is now BUSY-gated. */
+static void test_rehello_transfers_control(void) {
+    arlo_session_set_handover_hooks(&session, stub_decoder_flush, NULL, stub_force_idle, NULL);
+    seed_latches();
+    handle_hello_from(1U, TEST_FW_MAJOR, 0U, 1); /* client 1 controls */
+    TEST_ASSERT_EQUAL_INT_MESSAGE(
+        ARLO_SESSION_HANDLED,
+        arlo_session_handle_from(&session, 2U, ARLO_MSG_CMD_VEL, 2, NULL, 0), "client 2 blocked");
+    expect_nack(1, ARLO_MSG_CMD_VEL, 2, ARLO_NACK_BUSY);
+    evt_n = 0;
+    memset(evt, 0, sizeof evt);
+    handle_hello_from(2U, TEST_FW_MAJOR, 0U, 3); /* client 2 takes control */
+    expect_hello_ack(2, TEST_FW_MAJOR, 0U);
+    TEST_ASSERT_EQUAL_STRING_MESSAGE("AFI", evt, "transfer is a full §2.2 handover");
+    TEST_ASSERT_EQUAL_UINT_MESSAGE(1, stub_hooks.flush_calls, "decoder flush fired");
+    TEST_ASSERT_EQUAL_UINT_MESSAGE(1, stub_hooks.force_idle_calls, "force-IDLE fired");
+    expect_latches_untouched("resync counter survives the transfer");
+    TEST_ASSERT_EQUAL_UINT_MESSAGE(2U, arlo_session_controlling_client(&session),
+                                   "client 2 now controls");
+    /* Client 2's commands are dispatched normally. */
+    TEST_ASSERT_EQUAL_INT_MESSAGE(
+        ARLO_SESSION_UNHANDLED,
+        arlo_session_handle_from(&session, 2U, ARLO_MSG_SET_MODE, 4, NULL, 0),
+        "new controller dispatches");
+    expect_pending(ARLO_MSG_SET_MODE, 4);
+    /* The previous controller is now the non-controlling one: BUSY. */
+    TEST_ASSERT_EQUAL_INT_MESSAGE(
+        ARLO_SESSION_HANDLED,
+        arlo_session_handle_from(&session, 1U, ARLO_MSG_CMD_VEL, 5, NULL, 0), "old controller BUSY");
+    expect_nack(3, ARLO_MSG_CMD_VEL, 5, ARLO_NACK_BUSY);
+    expect_pending(ARLO_MSG_SET_MODE, 4); /* the reject did not disturb the slot */
+}
+
 /* E2b: §3.4 ACK-scope classifier over every assigned §4 id, plus
  * unassigned ids reporting UNKNOWN (the §3.3 NACK path). */
 typedef struct {
@@ -694,6 +950,10 @@ int main(void) {
     RUN_CASE(test_raw_motor_liveness_counter);
     RUN_CASE(test_never_acked_emit_nothing);
     RUN_CASE(test_nack_single_response_err_codes);
+    RUN_CASE(test_handover_ack_then_act);
+    RUN_CASE(test_failed_hello_is_complete_noop);
+    RUN_CASE(test_non_controlling_client_busy);
+    RUN_CASE(test_rehello_transfers_control);
     RUN_CASE(test_end_to_end_via_framing);
     return (int)UNITY_END();
 }

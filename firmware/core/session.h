@@ -2,7 +2,9 @@
  * protocol §2/§2.1, §3.4, §4 0x0 System class).
  *
  * Pure-C11 module: tracks the MCU-side session state UNSYNC -> READY and
- * answers the System-class session messages (HELLO 0x01, PING 0x03).
+ * answers the System-class session messages (HELLO 0x01, PING 0x03), the
+ * §2.2 repeated-HELLO control handover, and the §2 C7 controlling-client
+ * rule (bead workspace-x85.3.4, E2d).
  * Frames arrive already decoded (the framing reader, framing.h, validates
  * COBS + CRC and emits arlo_frame_t); replies leave as fully encoded wire
  * frames through the output sink, ready for the transport to write.
@@ -17,11 +19,38 @@
  *    NACK(NOT_READY) (err 10). PING is answered with PONG (t_ms echo) in
  *    both states (§2, §3.4: PONG is never ACKed).
  *
+ * Rules implemented here (§2.2, C7 — E2d):
+ *  - A successful HELLO after the first is a control handover: HELLO_ACK is
+ *    emitted FIRST, then the effects are applied (ACK-then-act): the window-1
+ *    slot is freed, the decoder-flush callback fires (the integrator wraps
+ *    arlo_framing_flush from framing.h — the §1.3 flush primitive), and the
+ *    force-IDLE callback fires (the mode/motor path wires it in E3; the RAW
+ *    watchdog disarm rides the forced-IDLE path, §3.2). Safety latches and
+ *    diagnostic counters are never touched here — the session does not own
+ *    them, and §2.2 forbids clearing them.
+ *  - Controlling client (C7): the session records the client id of the most
+ *    recent successful HELLO (control transfers atomically, one rule, no
+ *    client-identity comparison). Commands from a non-controlling client are
+ *    NACK(BUSY) (err 7) until they re-HELLO and become controlling; the
+ *    pre-HELLO gate (NOT_READY) still precedes this in UNSYNC, and the §3.3
+ *    unknown-id loud reject precedes it too. HELLO itself is never BUSY-gated
+ *    (it is the path to control) and PING stays answered in both states
+ *    (link liveness, §2). A late RAW_MOTOR from a non-controlling client is
+ *    rejected silently — consumed, no reply (B2: never ACK/NACK), and it
+ *    never feeds the liveness counter (§2.2 late-RAW rejection).
+ *  - A failed HELLO (major mismatch, or malformed body) is a complete no-op:
+ *    no handover effects, no slot free, no callbacks, nothing recorded.
+ *
+ * Client-id plumbing (minimal pure-C design, approved at the E2 split gate):
+ * arlo_session_handle_from() carries the per-frame client id; the original
+ * arlo_session_handle() is the single-client entry point that attributes the
+ * frame to the current controlling client, so the BUSY rule never fires
+ * there. Multi-client hosts (the bridge relay) use handle_from.
+ *
  * Scope boundaries (later beads extend this module cleanly):
- *  - First-HELLO only. The §2.2 repeated-HELLO handover side effects
- *    (forced IDLE, watchdog disarm, slot free, decoder flush) are E2d; a
- *    repeated successful HELLO here re-sends HELLO_ACK and changes nothing
- *    else — a failed HELLO changes nothing (§2.2), in every bead.
+ *  - The force-IDLE and decoder-flush callbacks are the session's only hooks
+ *    into mode state and the framing reader: wiring them (and the B6
+ *    telem.status_hz raise) is E3+.
  *  - Unknown msg_ids ARE NACK'd here (§3.3 NACK(UNKNOWN_MSG), E2b), in both
  *    UNSYNC and READY states: the session owns the §2 gate and the §3.3
  *    loud reject; the dispatcher never sees an unknown id.
@@ -99,6 +128,18 @@ typedef struct arlo_session_init {
  * must outlive it. */
 typedef void (*arlo_session_sink)(void *user, const uint8_t *frame, size_t frame_len);
 
+/* Client id sentinel: no client has completed a HELLO yet (initial value;
+ * every successful HELLO replaces it, C7). */
+#define ARLO_SESSION_NO_CLIENT 0xFFFFFFFFu
+
+/* §2.2 handover hooks (fired after HELLO_ACK, in this order):
+ *  - decoder_flush: flush any partially received frame from the framing
+ *    decoder (the integrator wraps arlo_framing_flush, §1.3/§2.2).
+ *  - force_idle: force the mode path to IDLE (zero PWM, relay off; the mode
+ *    owner applies it only if the mode is PID or RAW, §2.2; wired in E3). */
+typedef void (*arlo_session_decoder_flush_fn)(void *user);
+typedef void (*arlo_session_force_idle_fn)(void *user);
+
 /* Session state. Exposed so callers can embed or statically allocate it;
  * treat the identity fields as read-only after init. */
 typedef struct arlo_session {
@@ -124,23 +165,54 @@ typedef struct arlo_session {
      * once per RAW_MOTOR frame accepted in the READY state. Fire-and-forget:
      * RAW_MOTOR never emits a frame and never touches the pending slot. */
     uint32_t raw_motor_liveness;
+    /* E2d — controlling client token (§2 C7): the client id of the most
+     * recent successful HELLO. ARLO_SESSION_NO_CLIENT until the first one.
+     * Commands from any other client are NACK(BUSY) (err 7) until that
+     * client re-HELLOs and becomes controlling. */
+    uint32_t controlling_client;
+    /* E2d — §2.2 handover hooks (see arlo_session_decoder_flush_fn /
+     * arlo_session_force_idle_fn); NULL hooks are skipped. */
+    arlo_session_decoder_flush_fn decoder_flush;
+    void *decoder_flush_user;
+    arlo_session_force_idle_fn force_idle;
+    void *force_idle_user;
     arlo_session_sink sink;
     void *user;
 } arlo_session_t;
 
 /* Initialize (or reset) a session to UNSYNC with the given identity.
  * sink may be NULL to run the session as a pure state machine with no
- * frame delivery. */
+ * frame delivery. Handover hooks start unset (see
+ * arlo_session_set_handover_hooks). */
 void arlo_session_init(arlo_session_t *s, const arlo_session_init_t *id, arlo_session_sink sink,
                        void *user);
 
+/* Install the §2.2 handover hooks (decoder flush + force IDLE), fired after
+ * HELLO_ACK on every repeated successful HELLO. Either callback may be NULL
+ * to skip that effect; users are passed back verbatim. NULL session is a
+ * no-op. */
+void arlo_session_set_handover_hooks(arlo_session_t *s, arlo_session_decoder_flush_fn decoder_flush,
+                                      void *decoder_flush_user, arlo_session_force_idle_fn force_idle,
+                                      void *force_idle_user);
+
+/* Handle one decoded inbound frame attributed to client_id (§2 C7):
+ * a successful HELLO makes client_id the controlling client; commands from
+ * any other client are NACK(BUSY) (err 7) until they re-HELLO. See
+ * arlo_session_handle for the full contract. */
+arlo_session_result_t arlo_session_handle_from(arlo_session_t *s, uint32_t client_id, uint8_t msg_id,
+                                               uint8_t seq, const uint8_t *body, size_t body_len);
+
 /* Handle one decoded inbound frame — the (msg_id, seq, body) an
- * arlo_framing_t sink delivers. Returns ARLO_SESSION_HANDLED when the
- * session consumed the message (HELLO, PING, a pre-READY NACK(NOT_READY),
- * a §3.3 NACK(UNKNOWN_MSG) in either state, or a READY-state RAW_MOTOR —
+ * arlo_framing_t sink delivers. Single-client entry point: the frame is
+ * attributed to the current controlling client, so the C7 BUSY rule never
+ * fires here; multi-client hosts use arlo_session_handle_from.
+ * Returns ARLO_SESSION_HANDLED when the session consumed the message (HELLO,
+ * PING, a pre-READY NACK(NOT_READY), a READY-state NACK(BUSY), a §3.3
+ * NACK(UNKNOWN_MSG) in either state, or a READY-state RAW_MOTOR —
  * fire-and-forget, it only feeds the liveness counter, B2);
  * ARLO_SESSION_UNHANDLED when the dispatcher owns it (known non-session
- * commands once READY; ACKed-class ones occupy the pending slot first).
+ * commands once READY from the controlling client; ACKed-class ones occupy
+ * the pending slot first).
  * Null session/body arguments are UNHANDLED no-ops (body_len 0 is a
  * legitimate empty body). */
 arlo_session_result_t arlo_session_handle(arlo_session_t *s, uint8_t msg_id, uint8_t seq,
@@ -163,6 +235,11 @@ int arlo_session_pending(const arlo_session_t *s, uint8_t *msg_id, uint8_t *seq)
  * observable trace of RAW traffic for the watchdog owner (later beads).
  * Returns 0 for a NULL session. */
 uint32_t arlo_session_raw_motor_liveness(const arlo_session_t *s);
+
+/* Controlling client token (§2 C7): the client id of the most recent
+ * successful HELLO, or ARLO_SESSION_NO_CLIENT before the first one.
+ * Returns ARLO_SESSION_NO_CLIENT for a NULL session. */
+uint32_t arlo_session_controlling_client(const arlo_session_t *s);
 
 #ifdef __cplusplus
 }
