@@ -1,0 +1,27 @@
+{
+  "message": "RAW_MOTOR",
+  "msg_id": "0x34",
+  "vectors": [
+    {
+      "message": "RAW_MOTOR",
+      "seq": 23,
+      "fields": {
+        "pwm_l_us": 1600,
+        "pwm_r_us": 1400
+      },
+      "hex_payload": "341740067805da49",
+      "hex_wire": "09341740067805da4900"
+    },
+    {
+      "message": "RAW_MOTOR",
+      "note": "PWM layout bounds [1000, 2000] (\u00a76)",
+      "seq": 24,
+      "fields": {
+        "pwm_l_us": 1000,
+        "pwm_r_us": 2000
+      },
+      "hex_payload": "3418e803d007f31c",
+      "hex_wire": "093418e803d007f31c00"
+    }
+  ]
+}

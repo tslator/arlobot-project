@@ -1,0 +1,44 @@
+{
+  "message": "STATUS",
+  "msg_id": "0x20",
+  "vectors": [
+    {
+      "message": "STATUS",
+      "note": "flags cal_valid|pid_enabled; packet_number u16 max (\u00a75.1)",
+      "seq": 0,
+      "fields": {
+        "mode": 1,
+        "flags": 36,
+        "cmd_age_ms": 1000,
+        "v_cmd": 0.5,
+        "w_cmd": -0.25,
+        "v_meas": 0.4375,
+        "w_meas": -0.125,
+        "uptime_ms": 3600000,
+        "packet_number": 65535,
+        "resync_count": 3
+      },
+      "hex_payload": "2000012400e8030000003f000080be0000e03e000000be80ee3600ffff03006d54",
+      "hex_wire": "022003012403e8030101023f010380be0103e03e010105be80ee3604ffff03036d5400"
+    },
+    {
+      "message": "STATUS",
+      "note": "RAW mode, zeroed fields, uptime_ms u32 wrap boundary",
+      "seq": 0,
+      "fields": {
+        "mode": 2,
+        "flags": 0,
+        "cmd_age_ms": 0,
+        "v_cmd": 0.0,
+        "w_cmd": 0.0,
+        "v_meas": 0.0,
+        "w_meas": 0.0,
+        "uptime_ms": 4294967295,
+        "packet_number": 0,
+        "resync_count": 0
+      },
+      "hex_payload": "2000020000000000000000000000000000000000000000ffffffff00000000dbc9",
+      "hex_wire": "022002020101010101010101010101010101010101010105ffffffff01010103dbc900"
+    }
+  ]
+}

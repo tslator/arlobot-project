@@ -1,0 +1,29 @@
+{
+  "message": "HELLO",
+  "msg_id": "0x01",
+  "vectors": [
+    {
+      "message": "HELLO",
+      "seq": 1,
+      "fields": {
+        "major": 1,
+        "minor": 0,
+        "host_id": "arlobot-host-A01"
+      },
+      "hex_payload": "0101010061726c6f626f742d686f73742d41303115c4",
+      "hex_wire": "040101011361726c6f626f742d686f73742d41303115c400"
+    },
+    {
+      "message": "HELLO",
+      "note": "zero major + u8-max minor probe (pre-HELLO path, \u00a72)",
+      "seq": 2,
+      "fields": {
+        "major": 0,
+        "minor": 9,
+        "host_id": "0123456789abcdef"
+      },
+      "hex_payload": "01020009303132333435363738396162636465664310",
+      "hex_wire": "030102140930313233343536373839616263646566431000"
+    }
+  ]
+}

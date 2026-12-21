@@ -1,0 +1,15 @@
+{
+  "message": "ESTOP_CLEAR",
+  "msg_id": "0x13",
+  "vectors": [
+    {
+      "message": "ESTOP_CLEAR",
+      "seq": 12,
+      "fields": {
+        "magic": 1398034256
+      },
+      "hex_payload": "130c504f545315bd",
+      "hex_wire": "09130c504f545315bd00"
+    }
+  ]
+}

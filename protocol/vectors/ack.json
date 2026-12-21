@@ -1,0 +1,16 @@
+{
+  "message": "ACK",
+  "msg_id": "0x06",
+  "vectors": [
+    {
+      "message": "ACK",
+      "seq": 0,
+      "fields": {
+        "ref_id": 16,
+        "ref_seq": 42
+      },
+      "hex_payload": "0600102a0225",
+      "hex_wire": "020605102a022500"
+    }
+  ]
+}

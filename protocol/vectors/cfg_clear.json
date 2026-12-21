@@ -1,0 +1,15 @@
+{
+  "message": "CFG_CLEAR",
+  "msg_id": "0x45",
+  "vectors": [
+    {
+      "message": "CFG_CLEAR",
+      "seq": 35,
+      "fields": {
+        "magic": 1128679235
+      },
+      "hex_payload": "452343474643d773",
+      "hex_wire": "09452343474643d77300"
+    }
+  ]
+}

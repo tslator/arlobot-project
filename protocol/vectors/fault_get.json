@@ -1,0 +1,13 @@
+{
+  "message": "FAULT_GET",
+  "msg_id": "0x51",
+  "vectors": [
+    {
+      "message": "FAULT_GET",
+      "seq": 36,
+      "fields": {},
+      "hex_payload": "51246744",
+      "hex_wire": "055124674400"
+    }
+  ]
+}

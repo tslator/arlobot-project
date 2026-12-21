@@ -1,0 +1,13 @@
+{
+  "message": "CAL_GET_TABLE",
+  "msg_id": "0x30",
+  "vectors": [
+    {
+      "message": "CAL_GET_TABLE",
+      "seq": 20,
+      "fields": {},
+      "hex_payload": "30142f4a",
+      "hex_wire": "0530142f4a00"
+    }
+  ]
+}

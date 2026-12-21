@@ -1,0 +1,16 @@
+{
+  "message": "CFG_SET",
+  "msg_id": "0x42",
+  "vectors": [
+    {
+      "message": "CFG_SET",
+      "seq": 32,
+      "fields": {
+        "key": 768,
+        "value": 1.0
+      },
+      "hex_payload": "422000030000803f4814",
+      "hex_wire": "03422002030105803f481400"
+    }
+  ]
+}

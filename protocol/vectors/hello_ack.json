@@ -1,0 +1,25 @@
+{
+  "message": "HELLO_ACK",
+  "msg_id": "0x02",
+  "vectors": [
+    {
+      "message": "HELLO_ACK",
+      "note": "all three caps bits set (\u00a74)",
+      "seq": 0,
+      "fields": {
+        "major": 1,
+        "minor": 0,
+        "fw_maj": 0,
+        "fw_min": 3,
+        "fw_patch": 7,
+        "board_id": 2864434397,
+        "caps": 7,
+        "max_sample_hz": 100,
+        "git_hash": "deadbeef",
+        "build_date": 20261221
+      },
+      "hex_payload": "02000100000307ddccbbaa070064646561646265656665293501432e",
+      "hex_wire": "0202020101080307ddccbbaa071064646561646265656665293501432e00"
+    }
+  ]
+}

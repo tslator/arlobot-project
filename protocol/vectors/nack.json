@@ -1,0 +1,18 @@
+{
+  "message": "NACK",
+  "msg_id": "0x07",
+  "vectors": [
+    {
+      "message": "NACK",
+      "note": "err_code 3 = WRONG_MODE (\u00a75.3)",
+      "seq": 0,
+      "fields": {
+        "ref_id": 17,
+        "ref_seq": 200,
+        "err_code": 3
+      },
+      "hex_payload": "070011c80315ad",
+      "hex_wire": "02070611c80315ad00"
+    }
+  ]
+}

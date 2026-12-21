@@ -1,0 +1,199 @@
+{
+  "description": "Golden conformance vectors generated from protocol/spec.yaml by arlobot_codegen (repo-plan-v0 \u00a72). Case format: {message, seq, fields, hex_payload (pre-COBS, incl. crc16), hex_wire (COBS+delimiter)}. Negative cases land in P3b.",
+  "files": [
+    {
+      "file": "hello.json",
+      "message": "HELLO",
+      "msg_id": "0x01",
+      "vectors": 2
+    },
+    {
+      "file": "hello_ack.json",
+      "message": "HELLO_ACK",
+      "msg_id": "0x02",
+      "vectors": 1
+    },
+    {
+      "file": "ping.json",
+      "message": "PING",
+      "msg_id": "0x03",
+      "vectors": 2
+    },
+    {
+      "file": "pong.json",
+      "message": "PONG",
+      "msg_id": "0x04",
+      "vectors": 1
+    },
+    {
+      "file": "ack.json",
+      "message": "ACK",
+      "msg_id": "0x06",
+      "vectors": 1
+    },
+    {
+      "file": "nack.json",
+      "message": "NACK",
+      "msg_id": "0x07",
+      "vectors": 1
+    },
+    {
+      "file": "reset.json",
+      "message": "RESET",
+      "msg_id": "0x08",
+      "vectors": 1
+    },
+    {
+      "file": "nvm_erase.json",
+      "message": "NVM_ERASE",
+      "msg_id": "0x09",
+      "vectors": 1
+    },
+    {
+      "file": "cmd_vel.json",
+      "message": "CMD_VEL",
+      "msg_id": "0x10",
+      "vectors": 2
+    },
+    {
+      "file": "set_mode.json",
+      "message": "SET_MODE",
+      "msg_id": "0x11",
+      "vectors": 2
+    },
+    {
+      "file": "estop.json",
+      "message": "ESTOP",
+      "msg_id": "0x12",
+      "vectors": 1
+    },
+    {
+      "file": "estop_clear.json",
+      "message": "ESTOP_CLEAR",
+      "msg_id": "0x13",
+      "vectors": 1
+    },
+    {
+      "file": "odom_clear.json",
+      "message": "ODOM_CLEAR",
+      "msg_id": "0x14",
+      "vectors": 1
+    },
+    {
+      "file": "enc_clear.json",
+      "message": "ENC_CLEAR",
+      "msg_id": "0x15",
+      "vectors": 1
+    },
+    {
+      "file": "status.json",
+      "message": "STATUS",
+      "msg_id": "0x20",
+      "vectors": 2
+    },
+    {
+      "file": "odom.json",
+      "message": "ODOM",
+      "msg_id": "0x21",
+      "vectors": 2
+    },
+    {
+      "file": "encoders.json",
+      "message": "ENCODERS",
+      "msg_id": "0x22",
+      "vectors": 1
+    },
+    {
+      "file": "sample.json",
+      "message": "SAMPLE",
+      "msg_id": "0x23",
+      "vectors": 2
+    },
+    {
+      "file": "cal_get_table.json",
+      "message": "CAL_GET_TABLE",
+      "msg_id": "0x30",
+      "vectors": 1
+    },
+    {
+      "file": "cal_table.json",
+      "message": "CAL_TABLE",
+      "msg_id": "0x31",
+      "vectors": 2
+    },
+    {
+      "file": "cal_write_table.json",
+      "message": "CAL_WRITE_TABLE",
+      "msg_id": "0x32",
+      "vectors": 1
+    },
+    {
+      "file": "cal_clear.json",
+      "message": "CAL_CLEAR",
+      "msg_id": "0x33",
+      "vectors": 1
+    },
+    {
+      "file": "raw_motor.json",
+      "message": "RAW_MOTOR",
+      "msg_id": "0x34",
+      "vectors": 2
+    },
+    {
+      "file": "cfg_get.json",
+      "message": "CFG_GET",
+      "msg_id": "0x40",
+      "vectors": 2
+    },
+    {
+      "file": "cfg_snapshot.json",
+      "message": "CFG_SNAPSHOT",
+      "msg_id": "0x41",
+      "vectors": 2
+    },
+    {
+      "file": "cfg_set.json",
+      "message": "CFG_SET",
+      "msg_id": "0x42",
+      "vectors": 1
+    },
+    {
+      "file": "cfg_save.json",
+      "message": "CFG_SAVE",
+      "msg_id": "0x43",
+      "vectors": 1
+    },
+    {
+      "file": "cfg_load.json",
+      "message": "CFG_LOAD",
+      "msg_id": "0x44",
+      "vectors": 1
+    },
+    {
+      "file": "cfg_clear.json",
+      "message": "CFG_CLEAR",
+      "msg_id": "0x45",
+      "vectors": 1
+    },
+    {
+      "file": "fault.json",
+      "message": "FAULT",
+      "msg_id": "0x50",
+      "vectors": 2
+    },
+    {
+      "file": "fault_get.json",
+      "message": "FAULT_GET",
+      "msg_id": "0x51",
+      "vectors": 1
+    },
+    {
+      "file": "envelope_edge.json",
+      "message": null,
+      "msg_id": null,
+      "vectors": 6
+    }
+  ],
+  "message_count": 31,
+  "total_vectors": 49
+}

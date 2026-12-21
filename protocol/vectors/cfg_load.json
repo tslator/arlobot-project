@@ -1,0 +1,15 @@
+{
+  "message": "CFG_LOAD",
+  "msg_id": "0x44",
+  "vectors": [
+    {
+      "message": "CFG_LOAD",
+      "seq": 34,
+      "fields": {
+        "magic": 1128679244
+      },
+      "hex_payload": "44224c474643c848",
+      "hex_wire": "0944224c474643c84800"
+    }
+  ]
+}

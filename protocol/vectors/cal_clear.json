@@ -1,0 +1,15 @@
+{
+  "message": "CAL_CLEAR",
+  "msg_id": "0x33",
+  "vectors": [
+    {
+      "message": "CAL_CLEAR",
+      "seq": 22,
+      "fields": {
+        "magic": 1128352816
+      },
+      "hex_payload": "3316304c4143dc24",
+      "hex_wire": "093316304c4143dc2400"
+    }
+  ]
+}

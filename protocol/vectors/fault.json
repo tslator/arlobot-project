@@ -1,0 +1,37 @@
+{
+  "message": "FAULT",
+  "msg_id": "0x50",
+  "vectors": [
+    {
+      "message": "FAULT",
+      "seq": 0,
+      "fields": {
+        "active_mask": 3,
+        "latched_mask": 3,
+        "event_count": 7,
+        "near_miss_count": 2,
+        "enc_spike_count": 1,
+        "cmd_reject_count": 0,
+        "t_ms": 42424242
+      },
+      "hex_payload": "5000030003000700020001000000b25787029ddd",
+      "hex_wire": "025002030203020702020201010107b25787029ddd00"
+    },
+    {
+      "message": "FAULT",
+      "note": "u16 all-ones boundary on masks and counters",
+      "seq": 0,
+      "fields": {
+        "active_mask": 65535,
+        "latched_mask": 65535,
+        "event_count": 65535,
+        "near_miss_count": 65535,
+        "enc_spike_count": 65535,
+        "cmd_reject_count": 65535,
+        "t_ms": 0
+      },
+      "hex_payload": "5000ffffffffffffffffffffffff0000000045d5",
+      "hex_wire": "02500dffffffffffffffffffffffff0101010345d500"
+    }
+  ]
+}

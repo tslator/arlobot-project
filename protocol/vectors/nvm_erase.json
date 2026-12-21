@@ -1,0 +1,15 @@
+{
+  "message": "NVM_ERASE",
+  "msg_id": "0x09",
+  "vectors": [
+    {
+      "message": "NVM_ERASE",
+      "seq": 6,
+      "fields": {
+        "magic": 3237998080
+      },
+      "hex_payload": "090600eeffc0f4ea",
+      "hex_wire": "03090606eeffc0f4ea00"
+    }
+  ]
+}

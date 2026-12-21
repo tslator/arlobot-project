@@ -1,0 +1,25 @@
+{
+  "message": "PING",
+  "msg_id": "0x03",
+  "vectors": [
+    {
+      "message": "PING",
+      "seq": 3,
+      "fields": {
+        "t_ms": 123456789
+      },
+      "hex_payload": "030315cd5b07c44f",
+      "hex_wire": "09030315cd5b07c44f00"
+    },
+    {
+      "message": "PING",
+      "note": "t_ms boundary 0",
+      "seq": 4,
+      "fields": {
+        "t_ms": 0
+      },
+      "hex_payload": "030400000000f649",
+      "hex_wire": "03030401010103f64900"
+    }
+  ]
+}

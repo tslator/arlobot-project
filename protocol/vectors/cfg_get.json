@@ -1,0 +1,25 @@
+{
+  "message": "CFG_GET",
+  "msg_id": "0x40",
+  "vectors": [
+    {
+      "message": "CFG_GET",
+      "seq": 30,
+      "fields": {
+        "key": 256
+      },
+      "hex_payload": "401e00011fa2",
+      "hex_wire": "03401e04011fa200"
+    },
+    {
+      "message": "CFG_GET",
+      "note": "0xFFFF = full snapshot request (\u00a74)",
+      "seq": 31,
+      "fields": {
+        "key": 65535
+      },
+      "hex_payload": "401fffff0198",
+      "hex_wire": "07401fffff019800"
+    }
+  ]
+}

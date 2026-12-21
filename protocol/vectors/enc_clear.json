@@ -1,0 +1,13 @@
+{
+  "message": "ENC_CLEAR",
+  "msg_id": "0x15",
+  "vectors": [
+    {
+      "message": "ENC_CLEAR",
+      "seq": 14,
+      "fields": {},
+      "hex_payload": "150e4700",
+      "hex_wire": "04150e470100"
+    }
+  ]
+}

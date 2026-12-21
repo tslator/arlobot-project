@@ -1,0 +1,15 @@
+{
+  "message": "RESET",
+  "msg_id": "0x08",
+  "vectors": [
+    {
+      "message": "RESET",
+      "seq": 5,
+      "fields": {
+        "magic": 3735928559
+      },
+      "hex_payload": "0805efbeadde6ed4",
+      "hex_wire": "090805efbeadde6ed400"
+    }
+  ]
+}

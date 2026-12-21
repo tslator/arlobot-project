@@ -1,0 +1,13 @@
+{
+  "message": "ESTOP",
+  "msg_id": "0x12",
+  "vectors": [
+    {
+      "message": "ESTOP",
+      "seq": 11,
+      "fields": {},
+      "hex_payload": "120b75c9",
+      "hex_wire": "05120b75c900"
+    }
+  ]
+}

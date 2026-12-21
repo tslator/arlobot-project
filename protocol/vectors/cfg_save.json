@@ -1,0 +1,15 @@
+{
+  "message": "CFG_SAVE",
+  "msg_id": "0x43",
+  "vectors": [
+    {
+      "message": "CFG_SAVE",
+      "seq": 33,
+      "fields": {
+        "magic": 1128679251
+      },
+      "hex_payload": "43215347464312a1",
+      "hex_wire": "0943215347464312a100"
+    }
+  ]
+}

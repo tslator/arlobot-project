@@ -1,0 +1,26 @@
+{
+  "message": "SET_MODE",
+  "msg_id": "0x11",
+  "vectors": [
+    {
+      "message": "SET_MODE",
+      "note": "PID (\u00a75.2)",
+      "seq": 9,
+      "fields": {
+        "mode": 1
+      },
+      "hex_payload": "1109017612",
+      "hex_wire": "06110901761200"
+    },
+    {
+      "message": "SET_MODE",
+      "note": "RAW (\u00a75.2)",
+      "seq": 10,
+      "fields": {
+        "mode": 2
+      },
+      "hex_payload": "110a024677",
+      "hex_wire": "06110a02467700"
+    }
+  ]
+}

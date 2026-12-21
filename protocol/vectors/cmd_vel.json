@@ -1,0 +1,27 @@
+{
+  "message": "CMD_VEL",
+  "msg_id": "0x10",
+  "vectors": [
+    {
+      "message": "CMD_VEL",
+      "seq": 7,
+      "fields": {
+        "v_m_s": 0.5,
+        "w_rad_s": -0.25
+      },
+      "hex_payload": "10070000003f000080be9ef0",
+      "hex_wire": "0310070101023f010580be9ef000"
+    },
+    {
+      "message": "CMD_VEL",
+      "note": "safety-v0 \u00a77 ROM caps: lim.v_max 2.0, lim.w_max 6.0",
+      "seq": 8,
+      "fields": {
+        "v_m_s": 2.0,
+        "w_rad_s": 6.0
+      },
+      "hex_payload": "1008000000400000c040a813",
+      "hex_wire": "031008010102400105c040a81300"
+    }
+  ]
+}

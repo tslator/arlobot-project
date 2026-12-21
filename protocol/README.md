@@ -18,8 +18,10 @@ that the frozen docs do not ground.
    ```
 
    Outputs: `protocol/DESIGN.md`, `firmware/gen/arlobot_codec.{h,c}`,
-   `host/src/arlobot/gen/codec.py`. All are committed (repo-plan-v0 D10);
-   never hand-edit them.
+   `host/src/arlobot/gen/codec.py`, and `protocol/vectors/*.json` (golden
+   conformance vectors: one file per message, `envelope_edge.json` for the
+   seq-wrap and CRC-placement pairs, `index.json` as manifest). All are
+   committed (repo-plan-v0 D10); never hand-edit them.
 
 ## The regen-diff gate
 
@@ -33,4 +35,6 @@ result.
 
 - Frozen protocol spec: [`docs/specs/arlobot-protocol-v0.md`](../docs/specs/arlobot-protocol-v0.md)
 - Generated human-readable reference: [`DESIGN.md`](DESIGN.md)
+- Generated golden vectors: [`vectors/`](vectors/) (replayed by the P3b
+  parity tests in `firmware/test/` and `host/tests/`)
 - Generator source: [`codegen/src/arlobot_codegen/`](codegen/src/arlobot_codegen/)

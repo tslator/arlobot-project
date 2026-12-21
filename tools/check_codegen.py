@@ -1,20 +1,24 @@
 #!/usr/bin/env python3
-"""check_codegen.py — codegen regen-diff checker (bead workspace-vbx.3.3).
+"""check_codegen.py — codegen regen-diff checker (beads workspace-vbx.3.3,
+workspace-vbx.4.1).
 
-Repo-plan-v0 §3.3 step 1 / §7 P2 / D10: the four committed codegen outputs
-(protocol/DESIGN.md, firmware/gen/arlobot_codec.{h,c},
-host/src/arlobot/gen/codec.py) must always match what
-`python -m arlobot_codegen` produces from protocol/spec.yaml.
+Repo-plan-v0 §3.3 step 1 / §7 P2 / D10: every committed codegen output —
+protocol/DESIGN.md, firmware/gen/arlobot_codec.{h,c},
+host/src/arlobot/gen/codec.py, and the protocol/vectors/*.json golden
+vectors (P3a) — must always match what `python -m arlobot_codegen` produces
+from protocol/spec.yaml.
 
 Checks, in order:
 
   1. Regenerate ALL declared outputs twice into throwaway temp dirs
      (reuses the arlobot_codegen package API; the committed tree is never
      touched, so this works on uncommitted working-tree files — no git).
-  2. Double-run determinism: the two temp renders must be byte-identical.
-  3. Regen-diff: each temp render must be byte-identical to its committed
+  2. Double-run determinism: the two temp renders must contain the same
+     file set and be byte-identical file by file.
+  3. Regen-diff: each generated file must be byte-identical to its committed
      path; a missing, stale, or hand-edited output fails with a per-file
-     unified diff.
+     unified diff. The comparison walks the whole generated tree, so every
+     single-file and multi-file output (protocol/vectors/) is gated.
 
 Exit 0 = everything in sync. Nonzero = determinism break or drift.
 
@@ -35,8 +39,8 @@ import sys
 import tempfile
 from pathlib import Path
 
-# Reuse the generator as a library (same OUTPUTS table the CLI drives).
-from arlobot_codegen.__main__ import OUTPUTS
+# Reuse the generator as a library (same tables the CLI drives).
+from arlobot_codegen.__main__ import MULTI_OUTPUTS, OUTPUTS
 from arlobot_codegen.__main__ import main as codegen_main
 
 DEFAULT_REPO_ROOT = Path(__file__).resolve().parents[1]
@@ -56,6 +60,15 @@ def render_into(repo_root: Path, out_dir: Path) -> int:
     # The CLI prints one line per output; capture it so checker output stays clean.
     with contextlib.redirect_stdout(io.StringIO()):
         return codegen_main([str(out_dir)])
+
+
+def generated_files(run_dir: Path) -> dict[str, Path]:
+    """Every file a render produced, repo-root-relative (spec copy excluded)."""
+    return {
+        str(path.relative_to(run_dir)): path
+        for path in sorted(run_dir.rglob("*"))
+        if path.is_file() and str(path.relative_to(run_dir)) != "protocol/spec.yaml"
+    }
 
 
 def read_text(path: Path) -> str:
@@ -110,12 +123,19 @@ def main(argv: list[str] | None = None) -> int:
                 )
                 return 1
 
-        # Check 1: double-run determinism (P2 acceptance).
+        files_a = generated_files(run_a)
+        files_b = generated_files(run_b)
+
+        # Sanity: every declared single-file output was actually produced.
         for rel_path, _render in OUTPUTS:
-            gen_a = run_a / rel_path
-            gen_b = run_b / rel_path
-            if not gen_a.is_file() or not gen_b.is_file():
+            if rel_path not in files_a:
                 failures.append(f"{rel_path}: codegen did not produce this output")
+
+        # Check 1: double-run determinism (P2 acceptance), whole tree.
+        for rel_path in sorted(set(files_a) | set(files_b)):
+            gen_a, gen_b = files_a.get(rel_path), files_b.get(rel_path)
+            if gen_a is None or gen_b is None:
+                failures.append(f"{rel_path}: produced by only one of the two runs")
                 continue
             if gen_a.read_bytes() != gen_b.read_bytes():
                 failures.append(f"{rel_path}: double-run NOT byte-identical")
@@ -127,11 +147,8 @@ def main(argv: list[str] | None = None) -> int:
                 )
 
         # Check 2: regen-diff against the committed working-tree files (D10).
-        for rel_path, _render in OUTPUTS:
-            gen = run_a / rel_path
+        for rel_path, gen in sorted(files_a.items()):
             committed = repo_root / rel_path
-            if not gen.is_file():
-                continue  # already reported by the determinism pass
             if not committed.is_file():
                 failures.append(
                     f"{rel_path}: committed file missing (run the generator)"
@@ -158,8 +175,11 @@ def main(argv: list[str] | None = None) -> int:
         return 1
 
     print(
-        f"check_codegen: OK — {len(OUTPUTS)} outputs regenerate byte-identically "
-        "and match the committed files (double-run deterministic)."
+        f"check_codegen: OK — {len(files_a)} generated files "
+        f"({len(OUTPUTS)} single-file outputs + "
+        f"{len(MULTI_OUTPUTS)} multi-file output set(s), including "
+        "protocol/vectors/) regenerate byte-identically and match the "
+        "committed files (double-run deterministic)."
     )
     return 0
 

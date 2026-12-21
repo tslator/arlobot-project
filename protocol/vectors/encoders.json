@@ -1,0 +1,19 @@
+{
+  "message": "ENCODERS",
+  "msg_id": "0x22",
+  "vectors": [
+    {
+      "message": "ENCODERS",
+      "seq": 0,
+      "fields": {
+        "enc_l": -1000,
+        "enc_r": 1000,
+        "cps_l": -5000,
+        "cps_r": 5000,
+        "t_ms": 55555555
+      },
+      "hex_payload": "220018fcffffe803000078ecffff88130000e3b54f039997",
+      "hex_wire": "02220718fcffffe803010778ecffff88130107e3b54f03999700"
+    }
+  ]
+}

@@ -1,0 +1,104 @@
+{
+  "file": "envelope_edge",
+  "description": "Envelope edge vectors: seq wrap (0xFF -> 0x00) and CRC placement pairs (body-byte pair, seq-only pair).",
+  "groups": [
+    {
+      "group": "seq_wrap",
+      "description": "seq is a free-running u8 counter for host commands (\u00a71.2): 0xFF is followed by 0x00. Same message and fields throughout.",
+      "cases": [
+        {
+          "message": "CMD_VEL",
+          "note": "last seq before the wrap",
+          "seq": 255,
+          "fields": {
+            "v_m_s": 0.5,
+            "w_rad_s": -0.25
+          },
+          "hex_payload": "10ff0000003f000080be08cd",
+          "hex_wire": "0310ff0101023f010580be08cd00"
+        },
+        {
+          "message": "CMD_VEL",
+          "note": "first seq after the wrap",
+          "seq": 0,
+          "fields": {
+            "v_m_s": 0.5,
+            "w_rad_s": -0.25
+          },
+          "hex_payload": "10000000003f000080be3541",
+          "hex_wire": "0210010101023f010580be354100"
+        }
+      ]
+    },
+    {
+      "group": "crc_body_byte_pair",
+      "description": "Two frames identical except one body byte (STATUS.cmd_age_ms 1000 vs 1001): the crc16 in the last two pre-COBS bytes changes.",
+      "cases": [
+        {
+          "message": "STATUS",
+          "note": "pair member A (cmd_age_ms = 1000)",
+          "seq": 0,
+          "fields": {
+            "mode": 1,
+            "flags": 36,
+            "cmd_age_ms": 1000,
+            "v_cmd": 0.5,
+            "w_cmd": -0.25,
+            "v_meas": 0.4375,
+            "w_meas": -0.125,
+            "uptime_ms": 3600000,
+            "packet_number": 1,
+            "resync_count": 0
+          },
+          "hex_payload": "2000012400e8030000003f000080be0000e03e000000be80ee3600010000004af3",
+          "hex_wire": "022003012403e8030101023f010380be0103e03e010105be80ee3602010101034af300"
+        },
+        {
+          "message": "STATUS",
+          "note": "pair member B (cmd_age_ms = 1001): crc differs",
+          "seq": 0,
+          "fields": {
+            "mode": 1,
+            "flags": 36,
+            "cmd_age_ms": 1001,
+            "v_cmd": 0.5,
+            "w_cmd": -0.25,
+            "v_meas": 0.4375,
+            "w_meas": -0.125,
+            "uptime_ms": 3600000,
+            "packet_number": 1,
+            "resync_count": 0
+          },
+          "hex_payload": "2000012400e9030000003f000080be0000e03e000000be80ee3600010000002b5f",
+          "hex_wire": "022003012403e9030101023f010380be0103e03e010105be80ee3602010101032b5f00"
+        }
+      ]
+    },
+    {
+      "group": "crc_seq_pair",
+      "description": "Same message and fields, only seq differs (100 vs 101): the body bytes are identical but crc16 covers msg_id|seq|body (\u00a71.2).",
+      "cases": [
+        {
+          "message": "PING",
+          "note": "pair member A (seq = 100)",
+          "seq": 100,
+          "fields": {
+            "t_ms": 4242
+          },
+          "hex_payload": "036492100000be38",
+          "hex_wire": "05036492100103be3800"
+        },
+        {
+          "message": "PING",
+          "note": "pair member B (seq = 101): crc differs",
+          "seq": 101,
+          "fields": {
+            "t_ms": 4242
+          },
+          "hex_payload": "036592100000ef92",
+          "hex_wire": "05036592100103ef9200"
+        }
+      ]
+    }
+  ]
+}

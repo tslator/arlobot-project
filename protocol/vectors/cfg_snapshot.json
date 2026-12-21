@@ -1,0 +1,27 @@
+{
+  "message": "CFG_SNAPSHOT",
+  "msg_id": "0x41",
+  "vectors": [
+    {
+      "message": "CFG_SNAPSHOT",
+      "seq": 0,
+      "fields": {
+        "key": 256,
+        "value": 2.950000047683716
+      },
+      "hex_payload": "41000001cdcc3c40e4fb",
+      "hex_wire": "0241010801cdcc3c40e4fb00"
+    },
+    {
+      "message": "CFG_SNAPSHOT",
+      "note": "snapshot terminator frame (key 0xFFFF, \u00a74)",
+      "seq": 0,
+      "fields": {
+        "key": 65535,
+        "value": 0.0
+      },
+      "hex_payload": "4100ffff000000002d8e",
+      "hex_wire": "024103ffff010101032d8e00"
+    }
+  ]
+}

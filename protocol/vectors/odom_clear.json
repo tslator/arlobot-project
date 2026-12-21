@@ -1,0 +1,13 @@
+{
+  "message": "ODOM_CLEAR",
+  "msg_id": "0x14",
+  "vectors": [
+    {
+      "message": "ODOM_CLEAR",
+      "seq": 13,
+      "fields": {},
+      "hex_payload": "140d1503",
+      "hex_wire": "05140d150300"
+    }
+  ]
+}
