@@ -1,7 +1,9 @@
 /* modectl.c — mode FSM core + estop latch (bead workspace-x85.4.1,
  * protocol §5.2/§5.3, safety-v0 §3/§8) + RAW two-step arm, RAW watchdog
- * and settle hold (bead workspace-x85.4.2, sim cases S2/S12/S13). See
- * modectl.h for the rule summary and scope boundaries.
+ * and settle hold (bead workspace-x85.4.2, sim cases S2/S12/S13) + PID
+ * CMD_VEL 2 s timeout with the injectable ramp-to-zero stub (bead
+ * workspace-x85.4.3.1, §3.2/§5.2, sim case S1). See modectl.h for the
+ * rule summary and scope boundaries.
  *
  * Pure C11: codec calls only (arlo_* from gen/arlobot_codec.h), no libc
  * beyond string, no ports/ dependency. Outputs are observable state
@@ -45,6 +47,14 @@ void arlo_modectl_set_mode_hooks(arlo_modectl_t *m, arlo_modectl_mode_hook_fn on
     m->on_mode_entry_user = on_entry_user;
     m->on_mode_exit = on_exit;
     m->on_mode_exit_user = on_exit_user;
+}
+
+void arlo_modectl_set_ramp_to_zero(arlo_modectl_t *m, arlo_modectl_ramp_fn fn, void *user) {
+    if (m == NULL) {
+        return;
+    }
+    m->ramp_to_zero = fn;
+    m->ramp_to_zero_user = user;
 }
 
 void arlo_modectl_set_estop_latched(arlo_modectl_t *m, unsigned latched) {
@@ -140,6 +150,16 @@ static void clear_raw_substate(arlo_modectl_t *m) {
     m->pwm_r_req_us = 0;
 }
 
+/* Clear the PID CMD_VEL timeout bookkeeping (E3c-i): the timeout is
+ * armed only by an accepted CMD_VEL in PID, so leaving PID always
+ * disarms it (and a fresh entry starts clean). */
+static void clear_pid_substate(arlo_modectl_t *m) {
+    m->pid_cmd_active = 0U;
+    m->pid_ramping = 0U;
+    m->cmd_timeout_active = 0U;
+    m->pid_last_cmd_ms = 0U;
+}
+
 /* Drop to IDLE: exit hook for the active mode being left (IDLE never
  * fires), relay cut, PWM centered. Shared by SET_MODE(IDLE), ESTOP,
  * force-IDLE, and the RAW-watchdog auto-exit. */
@@ -152,6 +172,7 @@ static void exit_to_idle(arlo_modectl_t *m) {
     m->mode = ARLO_MODE_IDLE;
     m->relay_on = 0U;
     clear_raw_substate(m);
+    clear_pid_substate(m);
     zero_pwm(m);
 }
 
@@ -228,6 +249,10 @@ arlo_modectl_result_t arlo_modectl_command(arlo_modectl_t *m, uint8_t msg_id, ui
         m->settle_hold = 1U;
         m->relay_on_ms = m->last_tick_ms;
         m->raw_expired = 0U;
+        /* Defensive: the timeout bookkeeping is already clear on every
+         * exit_to_idle; a fresh entry starts disarmed until the first
+         * accepted CMD_VEL arms it (E3c-i). */
+        clear_pid_substate(m);
         if (f.mode == ARLO_MODE_RAW) {
             /* Two-step arm: entry only arms; the first nonzero
              * RAW_MOTOR energizes (§5.2). The watchdog runs from entry
@@ -287,9 +312,15 @@ arlo_modectl_result_t arlo_modectl_command(arlo_modectl_t *m, uint8_t msg_id, ui
             emit_nack(m, msg_id, seq, ARLO_NACK_BAD_PAYLOAD);
             return ARLO_MODECTL_REJECTED;
         }
-        /* Accepted: the PID path (E3c) applies clamping, the accel ramp,
-         * and the 2 s cmd timeout. */
+        /* Accepted: refresh the 2 s CMD_VEL timeout (stamped from the
+         * last tick, like the RAW watchdog) and cancel any ramp the
+         * expiry had started (§5.2 PID bullet, E3c-i). The PID path
+         * (E4) applies clamping and the accel ramp to the setpoint. */
         emit_ack(m, msg_id, seq);
+        m->pid_cmd_active = 1U;
+        m->pid_ramping = 0U;
+        m->cmd_timeout_active = 0U;
+        m->pid_last_cmd_ms = m->last_tick_ms;
         return ARLO_MODECTL_ACCEPTED;
     }
     case ARLO_MSG_ODOM_CLEAR:
@@ -390,7 +421,23 @@ void arlo_modectl_tick(arlo_modectl_t *m, uint32_t now_ms) {
             apply_raw_pwm(m, m->pwm_l_req_us, m->pwm_r_req_us);
         }
     }
-    /* E3c: the PID CMD_VEL 2 s timeout evaluates here and auto-exits
-     * through exit_to_idle() the same way. */
+    /* PID CMD_VEL timeout (§3.2/§5.2, S1): 2 s without an accepted
+     * CMD_VEL while the timeout is armed → run the accel-limiter ramp
+     * callback once per tick (cmd_timeout_active records the ramp,
+     * STATUS bit 1) → auto-exit to IDLE exactly once when the callback
+     * reports completion (exit hook fires through the shared
+     * exit_to_idle path). A NULL callback completes the ramp
+     * immediately, so the expiry drops straight to IDLE. */
+    if (m->mode == ARLO_MODE_PID && m->pid_cmd_active && !m->pid_ramping &&
+        elapsed_ms(now_ms, m->pid_last_cmd_ms) >= ARLO_PID_CMD_TIMEOUT_MS) {
+        m->pid_ramping = 1U;
+        m->cmd_timeout_active = 1U;
+    }
+    if (m->mode == ARLO_MODE_PID && m->pid_ramping) {
+        int ramp_done = (m->ramp_to_zero == NULL) || m->ramp_to_zero(m->ramp_to_zero_user);
+        if (ramp_done) {
+            exit_to_idle(m); /* single exit hook + relay cut + zero PWM */
+        }
+    }
     m->last_tick_ms = now_ms;
 }

@@ -63,12 +63,29 @@
  *    (last_tick_ms). The 50 Hz tick therefore quantizes the watchdog and
  *    settle windows by at most one tick period, early (safe) side.
  *
- * Scope boundaries (E3c slots in without restructuring):
- *  - The PID CMD_VEL 2 s timeout + clamping (§5.2, safety-v0 §7) is E3c.
- *    Hook points: the mode-entry/exit callbacks fire on every transition
- *    involving an active mode, the settle_hold flag is shared (PID
- *    off-center output must respect it too), and arlo_modectl_tick(now_ms)
- *    is the periodic entry point the timeout owner evaluates from.
+ * PID CMD_VEL timeout + ramp-to-zero (E3c-i, §3.2 "PID command timeout"
+ * row, §5.2 PID bullet; sim case S1):
+ *  - The first accepted CMD_VEL in PID arms a 2.0 s timeout (the
+ *    tmo.cmd_s default, ARLO_PID_CMD_TIMEOUT_MS); every further accepted
+ *    CMD_VEL refreshes it, stamped from the last tick exactly like the
+ *    RAW watchdog. After the timeout elapses the commanded velocity
+ *    ramps to zero through the injectable accel-limiter callback
+ *    (arlo_modectl_set_ramp_to_zero — the real limiter lands in E4; the
+ *    callback runs once per tick and reports completion with its return
+ *    value; NULL completes immediately), then the mode auto-exits to
+ *    IDLE through the same exit path as force-IDLE (exit hook fires
+ *    exactly once, nothing emitted). cmd_timeout_active records the
+ *    ramp (STATUS bit 1, §5.1). A CMD_VEL accepted during the ramp
+ *    cancels it and re-arms the timeout. No timeout runs in IDLE/RAW,
+ *    and none runs in PID before the first accepted CMD_VEL (there is
+ *    no setpoint to time out yet).
+ *
+ * Scope boundaries (later beads slot in without restructuring):
+ *  - CMD_VEL clamping to lim.v_max/lim.w_max, the NaN/inf payload guard
+ *    and the real accel limiter remain E3c/E4 work (the dispatcher/PID
+ *    owner); the settle_hold flag is shared (PID off-center output must
+ *    respect it too), and arlo_modectl_tick(now_ms) is the periodic
+ *    entry point the timeout owner evaluates from.
  *  - arlo_modectl_force_idle() matches the session's §2.2 force-IDLE hook
  *    contract (applies only from PID/RAW; emits nothing) so the
  *    integrator can wire it directly.
@@ -133,6 +150,14 @@ typedef void (*arlo_modectl_sink)(void *user, const uint8_t *frame, size_t frame
  * auto-exits). IDLE itself is the safe resting state and never fires. */
 typedef void (*arlo_modectl_mode_hook_fn)(void *user, uint8_t mode);
 
+/* Accel-limiter ramp-to-zero callback (E3c-i stub slot; the real limiter
+ * lands in E4): while the PID CMD_VEL timeout ramp runs, arlo_modectl_tick
+ * calls it once per tick. Return 0 while the ramp is still bringing the
+ * commanded velocity down, 1 once it has reached zero — modectl then
+ * auto-exits to IDLE through the mode-exit path. NULL means the ramp
+ * completes immediately (the expiry drops straight to IDLE). */
+typedef int (*arlo_modectl_ramp_fn)(void *user);
+
 /* RAW-mode watchdog (§3.2 row "RAW-mode watchdog", §5.2 RAW bullet):
  * 200 ms without a valid RAW_MOTOR or PING while armed or energized →
  * zero motors → IDLE. Compile-time constant here; the tmo.raw_watchdog_ms
@@ -145,6 +170,15 @@ typedef void (*arlo_modectl_mode_hook_fn)(void *user, uint8_t mode);
  * (S13). Compile-time constant by spec — deliberately NOT a config key
  * (the frozen 76-byte config blob has no room for it). */
 #define ARLO_SETTLE_HOLD_MS 500U
+
+/* PID CMD_VEL timeout (§3.2 "PID command timeout" row, §5.2 PID bullet):
+ * 2.0 s without an accepted CMD_VEL while the timeout is armed in PID →
+ * ramp the commanded velocity to zero through the accel-limiter
+ * callback → IDLE. This is the tmo.cmd_s default (config key 0x0400,
+ * ROM bounds [0.2, 10] s, safety-v0 §7); like the RAW watchdog it is a
+ * compile-time constant here and the integrator applies a non-default
+ * config value when that wiring lands. */
+#define ARLO_PID_CMD_TIMEOUT_MS 2000U
 
 /* Mode FSM + latch state. Exposed so callers can embed or statically
  * allocate it; treat the sink/hook fields as integrator-owned. */
@@ -195,6 +229,19 @@ typedef struct arlo_modectl {
      * Compare with wrap-safe unsigned deltas against tick(now_ms). */
     uint32_t relay_on_ms;
     uint32_t raw_last_alive_ms;
+    /* PID CMD_VEL timeout (E3c-i, §3.2/§5.2, S1): pid_cmd_active is set
+     * by the first accepted CMD_VEL in PID and refreshed by each one
+     * (pid_last_cmd_ms stamped from the last tick, like the RAW
+     * watchdog). After ARLO_PID_CMD_TIMEOUT_MS without a refresh the
+     * ramp runs (pid_ramping and cmd_timeout_active set —
+     * cmd_timeout_active is STATUS bit 1, §5.1) and the mode auto-exits
+     * to IDLE when the ramp callback reports completion. A CMD_VEL
+     * accepted during the ramp cancels it and re-arms. All zero outside
+     * PID (cleared on every exit_to_idle). */
+    unsigned pid_cmd_active;
+    unsigned pid_ramping;
+    unsigned cmd_timeout_active;
+    uint32_t pid_last_cmd_ms;
     /* Last now_ms passed to arlo_modectl_tick (wrap-safe delta math per
      * §9); recorded for the E3b/E3c watchdog/timeout owners. */
     uint32_t last_tick_ms;
@@ -202,6 +249,11 @@ typedef struct arlo_modectl {
     void *on_mode_entry_user;
     arlo_modectl_mode_hook_fn on_mode_exit;
     void *on_mode_exit_user;
+    /* Accel-limiter ramp-to-zero callback (see arlo_modectl_ramp_fn):
+     * integrator-owned, like the mode hooks; NULL = immediate ramp
+     * completion. */
+    arlo_modectl_ramp_fn ramp_to_zero;
+    void *ramp_to_zero_user;
     arlo_modectl_sink sink;
     void *user;
 } arlo_modectl_t;
@@ -219,6 +271,13 @@ void arlo_modectl_init(arlo_modectl_t *m, arlo_modectl_sink sink, void *user);
 void arlo_modectl_set_mode_hooks(arlo_modectl_t *m, arlo_modectl_mode_hook_fn on_entry,
                                  void *on_entry_user, arlo_modectl_mode_hook_fn on_exit,
                                  void *on_exit_user);
+
+/* Install the accel-limiter ramp-to-zero callback (see
+ * arlo_modectl_ramp_fn): fired once per tick while the PID CMD_VEL
+ * timeout ramp runs, and its 1-return triggers the auto-exit to IDLE.
+ * NULL fn restores the immediate-completion default; user is passed back
+ * verbatim. NULL module is a no-op. */
+void arlo_modectl_set_ramp_to_zero(arlo_modectl_t *m, arlo_modectl_ramp_fn fn, void *user);
 
 /* Handle one command from the dispatcher: classify it against §5.2 and
  * apply the mode/latch/RAW rules. Control-class (0x1) commands follow the
@@ -254,9 +313,10 @@ void arlo_modectl_force_idle(arlo_modectl_t *m);
 
 /* Periodic entry point (the 50 Hz control task calls it with the boot
  * clock). Evaluates the RAW watchdog (zero motors → IDLE exactly once,
- * raw_expired set) and the settle-hold release (applies the remembered
- * RAW request); E3c adds the PID CMD_VEL timeout here (auto-exits to
- * IDLE through the same exit path as force-IDLE). Commands timestamp
+ * raw_expired set), the settle-hold release (applies the remembered
+ * RAW request), and the PID CMD_VEL timeout (runs the ramp callback once
+ * per tick after expiry; auto-exits to IDLE through the same exit path
+ * as force-IDLE when it reports completion). Commands timestamp
  * themselves against the most recent now_ms. NULL module is a no-op. */
 void arlo_modectl_tick(arlo_modectl_t *m, uint32_t now_ms);
 

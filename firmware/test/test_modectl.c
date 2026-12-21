@@ -22,6 +22,14 @@
  * RAW_MOTOR rejection + RAW re-entry, and the 500 ms settle hold that
  * blocks then releases off-center PWM. Sim-level execution of S2/S12/S13
  * is deferred to the Z1 slice gate.
+ *
+ * E3c-i (bead workspace-x85.4.3.1) adds the PID CMD_VEL 2 s timeout +
+ * ramp-to-zero stub cases encoding sim case S1 (§3.2 PID timeout row,
+ * §5.2 PID bullet): expiry at the 2000 ms boundary ramps through the
+ * injectable limiter stub and auto-exits to IDLE exactly once, CMD_VEL
+ * refreshes the timer, no timeout runs in IDLE/RAW or before the first
+ * CMD_VEL, a CMD_VEL during the ramp cancels and re-arms, and the
+ * no-callback default exits on the spot.
  */
 #include <stdint.h>
 #include <stdio.h>
@@ -78,10 +86,24 @@ static void hook_exit(void *user, uint8_t mode) {
     evt_push('x');
 }
 
+/* Injectable accel-limiter stub (E3c-i): counts calls and reports the
+ * ramp complete once ramp_calls exceeds ramp_holdoff (0 = completes on
+ * the first call). */
+static unsigned ramp_calls;
+static unsigned ramp_holdoff;
+
+static int ramp_stub(void *user) {
+    (void)user;
+    ramp_calls++;
+    return ramp_calls > ramp_holdoff ? 1 : 0;
+}
+
 void setUp(void) {
     memset(&cap, 0, sizeof cap);
     memset(evt, 0, sizeof evt);
     evt_n = 0;
+    ramp_calls = 0;
+    ramp_holdoff = 0;
     arlo_modectl_init(&mc, sink, &cap);
 }
 
@@ -903,6 +925,202 @@ static void test_raw_malformed_dropped(void) {
                                    "malformed frame did not feed the watchdog");
 }
 
+/* ---- E3c-i: PID CMD_VEL 2 s timeout + ramp-to-zero stub (S1) ----------- */
+
+/* Arm the PID timeout: tick to t (stamps the clock), enter PID, and
+ * send one accepted CMD_VEL; resets the capture/event log. */
+static void arm_pid_timeout(uint32_t t) {
+    arlo_modectl_tick(&mc, t);
+    enter_mode(ARLO_MODE_PID);
+    TEST_ASSERT_EQUAL_INT_MESSAGE(ARLO_MODECTL_ACCEPTED, send_cmd_vel(0.4f, 0.2f, 150),
+                                  "CMD_VEL arms the timeout");
+    TEST_ASSERT_EQUAL_UINT_MESSAGE(1, mc.pid_cmd_active, "timeout armed");
+    /* Reset the log after the CMD_VEL ACK so later assertions see only
+     * what the timeout path itself does. */
+    memset(&cap, 0, sizeof cap);
+    evt_n = 0;
+    evt[0] = '\0';
+}
+
+static void test_e3c_pid_timeout_ramp_then_idle(void) {
+    /* S1: 2 s without CMD_VEL in PID → ramp to zero through the limiter
+     * stub → auto-exit to IDLE through the exit hook, exactly once,
+     * emitting nothing. */
+    arlo_modectl_set_mode_hooks(&mc, hook_entry, NULL, hook_exit, NULL);
+    arlo_modectl_set_ramp_to_zero(&mc, ramp_stub, NULL);
+    ramp_holdoff = 2U; /* stub: two ramping ticks, completes on the third */
+    arm_pid_timeout(0U);
+    TEST_ASSERT_EQUAL_UINT_MESSAGE(0, mc.cmd_timeout_active, "not expired yet");
+
+    arlo_modectl_tick(&mc, 1999U);
+    TEST_ASSERT_EQUAL_UINT_MESSAGE(ARLO_MODE_PID, mc.mode, "1999 ms: still PID");
+    TEST_ASSERT_EQUAL_UINT_MESSAGE(0, ramp_calls, "no ramp before the boundary");
+    TEST_ASSERT_EQUAL_UINT_MESSAGE(0, mc.cmd_timeout_active, "no timeout flag yet");
+    TEST_ASSERT_EQUAL_STRING_MESSAGE("", evt, "no exit at 1999 ms");
+
+    /* Exactly at the 2000 ms boundary: the ramp starts, the mode stays
+     * PID (motors remain under control while the limiter ramps). */
+    arlo_modectl_tick(&mc, 2000U);
+    TEST_ASSERT_EQUAL_UINT_MESSAGE(1, ramp_calls, "ramp callback called at the boundary");
+    TEST_ASSERT_EQUAL_UINT_MESSAGE(ARLO_MODE_PID, mc.mode, "stays PID while ramping");
+    TEST_ASSERT_EQUAL_UINT_MESSAGE(1, mc.cmd_timeout_active, "cmd_timeout_active set");
+    TEST_ASSERT_EQUAL_UINT_MESSAGE(1, mc.relay_on, "relay stays on during the ramp");
+    TEST_ASSERT_EQUAL_STRING_MESSAGE("", evt, "no exit while ramping");
+
+    arlo_modectl_tick(&mc, 2020U);
+    TEST_ASSERT_EQUAL_UINT_MESSAGE(2, ramp_calls, "ramp called once per tick");
+    TEST_ASSERT_EQUAL_UINT_MESSAGE(ARLO_MODE_PID, mc.mode, "still ramping");
+
+    /* Third call reports completion: auto-exit to IDLE. */
+    arlo_modectl_tick(&mc, 2040U);
+    TEST_ASSERT_EQUAL_UINT_MESSAGE(3, ramp_calls, "ramp completed");
+    expect_idle_outputs("auto-exit to IDLE after the ramp");
+    TEST_ASSERT_EQUAL_UINT_MESSAGE(0, mc.cmd_timeout_active, "timeout flag cleared on exit");
+    TEST_ASSERT_EQUAL_UINT_MESSAGE(0, mc.pid_cmd_active, "timeout disarmed on exit");
+    TEST_ASSERT_EQUAL_UINT_MESSAGE(0, mc.pid_ramping, "ramp flag cleared on exit");
+    TEST_ASSERT_EQUAL_STRING_MESSAGE("x", evt, "exit hook fired exactly once");
+    TEST_ASSERT_EQUAL_UINT_MESSAGE(0, cap.count, "auto-exit emits nothing");
+
+    /* Exactly-once: later ticks find nothing to do. */
+    arlo_modectl_tick(&mc, 5000U);
+    TEST_ASSERT_EQUAL_UINT_MESSAGE(3, ramp_calls, "no ramp calls after the exit");
+    TEST_ASSERT_EQUAL_STRING_MESSAGE("x", evt, "exit hook fired only once");
+    expect_idle_outputs("stays IDLE");
+}
+
+static void test_e3c_cmd_vel_refreshes_timeout(void) {
+    /* §3.2/§5.2: the 2 s is measured from the LAST accepted CMD_VEL,
+     * not from mode entry. */
+    arlo_modectl_set_ramp_to_zero(&mc, ramp_stub, NULL); /* completes at once */
+    arm_pid_timeout(0U);
+    /* Refresh at 1500 ms: without it the timeout would fire at 2000. */
+    arlo_modectl_tick(&mc, 1500U);
+    TEST_ASSERT_EQUAL_INT_MESSAGE(ARLO_MODECTL_ACCEPTED, send_cmd_vel(0.6f, 0.0f, 151),
+                                  "CMD_VEL refreshes");
+    arlo_modectl_tick(&mc, 1999U);
+    TEST_ASSERT_EQUAL_UINT_MESSAGE(ARLO_MODE_PID, mc.mode, "refresh held the timeout off");
+    arlo_modectl_tick(&mc, 2999U); /* 1499 ms after the refresh */
+    TEST_ASSERT_EQUAL_UINT_MESSAGE(ARLO_MODE_PID, mc.mode, "2999 ms: still PID");
+    TEST_ASSERT_EQUAL_UINT_MESSAGE(0, ramp_calls, "no ramp before the refreshed boundary");
+    /* 2000 ms after the LAST CMD_VEL: expiry, immediate-completion ramp,
+     * straight to IDLE. */
+    arlo_modectl_tick(&mc, 3500U);
+    TEST_ASSERT_EQUAL_UINT_MESSAGE(1, ramp_calls, "expired 2 s after the last CMD_VEL");
+    expect_idle_outputs("auto-exit after the refreshed timeout");
+}
+
+static void test_e3c_no_timeout_outside_pid(void) {
+    /* The timeout is PID-scoped: IDLE and RAW never ramp, and a NACKed
+     * CMD_VEL arms nothing. */
+    arlo_modectl_set_ramp_to_zero(&mc, ramp_stub, NULL);
+    /* IDLE: long silence changes nothing. */
+    arlo_modectl_tick(&mc, 0U);
+    arlo_modectl_tick(&mc, 10000U);
+    TEST_ASSERT_EQUAL_UINT_MESSAGE(0, ramp_calls, "no timeout in IDLE");
+    expect_idle_outputs("IDLE untouched");
+    memset(&cap, 0, sizeof cap);
+    TEST_ASSERT_EQUAL_INT_MESSAGE(ARLO_MODECTL_REJECTED, send_cmd_vel(0.5f, 0.0f, 152),
+                                  "CMD_VEL in IDLE: WRONG_MODE");
+    expect_nack(0, ARLO_MSG_CMD_VEL, 152, ARLO_NACK_WRONG_MODE);
+    /* PID entered but no CMD_VEL yet: the timer arms only on the first
+     * accepted CMD_VEL, so long ticks are safe. */
+    arlo_modectl_tick(&mc, 10000U);
+    enter_mode(ARLO_MODE_PID);
+    arlo_modectl_tick(&mc, 30000U);
+    TEST_ASSERT_EQUAL_UINT_MESSAGE(ARLO_MODE_PID, mc.mode, "no CMD_VEL: no timeout");
+    TEST_ASSERT_EQUAL_UINT_MESSAGE(0, ramp_calls, "no ramp without a CMD_VEL");
+
+    /* RAW: the 200 ms watchdog owns the drop; the PID timeout never
+     * runs there, and a NACKed CMD_VEL in RAW arms nothing. */
+    setUp();
+    arlo_modectl_set_ramp_to_zero(&mc, ramp_stub, NULL);
+    arlo_modectl_tick(&mc, 0U);
+    enter_mode(ARLO_MODE_RAW);
+    memset(&cap, 0, sizeof cap);
+    TEST_ASSERT_EQUAL_INT_MESSAGE(ARLO_MODECTL_REJECTED, send_cmd_vel(0.5f, 0.0f, 153),
+                                  "CMD_VEL in RAW: WRONG_MODE");
+    expect_nack(0, ARLO_MSG_CMD_VEL, 153, ARLO_NACK_WRONG_MODE);
+    arlo_modectl_tick(&mc, 200U);
+    TEST_ASSERT_EQUAL_UINT_MESSAGE(ARLO_MODE_IDLE, mc.mode, "RAW watchdog owns the drop");
+    TEST_ASSERT_EQUAL_UINT_MESSAGE(1, mc.raw_expired, "dropped by the RAW watchdog");
+    TEST_ASSERT_EQUAL_UINT_MESSAGE(0, ramp_calls, "no ramp in RAW");
+}
+
+static void test_e3c_expiry_without_callback_exits(void) {
+    /* No limiter installed: the ramp completes immediately, so the
+     * expiry drops straight to IDLE (safe default). */
+    arlo_modectl_set_mode_hooks(&mc, hook_entry, NULL, hook_exit, NULL);
+    arm_pid_timeout(0U);
+    arlo_modectl_tick(&mc, 2000U);
+    expect_idle_outputs("expiry without a limiter exits at once");
+    TEST_ASSERT_EQUAL_STRING_MESSAGE("x", evt, "exit hook fired once");
+    TEST_ASSERT_EQUAL_UINT_MESSAGE(0, cap.count, "auto-exit emits nothing");
+}
+
+static void test_e3c_cmd_vel_during_ramp_cancels(void) {
+    /* A CMD_VEL accepted while the ramp runs cancels the ramp and
+     * re-arms the timeout (the host is alive again). */
+    arlo_modectl_set_ramp_to_zero(&mc, ramp_stub, NULL);
+    ramp_holdoff = 100U; /* stub never completes within the test */
+    arm_pid_timeout(0U);
+    arlo_modectl_tick(&mc, 2000U);
+    TEST_ASSERT_EQUAL_UINT_MESSAGE(1, ramp_calls, "ramp started");
+    TEST_ASSERT_EQUAL_UINT_MESSAGE(1, mc.pid_ramping, "ramping");
+    arlo_modectl_tick(&mc, 2020U);
+    TEST_ASSERT_EQUAL_UINT_MESSAGE(2, ramp_calls, "still ramping");
+    TEST_ASSERT_EQUAL_INT_MESSAGE(ARLO_MODECTL_ACCEPTED, send_cmd_vel(0.3f, 0.1f, 154),
+                                  "CMD_VEL during the ramp");
+    TEST_ASSERT_EQUAL_UINT_MESSAGE(0, mc.pid_ramping, "ramp cancelled");
+    TEST_ASSERT_EQUAL_UINT_MESSAGE(0, mc.cmd_timeout_active, "timeout flag cleared");
+    TEST_ASSERT_EQUAL_UINT_MESSAGE(ARLO_MODE_PID, mc.mode, "stays PID");
+    arlo_modectl_tick(&mc, 2040U);
+    TEST_ASSERT_EQUAL_UINT_MESSAGE(2, ramp_calls, "no ramp calls after the cancel");
+    /* The refreshed timer runs from the new CMD_VEL (stamped at the
+     * 2020 tick): expiry at 4020. */
+    arlo_modectl_tick(&mc, 4019U);
+    TEST_ASSERT_EQUAL_UINT_MESSAGE(2, ramp_calls, "not expired yet");
+    arlo_modectl_tick(&mc, 4020U);
+    TEST_ASSERT_EQUAL_UINT_MESSAGE(3, ramp_calls, "re-armed timeout expired");
+    TEST_ASSERT_EQUAL_UINT_MESSAGE(ARLO_MODE_PID, mc.mode, "ramping again (never completes)");
+}
+
+static void test_e3c_timeout_state_cleared_on_exit(void) {
+    /* Leaving PID (SET_MODE(IDLE) or ESTOP) disarms the timeout: a
+     * re-entry without a fresh CMD_VEL must not expire on the stale
+     * stamp. */
+    arlo_modectl_set_ramp_to_zero(&mc, ramp_stub, NULL);
+    arm_pid_timeout(0U);
+    memset(&cap, 0, sizeof cap);
+    TEST_ASSERT_EQUAL_INT_MESSAGE(ARLO_MODECTL_CONSUMED, send_set_mode(ARLO_MODE_IDLE, 155),
+                                  "back to IDLE");
+    TEST_ASSERT_EQUAL_UINT_MESSAGE(0, mc.pid_cmd_active, "disarmed on exit");
+    TEST_ASSERT_EQUAL_UINT_MESSAGE(0, mc.cmd_timeout_active, "flag cleared on exit");
+
+    arlo_modectl_tick(&mc, 5000U);
+    enter_mode(ARLO_MODE_PID);
+    arlo_modectl_tick(&mc, 20000U);
+    TEST_ASSERT_EQUAL_UINT_MESSAGE(ARLO_MODE_PID, mc.mode, "no stale timeout after re-entry");
+    TEST_ASSERT_EQUAL_UINT_MESSAGE(0, ramp_calls, "no ramp without a fresh CMD_VEL");
+
+    /* Same via ESTOP: latch, drop, clear; after the clear a fresh PID
+     * entry stays put until a CMD_VEL arms the timer. */
+    setUp();
+    arlo_modectl_set_ramp_to_zero(&mc, ramp_stub, NULL);
+    arlo_modectl_tick(&mc, 0U);
+    enter_mode(ARLO_MODE_PID);
+    TEST_ASSERT_EQUAL_INT_MESSAGE(ARLO_MODECTL_ACCEPTED, send_cmd_vel(0.2f, 0.0f, 156), "arm");
+    latch_estop_via_command();
+    TEST_ASSERT_EQUAL_UINT_MESSAGE(0, mc.pid_cmd_active, "ESTOP disarms the timeout");
+    memset(&cap, 0, sizeof cap);
+    TEST_ASSERT_EQUAL_INT_MESSAGE(ARLO_MODECTL_CONSUMED,
+                                  send_estop_clear(ARLO_ESTOP_CLEAR_MAGIC, 157), "clear");
+    arlo_modectl_tick(&mc, 10000U);
+    enter_mode(ARLO_MODE_PID);
+    arlo_modectl_tick(&mc, 30000U);
+    TEST_ASSERT_EQUAL_UINT_MESSAGE(ARLO_MODE_PID, mc.mode, "no stale timeout after ESTOP");
+    TEST_ASSERT_EQUAL_UINT_MESSAGE(0, ramp_calls, "no ramp after ESTOP");
+}
+
 static void test_null_safety(void) {
     /* Null arguments are safe no-ops. */
     TEST_ASSERT_EQUAL_INT_MESSAGE(ARLO_MODECTL_NOT_CONTROL,
@@ -910,6 +1128,7 @@ static void test_null_safety(void) {
                                   "null module");
     arlo_modectl_init(NULL, NULL, NULL);
     arlo_modectl_set_mode_hooks(NULL, NULL, NULL, NULL, NULL);
+    arlo_modectl_set_ramp_to_zero(NULL, NULL, NULL);
     arlo_modectl_set_estop_latched(NULL, 1);
     arlo_modectl_set_nvm_error(NULL, 1);
     arlo_modectl_set_fw_fault(NULL, 1);
@@ -955,6 +1174,12 @@ int main(void) {
     RUN_CASE(test_s13_settle_hold_blocks_then_releases);
     RUN_CASE(test_s12_estop_raw_pre_arm);
     RUN_CASE(test_raw_malformed_dropped);
+    RUN_CASE(test_e3c_pid_timeout_ramp_then_idle);
+    RUN_CASE(test_e3c_cmd_vel_refreshes_timeout);
+    RUN_CASE(test_e3c_no_timeout_outside_pid);
+    RUN_CASE(test_e3c_expiry_without_callback_exits);
+    RUN_CASE(test_e3c_cmd_vel_during_ramp_cancels);
+    RUN_CASE(test_e3c_timeout_state_cleared_on_exit);
     RUN_CASE(test_null_safety);
     return (int)UNITY_END();
 }
