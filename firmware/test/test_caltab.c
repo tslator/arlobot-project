@@ -357,6 +357,29 @@ static void test_validator_rejects_non_monotonic(void) {
     TEST_ASSERT_EQUAL_INT_MESSAGE(0, arlo_caltab_validate_write_table(&f), "decreasing rejected");
 }
 
+/* cal-capture §5.3: the inverse (CPS→PWM) lookup must be single-valued,
+ * so the validator rejects cps plateaus and decreases on either side —
+ * strict monotonicity applies to BOTH arrays, not just pwm. */
+static void test_validator_rejects_non_monotonic_cps(void) {
+    arlo_cal_write_table_fields_t f;
+    build_payload(&f, REF_N, ref_pwm, ref_cps, REF_N, ref_pwm, ref_cps);
+    f.cps_l[3] = f.cps_l[2]; /* plateau: two points share a cps value */
+    stamp_crc(&f);
+    TEST_ASSERT_EQUAL_INT_MESSAGE(0, arlo_caltab_validate_write_table(&f), "cps plateau rejected");
+    build_payload(&f, REF_N, ref_pwm, ref_cps, REF_N, ref_pwm, ref_cps);
+    f.cps_r[4] = f.cps_r[3] - 1; /* decreasing */
+    stamp_crc(&f);
+    TEST_ASSERT_EQUAL_INT_MESSAGE(0, arlo_caltab_validate_write_table(&f), "cps decrease rejected");
+    /* A cps plateau at zero (two deadband points) is still a plateau: the
+     * capture tool collapses the zero run to a single anchor (§5.2) for
+     * exactly this reason. */
+    build_payload(&f, 3, ref_pwm, ref_cps, 1, ref_pwm, ref_cps);
+    f.cps_l[1] = 0;
+    stamp_crc(&f);
+    TEST_ASSERT_EQUAL_INT_MESSAGE(0, arlo_caltab_validate_write_table(&f),
+                                  "cps zero plateau rejected");
+}
+
 static void test_validator_rejects_cps_range(void) {
     arlo_cal_write_table_fields_t f;
     build_payload(&f, REF_N, ref_pwm, ref_cps, REF_N, ref_pwm, ref_cps);
@@ -510,6 +533,7 @@ int main(void) {
     RUN_CASE(test_validator_rejects_sub_1500);
     RUN_CASE(test_validator_rejects_out_of_domain_high);
     RUN_CASE(test_validator_rejects_non_monotonic);
+    RUN_CASE(test_validator_rejects_non_monotonic_cps);
     RUN_CASE(test_validator_rejects_cps_range);
     RUN_CASE(test_validator_rejects_bad_crc);
     RUN_CASE(test_validator_rejects_bad_n_and_null);

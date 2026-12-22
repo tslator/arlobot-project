@@ -285,9 +285,10 @@ arlo_session_result_t arlo_session_handle_from(arlo_session_t *s, uint32_t clien
         if (msg_id == ARLO_MSG_CAL_WRITE_TABLE) {
             /* §6/B4 (E3c-ii): single-shot validate-apply-persist gate. A
              * well-formed payload that fails the §6 validator (pwm point
-             * outside the [1500, 2000] B4 domain, non-monotonic pwm, cps
-             * out of [0, 8000], or table_crc mismatch) is NACK'd here with
-             * NACK(BAD_PAYLOAD) (err 2) and never reaches the apply/persist
+             * outside the [1500, 2000] B4 domain, non-monotonic pwm or
+             * cps, cps out of [0, 8000], or table_crc mismatch) is NACK'd
+             * here with NACK(BAD_PAYLOAD) (err 2) and never reaches the
+             * apply/persist
              * path — the old table stays active. A body that does not even
              * decode (wrong length) is left to the dispatcher, matching the
              * E2c contract that the session never inspects dispatcher

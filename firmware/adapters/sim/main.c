@@ -52,6 +52,7 @@
 #include "link_tcp.h"
 #include "modectl.h"
 #include "nvm_file.h"
+#include "nvmcore.h"
 #include "pid.h"
 #include "plant.h"
 #include "safety.h"
@@ -72,7 +73,9 @@ static int g_boot_fault_push_pending;
 
 /* Fixed sim identity (§2 C1: board_id is the frozen sim constant; the
  * protocol major is 0 for the whole v0.x line, so a v0 host HELLOs
- * successfully). caps: SIM only (§4 arlo_cap_bit). */
+ * successfully). caps: SIM plus boot-derived CAL_TABLES_PRESENT (nvram
+ * §10, set in main after the blob boot; §10 defines bit1 as "cal blob is
+ * VALID at boot", so a mid-session commit does not flip it). */
 #define SIM_BOARD_ID 0x51C70001u
 #define SIM_FW_MAJOR 0U
 #define SIM_FW_MINOR 0U
@@ -141,6 +144,23 @@ typedef struct sim_state {
 
 static sim_state_t sim;
 static nvm_file_t g_nvm = {-1};
+
+/* NVRAM blob core (nvram-blob-v0 §5, §10; bead arlobot-dvz.3, N3): booted
+ * over the activated file adapter (ports bound through the linked
+ * adapter's globals). g_cal_body is the sim's RAM cal image — the body
+ * CAL_GET_TABLE answers with: the blob core's image after boot/commit,
+ * or the zeroed identity fallback after CAL_CLEAR (RAM-only, §10). */
+static arlo_nvm_t g_nvm_core;
+static uint8_t g_cal_body[ARLO_NVM_CAL_PAYLOAD];
+
+/* Boot the blob core over the activated adapter and refresh the RAM cal
+ * image (§5). Callers pair this with arlo_nvm_cfg_load (live config) and
+ * the caps bit1 / modectl nvm_error mirrors (§10). */
+static void nvm_boot_sync(void) {
+    arlo_nvm_init(&g_nvm_core, NULL);
+    arlo_nvm_boot(&g_nvm_core);
+    memcpy(g_cal_body, arlo_nvm_cal_image(&g_nvm_core), sizeof g_cal_body);
+}
 
 /* Forward declarations (defined below the control-tick block). */
 static int tx_flush(sim_state_t *s);
@@ -332,6 +352,66 @@ static void emit_nack(uint8_t ref_id, uint8_t ref_seq, uint8_t err_code) {
     f.err_code = err_code;
     if (arlo_nack_encode(&f, body, sizeof body, &n) == ARLO_OK) {
         emit_reply(ARLO_MSG_NACK, body, n);
+    }
+}
+
+/* Mirror the blob-fault OR (STATUS.nvm_error, nvram §10) into the mode
+ * FSM so PID/RAW entry is gated while any blob fault is latched (§5.2,
+ * err 6). Called at boot/reset and after every cal commit — a good save
+ * clears the fault and opens the gate without a reboot (nvram §12 T11). */
+static void nvm_mirror_modectl_fault(void) {
+    arlo_modectl_set_nvm_error(&modectl, arlo_nvm_nvm_error(&g_nvm_core) ? 1U : 0U);
+}
+
+/* CAL_* dispatcher (protocol §6, nvram-blob §10; bead arlobot-dvz.3, N3).
+ * Reached only for frames the session already accepted (post-HELLO,
+ * well-framed); CAL_WRITE_TABLE payloads that fail the §6 validator were
+ * NACK'd in session.c before this point.
+ *  - CAL_GET_TABLE: answer with the current RAM image as a CAL_TABLE
+ *    frame (a response, not a command, §3.4), then the ACK.
+ *  - CAL_WRITE_TABLE: single-shot validate-apply-persist (§6). The blob
+ *    core validates the 134 B body before touching NVRAM (REJECT leaves
+ *    the old table active → NACK(BAD_PAYLOAD)), runs the A/B ping-pong
+ *    commit with read-back verify (verify/write failure → NACK(NVM_ERROR),
+ *    fault latched), and answers NACK(BUSY) while a commit is in flight
+ *    (§10). On success the RAM image is the committed body, the cal-blob
+ *    fault clears without a reboot (T11), and the modectl mirror is
+ *    refreshed so the PID/RAW gate opens immediately.
+ *  - CAL_CLEAR: RAM-only identity fallback (§10) — magic-gated (§4);
+ *    nothing is persisted and caps/blob faults do not change. */
+static void handle_cal_frame(const arlo_frame_t *frame) {
+    if (frame->msg_id == ARLO_MSG_CAL_GET_TABLE) {
+        emit_reply(ARLO_MSG_CAL_TABLE, g_cal_body, sizeof g_cal_body);
+        emit_ack(frame->msg_id, frame->seq);
+        return;
+    }
+    if (frame->msg_id == ARLO_MSG_CAL_WRITE_TABLE) {
+        arlo_nvm_commit_result_t rc =
+            arlo_nvm_commit_cal(&g_nvm_core, frame->body, frame->body_len);
+        if (rc == ARLO_NVM_COMMIT_OK) {
+            memcpy(g_cal_body, arlo_nvm_cal_image(&g_nvm_core), sizeof g_cal_body);
+            nvm_mirror_modectl_fault();
+            emit_ack(frame->msg_id, frame->seq);
+        } else if (rc == ARLO_NVM_COMMIT_BUSY) {
+            emit_nack(frame->msg_id, frame->seq, ARLO_NACK_BUSY);
+        } else if (rc == ARLO_NVM_COMMIT_NVM_ERROR) {
+            nvm_mirror_modectl_fault();
+            emit_nack(frame->msg_id, frame->seq, ARLO_NACK_NVM_ERROR);
+        } else {
+            emit_nack(frame->msg_id, frame->seq, ARLO_NACK_BAD_PAYLOAD);
+        }
+        return;
+    }
+    /* CAL_CLEAR (0x33): magic 0x43414C30 ("CAL0"), else NACK(BAD_PAYLOAD). */
+    {
+        arlo_cal_clear_fields_t cc;
+        if (arlo_cal_clear_decode(frame->body, frame->body_len, &cc) != ARLO_OK ||
+            cc.magic != ARLO_CAL_CLEAR_MAGIC) {
+            emit_nack(frame->msg_id, frame->seq, ARLO_NACK_BAD_PAYLOAD);
+            return;
+        }
+        memset(g_cal_body, 0, sizeof g_cal_body);
+        emit_ack(frame->msg_id, frame->seq);
     }
 }
 
@@ -541,6 +621,14 @@ static void framing_frame_sink(void *user, const arlo_frame_t *frame) {
             handle_config_frame(frame);
             return;
         }
+        /* Calibration-class (0x3) commands are answered by the CAL
+         * dispatcher before the modectl routing (N3, protocol §6):
+         * CAL_GET_TABLE / CAL_WRITE_TABLE / CAL_CLEAR. */
+        if (frame->msg_id == ARLO_MSG_CAL_GET_TABLE || frame->msg_id == ARLO_MSG_CAL_WRITE_TABLE ||
+            frame->msg_id == ARLO_MSG_CAL_CLEAR) {
+            handle_cal_frame(frame);
+            return;
+        }
         /* §7 command guard (E6-ii): a CMD_VEL with a NaN/inf payload is
          * rejected before modectl ever sees it — NACK(BAD_PAYLOAD), the
          * stored command is untouched, cmd_age_ms is NOT refreshed (a
@@ -604,6 +692,9 @@ static void emit_status(uint32_t now) {
     }
     if (safety.latched_mask != 0U) {
         flags |= ARLO_STATUS_FW_FAULT; /* bit9 (v0.2): any latched fault */
+    }
+    if (arlo_nvm_nvm_error(&g_nvm_core)) {
+        flags |= ARLO_STATUS_NVM_ERROR; /* bit3 (nvram §10): blob-fault OR */
     }
     st.mode = modectl.mode;
     st.flags = flags;
@@ -827,6 +918,12 @@ static void sim_boot_reset(void) {
     arlo_modectl_tick(&modectl, now_ms()); /* re-prime the clock origin */
     arlo_pid_init(&pid, &sim_pid_params, &sim_pid_limits);
     arlo_config_init(&g_cfg); /* boot table: ROM defaults (§7) */
+    /* A reset re-reads the medium exactly like a cold boot (§5): RAM cal
+     * image, persisted config, and the nvm_error gate all re-derive from
+     * the blobs (caps bit1 stays the process-boot value — §10 defines it
+     * per boot, and the session identity is fixed at init). */
+    nvm_boot_sync();
+    (void)arlo_nvm_cfg_load(&g_nvm_core, &g_cfg);
     arlo_session_init(&sim.session, &g_session_id, session_tx_sink, &sim);
     arlo_session_set_handover_hooks(&sim.session, decoder_flush_hook, &sim.reader, NULL, NULL);
     /* Plant + telemetry state back to the boot standstill (§3). */
@@ -850,6 +947,7 @@ static void sim_boot_reset(void) {
     arlo_safety_init(&safety);
     arlo_safety_boot_latch(&safety, ARLO_FAULT_WDT_RESET);
     arlo_modectl_set_fw_fault(&modectl, 1U);
+    nvm_mirror_modectl_fault(); /* re-derived blob gate after the reset */
     if (sim.client_fd >= 0) {
         push_fault_frame(); /* report on the wire before severing (§3) */
         (void)tx_flush(&sim);
@@ -977,6 +1075,10 @@ int main(int argc, char **argv) {
             return 1;
         }
         nvm_file_activate(&g_nvm);
+        /* Boot the blob core over the activated adapter (§5): the RAM
+         * images, caps bit1, STATUS bit3 and the modectl gate all derive
+         * from this boot (§10). */
+        nvm_boot_sync();
     }
 
     listen_fd = link_tcp_listen(host, port);
@@ -994,7 +1096,9 @@ int main(int argc, char **argv) {
     g_session_id.fw_major = SIM_FW_MAJOR;
     g_session_id.fw_minor = SIM_FW_MINOR;
     g_session_id.fw_patch = SIM_FW_PATCH;
-    g_session_id.caps = SIM_CAPS;
+    g_session_id.caps =
+        SIM_CAPS |
+        (arlo_nvm_cal_tables_present(&g_nvm_core) ? (uint16_t)ARLO_CAP_CAL_TABLES_PRESENT : 0U);
     g_session_id.max_sample_hz = SIM_MAX_SAMPLE_HZ;
     memcpy(g_session_id.git_hash, "sim", 4); /* build stamp placeholder; later bead */
     g_session_id.build_date = 0U;
@@ -1017,6 +1121,11 @@ int main(int argc, char **argv) {
     arlo_modectl_tick(&modectl, now_ms());
     arlo_pid_init(&pid, &sim_pid_params, &sim_pid_limits);
     arlo_config_init(&g_cfg); /* boot table: ROM defaults (§7) */
+    /* Persisted config wins over the ROM defaults when a VALID blob was
+     * found at boot (§10 CFG_LOAD semantics, applied at boot); FACTORY/
+     * INVALID leave the defaults in place. */
+    (void)arlo_nvm_cfg_load(&g_nvm_core, &g_cfg);
+    nvm_mirror_modectl_fault(); /* §5.2 gate: blob fault blocks PID/RAW entry */
     arlo_odom_init(&sim.session.odom, &sim_odom_params);
     arlo_sim_plant_init(&plant, &sim_plant_params); /* S1-iv-a */
     arlo_safety_init(&safety);                      /* E6-ii: clean monitor at process boot */

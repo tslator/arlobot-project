@@ -12,7 +12,12 @@
  *        [1500, 2000] µs — points below 1500 µs are ambiguous under the
  *        mirror-reverse convention and are NEVER stored,
  *      - the pwm points of each side are strictly monotonic increasing,
- *      - every cps point lies in [0, 8000] (non-negative magnitude curve),
+ *      - every cps point lies in [0, 8000] (non-negative magnitude curve)
+ *        and the cps points of each side are strictly monotonic
+ *        increasing too — the inverse (CPS→PWM) lookup is only
+ *        single-valued without cps plateaus, so the MCU and the capture
+ *        tool must agree on strict monotonicity of BOTH arrays
+ *        (cal-capture §5.3),
  *      - table_crc matches CRC-16/CCITT-FALSE (§1.4) over the four point
  *        arrays (all 16 entries each, little-endian i16, §6).
  *    A rejection means NACK(BAD_PAYLOAD) (err 2) and the old table stays

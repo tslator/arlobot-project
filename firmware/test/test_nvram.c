@@ -657,6 +657,85 @@ void test_t11_cal_fault_and_clear(void) {
     TEST_ASSERT_EQUAL_MEMORY(cal, arlo_nvm_cal_image(&g_nvm), ARLO_NVM_CAL_PAYLOAD);
 }
 
+/* ---- T11 integration half: §5.2 mode gate + §10 mirror ------------------
+ * The integrator contract (mirrored by adapters/sim/main.c): the blob-
+ * fault OR is mirrored into the mode FSM (arlo_modectl_set_nvm_error).
+ * A boot cal fault blocks SET_MODE(PID) with NACK(NVM_ERROR); the same
+ * good CAL_WRITE_TABLE commit that clears the blob fault WITHOUT a
+ * reboot, with the mirror refreshed, lets SET_MODE(PID) through — the
+ * "PID allowed" half of §12 T11, shown at the gate. */
+static arlo_modectl_t g_mc;
+static struct {
+    unsigned count;
+    size_t len[2];
+    uint8_t wire[2][64];
+} g_mc_cap;
+
+static void mc_sink(void *user, const uint8_t *frame, size_t frame_len) {
+    unsigned i = g_mc_cap.count;
+    (void)user;
+    if (i < 2U && frame_len <= 64U) {
+        g_mc_cap.len[i] = frame_len;
+        memcpy(g_mc_cap.wire[i], frame, frame_len);
+    }
+    g_mc_cap.count++;
+}
+
+/* Send SET_MODE(PID) with `seq` and decode the single response frame:
+ * returns its msg_id (ARLO_MSG_ACK or ARLO_MSG_NACK) and, for a NACK,
+ * its err code through err_out. */
+static uint8_t mc_set_mode_pid(uint8_t seq, uint8_t *err_out) {
+    arlo_set_mode_fields_t f;
+    uint8_t body[ARLO_SET_MODE_BODY_BYTES];
+    uint8_t reply[16];
+    uint8_t mid = 0, got_seq = 0;
+    size_t n = 0, blen = 0;
+    arlo_nack_fields_t nk;
+    *err_out = 0U;
+    f.mode = ARLO_MODE_PID;
+    TEST_ASSERT_EQUAL_INT(ARLO_OK, arlo_set_mode_encode(&f, body, sizeof body, &n));
+    g_mc_cap.count = 0U;
+    arlo_modectl_command(&g_mc, ARLO_MSG_SET_MODE, seq, body, n);
+    TEST_ASSERT_EQUAL_UINT_MESSAGE(1U, g_mc_cap.count, "one response frame");
+    TEST_ASSERT_EQUAL_INT(ARLO_OK, arlo_frame_decode(g_mc_cap.wire[0], g_mc_cap.len[0], &mid,
+                                                     &got_seq, reply, sizeof reply, &blen));
+    (void)got_seq;
+    if (mid == ARLO_MSG_NACK) {
+        TEST_ASSERT_EQUAL_INT(ARLO_OK, arlo_nack_decode(reply, blen, &nk));
+        TEST_ASSERT_EQUAL_UINT_MESSAGE(ARLO_MSG_SET_MODE, nk.ref_id, "NACK ref_id");
+        TEST_ASSERT_EQUAL_UINT_MESSAGE(seq, nk.ref_seq, "NACK ref_seq");
+        *err_out = nk.err_code;
+    }
+    return mid;
+}
+
+void test_t11_pid_gate_opens_on_good_save(void) {
+    uint8_t junk[ROW_BYTES];
+    uint8_t cal[ARLO_NVM_CAL_PAYLOAD];
+    uint8_t err = 0;
+    boot_core();
+    memset(junk, 0xA5, sizeof junk);
+    file_write(0x0200, junk, 1U);
+    file_write(0x0300, junk, 1U);
+    boot_core(); /* reboot: cal blob INVALID → §10 nvm_error */
+    TEST_ASSERT_TRUE(arlo_nvm_nvm_error(&g_nvm));
+
+    arlo_modectl_init(&g_mc, mc_sink, NULL);
+    arlo_modectl_set_nvm_error(&g_mc, arlo_nvm_nvm_error(&g_nvm) ? 1U : 0U);
+    TEST_ASSERT_EQUAL_UINT_MESSAGE(ARLO_MSG_NACK, mc_set_mode_pid(1U, &err), "PID blocked");
+    TEST_ASSERT_EQUAL_UINT_MESSAGE(ARLO_NACK_NVM_ERROR, err, "NACK code");
+    TEST_ASSERT_EQUAL_UINT_MESSAGE(ARLO_MODE_IDLE, g_mc.mode, "stays IDLE");
+
+    /* Good save: fault clears with no reboot; the refreshed mirror opens
+     * the PID gate immediately (T11). */
+    make_cal_body(cal);
+    TEST_ASSERT_EQUAL_INT(ARLO_NVM_COMMIT_OK, arlo_nvm_commit_cal(&g_nvm, cal, sizeof cal));
+    TEST_ASSERT_FALSE(arlo_nvm_nvm_error(&g_nvm));
+    arlo_modectl_set_nvm_error(&g_mc, arlo_nvm_nvm_error(&g_nvm) ? 1U : 0U);
+    TEST_ASSERT_EQUAL_UINT_MESSAGE(ARLO_MSG_ACK, mc_set_mode_pid(2U, &err), "PID allowed");
+    TEST_ASSERT_EQUAL_UINT_MESSAGE(ARLO_MODE_PID, g_mc.mode, "PID entered");
+}
+
 /* T12: CFG_LOAD semantics — VALID reloads, FACTORY loads defaults,
  * INVALID leaves the live config untouched. */
 void test_t12_cfg_load_matrix(void) {
@@ -820,6 +899,7 @@ int main(void) {
     RUN_CASE(test_t9_verify_window_corruption);
     RUN_CASE(test_t10_reentrant_commit_busy);
     RUN_CASE(test_t11_cal_fault_and_clear);
+    RUN_CASE(test_t11_pid_gate_opens_on_good_save);
     RUN_CASE(test_t12_cfg_load_matrix);
     RUN_CASE(test_t13_erase_all);
     RUN_CASE(test_t15_file_policy);

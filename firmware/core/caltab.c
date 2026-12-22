@@ -16,7 +16,12 @@ static void put_i16_le(uint8_t *p, int16_t v) {
 
 /* One side of the payload: n = 0 is the identity fallback (nothing to
  * check); otherwise every pwm point must sit in the B4 domain [1500,
- * 2000] strictly increasing and every cps point in [0, 8000] (§6). */
+ * 2000] strictly increasing and every cps point in [0, 8000] (§6).
+ * Both arrays must be STRICTLY monotonic increasing: the stored table is
+ * read back through inverse interpolation (CPS→PWM), which is only
+ * single-valued when no two points share a cps value — cal-capture §5.3
+ * requires the MCU validator and the capture tool to agree on strict
+ * (not non-decreasing) monotonicity of both pwm_us[] and cps[]. */
 static int side_ok(uint8_t n, const int16_t *pwm_us, const int16_t *cps) {
     uint8_t i;
     if (n > ARLO_CALTAB_MAX_POINTS) {
@@ -30,6 +35,9 @@ static int side_ok(uint8_t n, const int16_t *pwm_us, const int16_t *cps) {
             return 0;
         }
         if (i > 0 && pwm_us[i] <= pwm_us[i - 1]) {
+            return 0;
+        }
+        if (i > 0 && cps[i] <= cps[i - 1]) {
             return 0;
         }
     }
