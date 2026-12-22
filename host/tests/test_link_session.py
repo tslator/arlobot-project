@@ -1,0 +1,255 @@
+"""test_link_session.py — window-1 session client against a scripted peer.
+
+Covers the H0 session/retry requirement: HELLO gate + major-version
+refusal (§2), seq counter (free-running, wraps, §1.2), ACK/NACK matching
+with the frozen 100 ms/500 ms budgets and ≤3 retries (§3.1–§3.2),
+telemetry interleaving, fire-and-forget sends (§3.4), link-loss
+propagation, and the ADR-0020 reconnect backoff schedule.
+"""
+
+from __future__ import annotations
+
+from collections import deque
+
+import pytest
+from arlobot.gen import codec
+from arlobot.link import (
+    LinkClient,
+    LinkFaultError,
+    LinkLost,
+    PortBusyError,
+    ReadTimeout,
+    TransportError,
+    VersionMismatchError,
+    backoff_delays,
+    connect_with_backoff,
+)
+
+TIMEOUT = object()  # script marker: this read times out
+
+
+class FakeTransport:
+    """Scripted transport: reads pop a script item, writes are recorded."""
+
+    def __init__(self, script: list[object] | None = None) -> None:
+        self.script: deque[object] = deque(script or [])
+        self.written: list[bytes] = []
+        self.closed = False
+        self.read_timeouts = 0
+
+    def read(self, timeout: float) -> bytes:
+        if not self.script:
+            self.read_timeouts += 1
+            raise ReadTimeout("script exhausted")
+        item = self.script.popleft()
+        if item is TIMEOUT:
+            self.read_timeouts += 1
+            raise ReadTimeout("scripted")
+        if isinstance(item, BaseException):
+            raise item
+        assert isinstance(item, bytes)
+        return item
+
+    def write(self, data: bytes) -> None:
+        self.written.append(bytes(data))
+
+    def close(self) -> None:
+        self.closed = True
+
+
+def ack_bytes(ref_id: int, ref_seq: int) -> bytes:
+    body = codec.ack_encode(codec.AckFields(ref_id=ref_id, ref_seq=ref_seq))
+    return codec.frame_encode(int(codec.MsgId.ACK), 0, body)
+
+
+def nack_bytes(ref_id: int, ref_seq: int, err: int) -> bytes:
+    body = codec.nack_encode(
+        codec.NackFields(ref_id=ref_id, ref_seq=ref_seq, err_code=err)
+    )
+    return codec.frame_encode(int(codec.MsgId.NACK), 0, body)
+
+
+def hello_ack_bytes(major: int = 0, minor: int = 6) -> bytes:
+    body = codec.hello_ack_encode(
+        codec.HelloAckFields(
+            major=major,
+            minor=minor,
+            fw_maj=0,
+            fw_min=0,
+            fw_patch=0,
+            board_id=0x51C7_0001,  # frozen sim constant (protocol §2 C1)
+            caps=int(codec.CapBit.SIM),
+            max_sample_hz=100,
+            git_hash="sim00000",
+            build_date=0,
+        )
+    )
+    return codec.frame_encode(int(codec.MsgId.HELLO_ACK), 0, body)
+
+
+def make_client(
+    script: list[object] | None = None,
+) -> tuple[LinkClient, FakeTransport]:
+    transport = FakeTransport(script)
+    return LinkClient(transport), transport
+
+
+class TestHello:
+    def test_success(self) -> None:
+        client, transport = make_client([hello_ack_bytes()])
+        ack = client.hello()
+        assert ack.board_id == 0x51C7_0001
+        assert client.hello_ack is ack
+        # Exactly one HELLO frame on the wire, seq 0, §4 body.
+        assert len(transport.written) == 1
+        sent = codec.frame_decode(transport.written[0])
+        assert sent.msg_id == int(codec.MsgId.HELLO)
+        assert sent.seq == 0
+        fields = codec.hello_decode(sent.body)
+        assert fields.major == 0 and fields.minor == 6
+        assert len(fields.host_id) == 16
+
+    def test_nack_version_mismatch_refuses(self) -> None:
+        client, _ = make_client(
+            [
+                nack_bytes(
+                    int(codec.MsgId.HELLO),
+                    0,
+                    int(codec.NackCode.VERSION_MISMATCH),
+                )
+            ]
+        )
+        with pytest.raises(VersionMismatchError, match="VERSION_MISMATCH"):
+            client.hello()
+
+    def test_ack_major_mismatch_refuses(self) -> None:
+        client, _ = make_client([hello_ack_bytes(major=1)])
+        with pytest.raises(VersionMismatchError):
+            client.hello()
+
+    def test_host_id_length_enforced(self) -> None:
+        with pytest.raises(ValueError):
+            LinkClient(FakeTransport(), host_id="too-short")
+
+
+class TestCommand:
+    def test_ack(self) -> None:
+        body = codec.set_mode_encode(codec.SetModeFields(mode=1))
+        client, transport = make_client([ack_bytes(int(codec.MsgId.SET_MODE), 0)])
+        result = client.command(int(codec.MsgId.SET_MODE), body)
+        assert result.ok
+        assert result.seq == 0
+        sent = codec.frame_decode(transport.written[0])
+        assert sent.msg_id == int(codec.MsgId.SET_MODE)
+        assert sent.body == body
+
+    def test_nack_is_a_result_not_an_exception(self) -> None:
+        client, _ = make_client(
+            [nack_bytes(int(codec.MsgId.CMD_VEL), 0, int(codec.NackCode.WRONG_MODE))]
+        )
+        result = client.command(int(codec.MsgId.CMD_VEL), b"\x00" * 8)
+        assert not result.ok
+        assert result.nack_code == int(codec.NackCode.WRONG_MODE)
+
+    def test_slow_ack_commands_succeed(self) -> None:
+        # CFG_SAVE / CAL_WRITE_TABLE take the 500 ms budget (§3.2 v0.1);
+        # the scripted peer ACKs immediately either way.
+        for msg_id in (codec.MsgId.CFG_SAVE, codec.MsgId.CAL_WRITE_TABLE):
+            client, _ = make_client([ack_bytes(int(msg_id), 0)])
+            assert client.command(int(msg_id)).ok
+
+    def test_retry_resends_identical_frame(self) -> None:
+        client, transport = make_client(
+            [TIMEOUT, ack_bytes(int(codec.MsgId.SET_MODE), 0)]
+        )
+        result = client.command(int(codec.MsgId.SET_MODE), b"\x00")
+        assert result.ok
+        assert len(transport.written) == 2
+        assert transport.written[0] == transport.written[1]  # same seq
+
+    def test_retries_exhaust_to_link_fault(self) -> None:
+        client, transport = make_client([TIMEOUT] * 99)
+        with pytest.raises(LinkFaultError):
+            client.command(int(codec.MsgId.SET_MODE), b"\x00")
+        # 1 initial send + 3 retries (§3.2 "≤ 3"), then report.
+        assert len(transport.written) == 1 + codec.TIMING_COMMAND_RETRIES
+
+    def test_telemetry_interleaved_before_ack(self) -> None:
+        status = codec.frame_encode(int(codec.MsgId.STATUS), 0, b"\x00" * 29)
+        client, _ = make_client([status, ack_bytes(int(codec.MsgId.SET_MODE), 0)])
+        assert client.command(int(codec.MsgId.SET_MODE), b"\x00").ok
+        frames = client.poll()
+        assert [f.msg_id for f in frames] == [int(codec.MsgId.STATUS)]
+
+    def test_seq_increments_and_wraps(self) -> None:
+        client, _ = make_client(
+            [
+                ack_bytes(int(codec.MsgId.SET_MODE), 0xFE),
+                ack_bytes(int(codec.MsgId.SET_MODE), 0xFF),
+                ack_bytes(int(codec.MsgId.SET_MODE), 0x00),
+            ]
+        )
+        client._seq = 0xFE
+        for expected in (0xFE, 0xFF, 0x00):  # free-running u8 wrap (§1.2)
+            result = client.command(int(codec.MsgId.SET_MODE), b"\x00")
+            assert result.ok and result.seq == expected
+        assert client.seq == 0x01
+
+    def test_send_unacked_bypasses_window(self) -> None:
+        client, transport = make_client([])  # any read would time out
+        seq = client.send_unacked(int(codec.MsgId.RAW_MOTOR), b"\x01\x02")
+        assert seq == 0
+        assert transport.read_timeouts == 0
+        sent = codec.frame_decode(transport.written[0])
+        assert sent.msg_id == int(codec.MsgId.RAW_MOTOR)
+
+    def test_link_lost_propagates_immediately(self) -> None:
+        client, _ = make_client([LinkLost("unplug")])
+        with pytest.raises(LinkLost):
+            client.command(int(codec.MsgId.SET_MODE), b"\x00")
+
+    def test_close_closes_transport(self) -> None:
+        client, transport = make_client()
+        client.close()
+        assert transport.closed
+
+
+class TestReconnect:
+    def test_backoff_schedule(self) -> None:
+        delays = backoff_delays()
+        assert [next(delays) for _ in range(6)] == [0.5, 1.0, 2.0, 4.0, 5.0, 5.0]
+
+    def test_reconnect_backoff_then_success(self) -> None:
+        slept: list[float] = []
+        attempts = {"n": 0}
+
+        def connect_fn() -> LinkClient:
+            attempts["n"] += 1
+            if attempts["n"] < 3:
+                raise LinkLost("port gone")
+            client, _ = make_client()
+            return client
+
+        client = connect_with_backoff(connect_fn, sleep=slept.append)
+        assert isinstance(client, LinkClient)
+        assert slept == [0.5, 1.0]  # ADR-0020: 0.5 s → 1 s → …
+
+    def test_port_busy_is_terminal(self) -> None:
+        slept: list[float] = []
+
+        def connect_fn() -> LinkClient:
+            raise PortBusyError("/dev/ttyACM0")
+
+        with pytest.raises(PortBusyError, match="port busy — use --via-bridge"):
+            connect_with_backoff(connect_fn, sleep=slept.append)
+        assert slept == []  # never a silent retry (ADR-0026 decision 2)
+
+    def test_max_attempts_gives_up(self) -> None:
+        slept: list[float] = []
+
+        def connect_fn() -> LinkClient:
+            raise TransportError("still down")
+
+        with pytest.raises(TransportError):
+            connect_with_backoff(connect_fn, sleep=slept.append, max_attempts=2)
+        assert slept == [0.5]
