@@ -125,3 +125,10 @@ bd prime                # Refresh Beads context
 
 **Architecture in one line:** issues live in a local Dolt DB; sync uses `refs/dolt/data` on your git remote; `.beads/issues.jsonl` is a passive export. See https://github.com/gastownhall/beads/blob/main/docs/core-concepts/sync-concepts.md for details and anti-patterns.
 <!-- END BEADS CODEX SETUP -->
+
+## C comments
+
+- Comment intent, rationale, non-obvious behavior, and caller-visible contracts; don't narrate clear code.
+- In public headers, document pointer nullability, buffer ownership/lifetime and size, units, return/error behavior, side effects, and thread/interrupt safety when known.
+- Keep comments accurate against the implementation and specs. Prefer durable design references over stale bead or phase history; don't claim unverified guarantees.
+- Follow the existing block-comment style and `.clang-format` wrapping. Doxygen is not required. Preserve generated, vendor, and legal notices; update generated comments at their source.
