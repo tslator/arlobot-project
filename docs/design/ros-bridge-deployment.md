@@ -177,8 +177,8 @@ measurements against the frozen timers. No simulated evidence closes these
 
 | # | Open point | Status / gate |
 |---|---|---|
-| D1 | Onboard-SBC deployment (where the bridge runs on the robot): power/boot order, WiFi control-path acceptability, imaging ownership | **U** — open with named criteria in [ADR-0025](../adr/0025-robot-deployment-topology.md) [E142]; F4 timeframe |
-| D2 | ROS-side discovery/QoS behavior across WiFi (if Option A): DDS discovery storms, `status` ≥ 1 Hz liveness over lossy radio | **U** — rides D1; frozen QoS assumed wired |
+| D1 | Onboard-SBC deployment (where the bridge runs on the robot): power/boot order, WiFi control-path acceptability, imaging ownership | **U** — explicitly re-deferred to the F4 timeframe (2026-12-22, ADR-0025 addendum) with named criteria unchanged [E142] |
+| D2 | ROS-side discovery/QoS behavior across WiFi (if Option A): DDS discovery storms, `status` ≥ 1 Hz liveness over lossy radio | **U** — rides D1 (re-deferred to F4 per ADR-0025 addendum); frozen QoS assumed wired |
 | D3 | `arlobot_msgs` release/versioning story outside the Docker image (e.g. users building their own ROS workspace) | **A** — image-only build is the frozen v0 scope; revisit if external consumers appear |
 | D4 | Bridge-side rate limiting of `cmd_vel` inbound (currently: forward everything, MCU clamps) | design choice, not frozen — keep as-is unless T10-class evidence shows inbound flooding matters |
 | D5 | Multi-robot namespacing (one bridge per robot on a shared ROS graph) | **U** — out of v0 scope; revisit at fleet scale |

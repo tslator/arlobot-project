@@ -1,6 +1,7 @@
 # ADR-0025 — Robot deployment topology: off-board host assumed, onboard-SBC target open, network-attached MCU rejected for now
 
-**Status:** Accepted (2026-12-20)
+**Status:** Accepted (2026-12-20); A-vs-B choice explicitly re-deferred to the
+F4 timeframe (2026-12-22, see Addendum)
 **Source:** independent Chief Architect review of the design set (2026-12-20):
 "The ROS Docker image is specifically planned for the bridge and development/test
 environment; that does not by itself establish the final robot deployment
@@ -100,3 +101,14 @@ ADR-0016 amendment path.
 - Open decision tracked in Beads alongside F4; when the A-vs-B choice is made
   it is recorded by a follow-up ADR (and an ADR-0016 amendment if any frozen
   content must change).
+
+## Addendum — explicit re-deferral (2026-12-22, bead arlobot-7ms.1)
+
+The A-vs-B adjudication gate (decision 2) was reviewed on 2026-12-22 and the
+deferral is **explicitly reaffirmed**: the final choice is made **at the F4
+timeframe**, when hardware exists. No off-board analysis is pulled forward;
+the named criteria (power budget, WiFi control-path acceptability, imaging
+and update ownership, F4 evidence-rig impact) stand unchanged, and Option B
+remains the assumed baseline for M1–M4 work and the F4 rig. The dependent §9
+rows (ros-bridge-deployment D1/D2, host-link-cli-cal D4) were updated in the
+same change set.

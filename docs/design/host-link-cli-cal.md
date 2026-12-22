@@ -190,7 +190,7 @@ timing) and the abort paths on hardware. No simulated evidence closes these
 | D1 | Serial library + CDC connect/disconnect semantics on Linux (e.g. pyserial vs raw termios) | **Resolved (2026-12-22)** — pyserial + `flock` via `Serial.fileno()`; connect/disconnect semantics frozen in [ADR-0026](../adr/0026-serial-library-cdc-semantics.md); real-CDC `flock`/unplug confirmation is an F4 checklist item there |
 | D2 | `--via-bridge` relay latency under bridge load (CLI responsiveness, not safety) | **U** — measure at M3; the relay is session-blind by design [E110] |
 | D3 | Battery health is prompt-only (no battery telemetry in v0, cal §6) | frozen limitation — revisit only via protocol amendment |
-| D4 | Calibration ergonomics if the onboard-SBC topology is chosen (where the CLI runs) | **U** — rides [ADR-0025](../adr/0025-robot-deployment-topology.md) [E142] |
+| D4 | Calibration ergonomics if the onboard-SBC topology is chosen (where the CLI runs) | **U** — rides [ADR-0025](../adr/0025-robot-deployment-topology.md) [E142]; A-vs-B explicitly re-deferred to F4 (ADR-0025 addendum, 2026-12-22) |
 | D5 | Custom ladder files / settle-knob exposure | frozen deferred (cal §8) — not re-decided here |
 
 Everything not listed above is frozen: this document cites spec sections and
