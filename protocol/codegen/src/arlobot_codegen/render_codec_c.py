@@ -945,16 +945,24 @@ def _byte_helper_defs(spec: Spec) -> list[str]:
         ]
     if "i16" in used:
         lines += [
-            "static void arlo_put_i16(uint8_t *dst, int16_t v) { arlo_put_u16(dst, (uint16_t)v); }",
+            "static void arlo_put_i16(uint8_t *dst, int16_t v) {",
+            "    arlo_put_u16(dst, (uint16_t)v);",
+            "}",
             "",
-            "static int16_t arlo_get_i16(const uint8_t *src) { return (int16_t)arlo_get_u16(src); }",
+            "static int16_t arlo_get_i16(const uint8_t *src) {",
+            "    return (int16_t)arlo_get_u16(src);",
+            "}",
             "",
         ]
     if "i32" in used:
         lines += [
-            "static void arlo_put_i32(uint8_t *dst, int32_t v) { arlo_put_u32(dst, (uint32_t)v); }",
+            "static void arlo_put_i32(uint8_t *dst, int32_t v) {",
+            "    arlo_put_u32(dst, (uint32_t)v);",
+            "}",
             "",
-            "static int32_t arlo_get_i32(const uint8_t *src) { return (int32_t)arlo_get_u32(src); }",
+            "static int32_t arlo_get_i32(const uint8_t *src) {",
+            "    return (int32_t)arlo_get_u32(src);",
+            "}",
             "",
         ]
     if "f32" in used:

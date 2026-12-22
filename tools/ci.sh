@@ -123,9 +123,9 @@ step_format() {
   clang_format=$(prefer_system clang-format)
   echo "  clang-format: $("$clang_format" --version)"
   # firmware/vendor/** is vendored third-party code — never format-gated (§2).
-  # firmware/gen/** is codegen output owned by the generator (regen-diff gate
-  # in step 1 pins its exact bytes) — formatting it would break sync-check.
-  find firmware -path firmware/vendor -prune -o -path firmware/gen -prune -o \
+  # firmware/gen/** is codegen output, but the renderer emits it already
+  # clang-format clean, so it is format-gated like the rest of firmware/.
+  find firmware -path firmware/vendor -prune -o \
     \( -name '*.c' -o -name '*.h' \) \
     -exec "$clang_format" --dry-run -Werror {} +
 }
