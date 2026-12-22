@@ -36,8 +36,10 @@ class FakeTransport:
         self.written: list[bytes] = []
         self.closed = False
         self.read_timeouts = 0
+        self.read_budgets: list[float] = []
 
     def read(self, timeout: float) -> bytes:
+        self.read_budgets.append(timeout)
         if not self.script:
             self.read_timeouts += 1
             raise ReadTimeout("script exhausted")
@@ -157,6 +159,38 @@ class TestCommand:
         for msg_id in (codec.MsgId.CFG_SAVE, codec.MsgId.CAL_WRITE_TABLE):
             client, _ = make_client([ack_bytes(int(msg_id), 0)])
             assert client.command(int(msg_id)).ok
+
+    def test_slow_set_is_exactly_the_two_commit_commands(self) -> None:
+        # The generated codec is the single source of truth (§3.2 v0.1):
+        # only CFG_SAVE and CAL_WRITE_TABLE leave the 100 ms budget.
+        assert set(codec.TIMING_ACK_SLOW_MESSAGES) == {"CFG_SAVE", "CAL_WRITE_TABLE"}
+        assert codec.TIMING_ACK_EXPECTED_SLOW_MS == 500
+        assert codec.TIMING_ACK_EXPECTED_MS == 100
+
+    def _read_budgets(self, msg_id: int) -> list[float]:
+        """Per-attempt read budgets for one command: a frozen clock plus
+        an empty script (every read times out) makes each budget exactly
+        the configured ACK timeout, and the retries exhaust to
+        LinkFaultError after 1 send + ≤3 retries (§3.1)."""
+        transport = FakeTransport([])
+        client = LinkClient(transport, clock=lambda: 0.0)
+        with pytest.raises(LinkFaultError):
+            client.command(int(msg_id))
+        assert len(transport.written) == 1 + codec.TIMING_COMMAND_RETRIES
+        return transport.read_budgets
+
+    def test_slow_commands_get_the_500ms_budget(self) -> None:
+        for name in codec.TIMING_ACK_SLOW_MESSAGES:
+            budgets = self._read_budgets(int(codec.MsgId[name]))
+            assert budgets == [0.5] * (1 + codec.TIMING_COMMAND_RETRIES), name
+
+    def test_all_other_commands_get_the_100ms_budget(self) -> None:
+        slow = {int(codec.MsgId[n]) for n in codec.TIMING_ACK_SLOW_MESSAGES}
+        for msg_id in codec.MsgId:
+            if int(msg_id) in slow:
+                continue
+            budgets = self._read_budgets(int(msg_id))
+            assert budgets == [0.1] * (1 + codec.TIMING_COMMAND_RETRIES), msg_id.name
 
     def test_retry_resends_identical_frame(self) -> None:
         client, transport = make_client(

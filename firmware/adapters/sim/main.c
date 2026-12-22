@@ -503,11 +503,22 @@ static uint8_t cfg_nack_code(arlo_cfg_result r) {
     return r == ARLO_CFG_RATE_LIMIT ? ARLO_NACK_RATE_LIMIT : ARLO_NACK_BAD_PAYLOAD;
 }
 
-/* Config-class (0x4x) dispatch (E5-ii, protocol §4/§7). The session has
- * already gated HELLO, occupied the single pending slot, and returned
- * UNHANDLED, so this dispatcher owes exactly one ACK/NACK in arrival
- * order. CFG_SAVE/CFG_LOAD (persistence) are E5-iii and fall through
- * unclaimed. */
+/* Config-class (0x4x) dispatch (E5-ii, protocol §4/§7; CFG_SAVE/CFG_LOAD
+ * persistence wired by bead arlobot-dvz.2, N2). The session has already
+ * gated HELLO, occupied the single pending slot, and returned UNHANDLED,
+ * so this dispatcher owes exactly one ACK/NACK in arrival order.
+ *  - CFG_SAVE: magic-gated (§4), then the config-blob commit through the
+ *    blob core (nvram §4): validate → A/B ping-pong → read-back verify.
+ *    OK → ACK (durably persisted, host budget 500 ms, §3.2 v0.1); REJECT
+ *    → NACK(BAD_PAYLOAD) with NVRAM untouched; NVM_ERROR → NACK(NVM_ERROR)
+ *    with the fault latched and the old copy authoritative; a re-entrant
+ *    retry mid-save (T10, §10) → NACK(BUSY). The modectl nvm_error mirror
+ *    is refreshed on every commit outcome, so a good save re-opens the
+ *    PID/RAW gate without a reboot (T11 symmetry with the CAL path).
+ *  - CFG_LOAD: magic-gated, then arlo_nvm_cfg_load over the live store
+ *    (nvram §10): VALID reloads the persisted image (ACK), FACTORY loads
+ *    the ROM defaults (ACK), INVALID NACKs(NVM_ERROR) with the running
+ *    config untouched. The pid/lim groups apply live after a load. */
 static void handle_config_frame(const arlo_frame_t *frame) {
     switch (frame->msg_id) {
     case ARLO_MSG_CFG_SET: {
@@ -569,8 +580,45 @@ static void handle_config_frame(const arlo_frame_t *frame) {
         emit_ack(frame->msg_id, frame->seq);
         return;
     }
+    case ARLO_MSG_CFG_SAVE: {
+        arlo_cfg_save_fields_t f;
+        if (arlo_cfg_save_decode(frame->body, frame->body_len, &f) != ARLO_OK ||
+            f.magic != ARLO_CFG_SAVE_MAGIC) {
+            emit_nack(frame->msg_id, frame->seq, ARLO_NACK_BAD_PAYLOAD);
+            return;
+        }
+        arlo_nvm_commit_result_t rc = arlo_nvm_commit_config(&g_nvm_core, &g_cfg);
+        if (rc == ARLO_NVM_COMMIT_OK) {
+            nvm_mirror_modectl_fault(); /* a good save clears the config fault */
+            emit_ack(frame->msg_id, frame->seq);
+        } else if (rc == ARLO_NVM_COMMIT_BUSY) {
+            emit_nack(frame->msg_id, frame->seq, ARLO_NACK_BUSY);
+        } else if (rc == ARLO_NVM_COMMIT_NVM_ERROR) {
+            nvm_mirror_modectl_fault(); /* §5.2 gate closes on the new fault */
+            emit_nack(frame->msg_id, frame->seq, ARLO_NACK_NVM_ERROR);
+        } else {
+            emit_nack(frame->msg_id, frame->seq, ARLO_NACK_BAD_PAYLOAD);
+        }
+        return;
+    }
+    case ARLO_MSG_CFG_LOAD: {
+        arlo_cfg_load_fields_t f;
+        if (arlo_cfg_load_decode(frame->body, frame->body_len, &f) != ARLO_OK ||
+            f.magic != ARLO_CFG_LOAD_MAGIC) {
+            emit_nack(frame->msg_id, frame->seq, ARLO_NACK_BAD_PAYLOAD);
+            return;
+        }
+        if (arlo_nvm_cfg_load(&g_nvm_core, &g_cfg) == ARLO_NVM_LOAD_NVM_ERROR) {
+            /* INVALID blob: running config untouched (nvram §10, T12). */
+            emit_nack(frame->msg_id, frame->seq, ARLO_NACK_NVM_ERROR);
+            return;
+        }
+        apply_config_to_pid(); /* VALID reload or FACTORY defaults apply live */
+        emit_ack(frame->msg_id, frame->seq);
+        return;
+    }
     default:
-        /* CFG_SAVE/CFG_LOAD: persistence is E5-iii; unclaimed for now. */
+        /* No 0x4-class message is left unclaimed. */
         fprintf(stderr, "arlobot_sim: no dispatcher yet; dropping msg 0x%02x seq %u\n",
                 frame->msg_id, (unsigned)frame->seq);
         return;
@@ -598,8 +646,10 @@ static int sim_float_bad(float x) {
  * bounds, atomic reject) and answers ACK / NACK(BAD_PAYLOAD) /
  * NACK(RATE_LIMIT); CFG_GET answers with CFG_SNAPSHOT frame(s) (single
  * key, or the full snapshot terminated by key = 0xFFFF); CFG_CLEAR
- * resets to the ROM defaults. pid/lim key sets apply live to the PID
- * instance; the other groups persist in the store for later consumers.
+ * resets to the ROM defaults; CFG_SAVE/CFG_LOAD persist/reload the
+ * config blob through the NVRAM core (N2, nvram §10). pid/lim key sets
+ * apply live to the PID instance; the other groups persist in the store
+ * for later consumers.
  */
 static void framing_frame_sink(void *user, const arlo_frame_t *frame) {
     sim_state_t *s = user;

@@ -13,7 +13,11 @@ RAW watchdog, the CMD_VEL timeout ramp through the real limiter, and the
 S5 WDT expiry (injected hang -> FAULT(wdt_reset) -> boot-state reconnect).
 Also drives the S14 config surface (bead arlobot-x85.6.2, E5-ii): CFG_SET
 ACK/NACK (bounds, unknown key, telem rate cap), CFG_GET echo + full
-snapshot, and CFG_CLEAR defaults. Also drives the S1-iv-a plant end-to-end
+snapshot, and CFG_CLEAR defaults. Also drives the N2 config-persistence
+surface (bead arlobot-dvz.2): the CFG_SAVE/CFG_LOAD magic gate, CFG_SET +
+CFG_SAVE persisting across a sim restart on the same nvm file, and the
+T12 CFG_LOAD matrix (VALID reload / FACTORY defaults / INVALID
+NACK(NVM_ERROR) untouched-RAM). Also drives the S1-iv-a plant end-to-end
 (bead arlobot-v71.1.4.1): CMD_VEL in PID mode moves the ENCODERS/ODOM
 counts in the commanded direction at a plausible rate over loopback. Also
 drives the E6-ii FAULT surface (bead arlobot-x85.7.2): the FAULT_GET round
@@ -534,6 +538,192 @@ def smoke_config(binary: str, nvm_path: str) -> None:
         except subprocess.TimeoutExpired:
             proc.kill()
             proc.wait(timeout=5)
+
+
+class CfgPersistSession:
+    """One launched sim + HELLO-gated socket with CFG_* command helpers
+    (bead arlobot-dvz.2). Each instance owns a subprocess, so a restart on
+    the same --nvm-file models a power cycle for persistence checks."""
+
+    ACK_ID = int(codec.MsgId.ACK)
+    NACK_ID = int(codec.MsgId.NACK)
+    SNAP_ID = int(codec.MsgId.CFG_SNAPSHOT)
+    REPLY_IDS = {ACK_ID, NACK_ID}
+
+    def __init__(self, binary: str, nvm_path: str, tag: str) -> None:
+        self.tag = tag
+        self.seq = 10
+        port = free_port()
+        self.proc = subprocess.Popen(
+            [binary, "--tcp", f"127.0.0.1:{port}", "--nvm-file", nvm_path],
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+        )
+        deadline = time.monotonic() + CONNECT_TIMEOUT_S
+        sock: socket.socket | None = None
+        while time.monotonic() < deadline:
+            if self.proc.poll() is not None:
+                raise RuntimeError(f"sim exited early with code {self.proc.returncode}")
+            try:
+                sock = socket.create_connection(("127.0.0.1", port), timeout=RECV_TIMEOUT_S)
+                break
+            except OSError:
+                time.sleep(0.05)
+        if sock is None:
+            raise RuntimeError("timed out connecting to the sim listener")
+        sock.settimeout(RECV_TIMEOUT_S)
+        self.sock = sock
+        self.buf = bytearray()
+        hello = codec.hello_encode(
+            codec.HelloFields(major=PROTOCOL_MAJOR, minor=0, host_id="sim-smoke-cfgp!!")
+        )
+        sock.sendall(codec.frame_encode(int(codec.MsgId.HELLO), 1, hello))
+        if read_frame(sock, self.buf).msg_id != int(codec.MsgId.HELLO_ACK):
+            fail(f"{self.tag}: expected HELLO_ACK")
+
+    def close(self) -> None:
+        self.sock.close()
+        if self.proc.poll() is None:
+            self.proc.terminate()
+        try:
+            self.proc.wait(timeout=5)
+        except subprocess.TimeoutExpired:
+            self.proc.kill()
+            self.proc.wait(timeout=5)
+
+    def send(self, msg_id: int, body: bytes) -> int:
+        self.sock.sendall(codec.frame_encode(msg_id, self.seq, body))
+        used = self.seq
+        self.seq += 1
+        return used
+
+    def check_ack(self, label: str, ref_id: int, ref_seq: int) -> None:
+        fr = next_frame_of(self.sock, self.buf, self.REPLY_IDS, RECV_TIMEOUT_S)
+        if fr is None:
+            fail(f"{self.tag}: {label}: no ACK/NACK arrived")
+        elif fr.msg_id == self.NACK_ID:
+            n = codec.nack_decode(fr.body)
+            fail(f"{self.tag}: {label}: expected ACK, got NACK err={n.err_code}")
+        else:
+            a = codec.ack_decode(fr.body)
+            if a.ref_id != ref_id or a.ref_seq != ref_seq:
+                fail(f"{self.tag}: {label}: ACK ref {a.ref_id:#04x}/{a.ref_seq} "
+                     f"!= {ref_id:#04x}/{ref_seq}")
+
+    def check_nack(self, label: str, ref_id: int, ref_seq: int, err: int) -> None:
+        fr = next_frame_of(self.sock, self.buf, self.REPLY_IDS, RECV_TIMEOUT_S)
+        if fr is None:
+            fail(f"{self.tag}: {label}: no ACK/NACK arrived")
+        elif fr.msg_id == self.ACK_ID:
+            fail(f"{self.tag}: {label}: expected NACK({err}), got ACK")
+        else:
+            n = codec.nack_decode(fr.body)
+            if n.ref_id != ref_id or n.ref_seq != ref_seq or n.err_code != err:
+                fail(f"{self.tag}: {label}: got NACK ref {n.ref_id:#04x}/{n.ref_seq} "
+                     f"err={n.err_code}, expected ref {ref_id:#04x}/{ref_seq} err={err}")
+
+    def cfg_set(self, key: int, value: float) -> int:
+        return self.send(
+            int(codec.MsgId.CFG_SET), codec.cfg_set_encode(codec.CfgSetFields(key=key, value=value))
+        )
+
+    def cfg_get(self, key: int) -> "codec.CfgSnapshotFields | None":
+        ref = self.send(int(codec.MsgId.CFG_GET), codec.cfg_get_encode(codec.CfgGetFields(key=key)))
+        fr = next_frame_of(self.sock, self.buf, {self.SNAP_ID} | self.REPLY_IDS, RECV_TIMEOUT_S)
+        if fr is None or fr.msg_id != self.SNAP_ID:
+            got = "timeout" if fr is None else f"0x{fr.msg_id:02x}"
+            fail(f"{self.tag}: CFG_GET key=0x{key:04x}: expected CFG_SNAPSHOT first, got {got}")
+            return None
+        f = codec.cfg_snapshot_decode(fr.body)
+        if f.key != key:
+            fail(f"{self.tag}: CFG_GET key=0x{key:04x}: snapshot echoed key 0x{f.key:04x}")
+        self.check_ack(f"CFG_GET 0x{key:04x}", int(codec.MsgId.CFG_GET), ref)
+        return f
+
+
+def smoke_cfg_persist(binary: str, tmp: str) -> None:
+    """N2 — CFG_SAVE/CFG_LOAD over the wire (bead arlobot-dvz.2, nvram §10,
+    T12 matrix): wrong-magic CFG_SAVE/CFG_LOAD NACK(BAD_PAYLOAD); CFG_SET +
+    CFG_SAVE persists across a sim restart on the same --nvm-file; CFG_LOAD
+    VALID reloads the saved image + ACK; FACTORY (erased medium) loads the
+    ROM defaults + ACK; INVALID (garbage in both config slot headers)
+    NACKs(NVM_ERROR) with the live config untouched. The T10 mid-save
+    NACK(BUSY) mapping is pinned in test_nvram.c (the sim commits
+    synchronously, so it can never appear on this wire)."""
+    kp = int(codec.ConfigKeyId.PID_KP_L)
+    kp_spec = codec.CONFIG_BY_KEY[kp]
+    SAVE_ID = int(codec.MsgId.CFG_SAVE)
+    LOAD_ID = int(codec.MsgId.CFG_LOAD)
+    BAD = int(codec.NackCode.BAD_PAYLOAD)
+    NVM_ERR = int(codec.NackCode.NVM_ERROR)
+    save_body = codec.cfg_save_encode(codec.CfgSaveFields(magic=int(codec.CFG_SAVE_MAGIC)))
+    load_body = codec.cfg_load_encode(codec.CfgLoadFields(magic=int(codec.CFG_LOAD_MAGIC)))
+
+    # 1. Magic gate, then CFG_SET + CFG_SAVE -> ACK (durably persisted).
+    nvm = str(Path(tmp) / "nvm13.bin")
+    s = CfgPersistSession(binary, nvm, "cfg-save")
+    try:
+        ref = s.send(SAVE_ID, codec.cfg_save_encode(codec.CfgSaveFields(magic=0x00000000)))
+        s.check_nack("CFG_SAVE bad magic", SAVE_ID, ref, BAD)
+        ref = s.send(LOAD_ID, codec.cfg_load_encode(codec.CfgLoadFields(magic=0x00000000)))
+        s.check_nack("CFG_LOAD bad magic", LOAD_ID, ref, BAD)
+        ref = s.cfg_set(kp, 5.0)
+        s.check_ack("CFG_SET pid.kp_l=5.0", int(codec.MsgId.CFG_SET), ref)
+        ref = s.send(SAVE_ID, save_body)
+        s.check_ack("CFG_SAVE", SAVE_ID, ref)
+    finally:
+        s.close()
+
+    # 2. Restart on the same file: the saved value is live at boot, and
+    #    CFG_LOAD (VALID) reloads it over a later live change.
+    s = CfgPersistSession(binary, nvm, "cfg-valid")
+    try:
+        f = s.cfg_get(kp)
+        if f is not None and abs(f.value - 5.0) > 1e-6:
+            fail(f"cfg-valid: value after restart is {f.value}, expected saved 5.0")
+        ref = s.cfg_set(kp, 1.0)
+        s.check_ack("CFG_SET pid.kp_l=1.0", int(codec.MsgId.CFG_SET), ref)
+        ref = s.send(LOAD_ID, load_body)
+        s.check_ack("CFG_LOAD VALID", LOAD_ID, ref)
+        f = s.cfg_get(kp)
+        if f is not None and abs(f.value - 5.0) > 1e-6:
+            fail(f"cfg-valid: VALID reload gave {f.value}, expected saved 5.0")
+    finally:
+        s.close()
+
+    # 3. FACTORY (fresh erased medium): CFG_LOAD loads the ROM defaults + ACK.
+    s = CfgPersistSession(binary, str(Path(tmp) / "nvm14.bin"), "cfg-factory")
+    try:
+        ref = s.cfg_set(kp, 7.0)
+        s.check_ack("CFG_SET pid.kp_l=7.0", int(codec.MsgId.CFG_SET), ref)
+        ref = s.send(LOAD_ID, load_body)
+        s.check_ack("CFG_LOAD FACTORY", LOAD_ID, ref)
+        f = s.cfg_get(kp)
+        if f is not None and abs(f.value - kp_spec.default) > 1e-6:
+            fail(f"cfg-factory: FACTORY load gave {f.value}, expected default "
+                 f"{kp_spec.default}")
+    finally:
+        s.close()
+
+    # 4. INVALID: garbage over both config slot headers (nvram §9 lets an
+    #    existing 2048 B file through as-is) -> CFG_LOAD NACKs(NVM_ERROR)
+    #    and the running config stays exactly as set live.
+    bad = str(Path(tmp) / "nvm15.bin")
+    blob = bytearray(b"\x00" * 2048)
+    blob[0x0000] = 0xA5  # slot A header magic byte
+    blob[0x0100] = 0xA5  # slot B header magic byte
+    Path(bad).write_bytes(blob)
+    s = CfgPersistSession(binary, bad, "cfg-invalid")
+    try:
+        ref = s.cfg_set(kp, 3.0)
+        s.check_ack("CFG_SET pid.kp_l=3.0", int(codec.MsgId.CFG_SET), ref)
+        ref = s.send(LOAD_ID, load_body)
+        s.check_nack("CFG_LOAD INVALID", LOAD_ID, ref, NVM_ERR)
+        f = s.cfg_get(kp)
+        if f is not None and abs(f.value - 3.0) > 1e-6:
+            fail(f"cfg-invalid: INVALID load changed the live config to {f.value}")
+    finally:
+        s.close()
 
 
 def smoke_wdt_reset(binary: str, nvm_path: str) -> None:
@@ -1643,6 +1833,7 @@ def main() -> int:
         smoke_session(binary, str(Path(tmp) / "nvm.bin"))
         smoke_control(binary, str(Path(tmp) / "nvm2.bin"))
         smoke_config(binary, str(Path(tmp) / "nvm4.bin"))
+        smoke_cfg_persist(binary, tmp)
         smoke_plant(binary, str(Path(tmp) / "nvm5.bin"))
         smoke_fault_query(binary, str(Path(tmp) / "nvm6.bin"))
         smoke_wdt_reset(binary, str(Path(tmp) / "nvm3.bin"))

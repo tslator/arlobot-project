@@ -6,6 +6,11 @@
  * verify-window corruption (T9) and re-entrant commits (T10) are injected
  * in the write hook without touching the adapter's §9 file policy. A
  * reboot is modelled by re-initialising the core over the same file.
+ *
+ * The message-level half (bead arlobot-dvz.2, N2) mirrors the sim
+ * adapter's CFG_SAVE/CFG_LOAD frame contract (magic gate + §10 ACK/NACK
+ * mapping) for T10's mid-save retry and the T12 matrix; the full binary
+ * path runs over TCP in test/sim_smoke.py.
  */
 #include <sys/stat.h>
 #include <unistd.h>
@@ -41,6 +46,7 @@ static int g_writes_done;
 static int g_reenter_at; /* re-entrant commit after the Nth write (T10) */
 static const arlo_config_t *g_reenter_cfg;
 static arlo_nvm_commit_result_t g_reenter_result;
+static int g_reenter_wire; /* 1: reentry goes through the CFG_SAVE frame (T10-w) */
 
 static void rig_reset(void) {
     g_budget = -1;
@@ -52,7 +58,12 @@ static void rig_reset(void) {
     g_reenter_at = -1;
     g_reenter_cfg = NULL;
     g_reenter_result = ARLO_NVM_COMMIT_OK;
+    g_reenter_wire = 0;
 }
+
+/* Forward: the CFG_* frame dispatcher replica (message-level contract,
+ * defined with the T10-w/T12-w section below the blob-core suites). */
+static void cfg_save_dispatch(const uint8_t *body, size_t body_len, uint8_t seq);
 
 /* ---- ops rig over the nvm_file ctx API ----------------------------------- */
 /* A torn write commits only the first `allow` bytes of the row window
@@ -108,7 +119,19 @@ static bool rig_write(void *user, uint16_t off, const uint8_t *buf, uint16_t n_r
         }
     }
     if (g_reenter_at >= 0 && g_writes_done == g_reenter_at && g_reenter_cfg != NULL) {
-        g_reenter_result = arlo_nvm_commit_config(&g_nvm, g_reenter_cfg);
+        if (g_reenter_wire) {
+            /* T10 message-level half: the retry arrives as a second
+             * CFG_SAVE frame mid-commit (host retry after the 500 ms
+             * ACK budget, §3.2 v0.1). */
+            arlo_cfg_save_fields_t sf;
+            uint8_t sbody[ARLO_CFG_SAVE_BODY_BYTES];
+            size_t sn = 0;
+            sf.magic = ARLO_CFG_SAVE_MAGIC;
+            TEST_ASSERT_EQUAL_INT(ARLO_OK, arlo_cfg_save_encode(&sf, sbody, sizeof sbody, &sn));
+            cfg_save_dispatch(sbody, sn, 99U);
+        } else {
+            g_reenter_result = arlo_nvm_commit_config(&g_nvm, g_reenter_cfg);
+        }
     }
     return true;
 }
@@ -772,6 +795,203 @@ void test_t12_cfg_load_matrix(void) {
     TEST_ASSERT_EQUAL_FLOAT(-7.0f, live.values[0]);
 }
 
+/* ---- Message-level CFG_* dispatcher contract (bead arlobot-dvz.2, N2) ---
+ * The CFG_SAVE/CFG_LOAD branch of adapters/sim/main.c handle_config_frame,
+ * mirrored here as in the T11 integration half above: magic-gated decode
+ * → blob-core commit/load → exactly one ACK/NACK per the nvram §10
+ * mapping (OK → ACK, REJECT → NACK(BAD_PAYLOAD), NVM_ERROR →
+ * NACK(NVM_ERROR), BUSY → NACK(BUSY)). The full binary path over TCP is
+ * exercised by test/sim_smoke.py; this section pins the frame-level
+ * mapping — including the T10 mid-save retry, which the sim's synchronous
+ * commit can never expose on the wire (window-1 + serial dispatch). */
+
+static arlo_config_t g_live_cfg; /* the dispatcher's "live store" (g_cfg) */
+static struct {
+    unsigned count;
+    size_t len[4];
+    uint8_t wire[4][ARLO_FRAME_MAX_PAYLOAD_BYTES + 3U];
+} g_cfg_cap;
+
+static void cfg_sink(void *user, const uint8_t *frame, size_t frame_len) {
+    unsigned i = g_cfg_cap.count;
+    (void)user;
+    if (i < 4U && frame_len <= sizeof g_cfg_cap.wire[0]) {
+        g_cfg_cap.len[i] = frame_len;
+        memcpy(g_cfg_cap.wire[i], frame, frame_len);
+    }
+    g_cfg_cap.count++;
+}
+
+static void cfg_emit(uint8_t msg_id, uint8_t ref_id, uint8_t ref_seq, uint8_t err) {
+    uint8_t body[ARLO_NACK_BODY_BYTES];
+    uint8_t frame[ARLO_FRAME_MAX_PAYLOAD_BYTES + 3U];
+    size_t n = 0, flen = 0;
+    if (msg_id == ARLO_MSG_ACK) {
+        arlo_ack_fields_t f;
+        f.ref_id = ref_id;
+        f.ref_seq = ref_seq;
+        TEST_ASSERT_EQUAL_INT(ARLO_OK, arlo_ack_encode(&f, body, sizeof body, &n));
+    } else {
+        arlo_nack_fields_t f;
+        f.ref_id = ref_id;
+        f.ref_seq = ref_seq;
+        f.err_code = err;
+        TEST_ASSERT_EQUAL_INT(ARLO_OK, arlo_nack_encode(&f, body, sizeof body, &n));
+    }
+    TEST_ASSERT_EQUAL_INT(ARLO_OK,
+                          arlo_frame_encode(frame, sizeof frame, &flen, msg_id, 0U, body, n));
+    cfg_sink(NULL, frame, flen);
+}
+
+/* Decode captured reply idx: returns its msg_id; for a NACK, err_code
+ * through err_out. */
+static uint8_t cfg_reply(unsigned idx, uint8_t *err_out) {
+    uint8_t mid = 0, rseq = 0;
+    uint8_t body[64];
+    size_t blen = 0;
+    *err_out = 0U;
+    TEST_ASSERT_TRUE_MESSAGE(idx < g_cfg_cap.count, "reply captured");
+    TEST_ASSERT_EQUAL_INT(ARLO_OK, arlo_frame_decode(g_cfg_cap.wire[idx], g_cfg_cap.len[idx], &mid,
+                                                     &rseq, body, sizeof body, &blen));
+    if (mid == ARLO_MSG_NACK) {
+        arlo_nack_fields_t nk;
+        TEST_ASSERT_EQUAL_INT(ARLO_OK, arlo_nack_decode(body, blen, &nk));
+        *err_out = nk.err_code;
+    }
+    return mid;
+}
+
+/* main.c CFG_SAVE branch replica: decode → magic gate → commit → map. */
+static void cfg_save_dispatch(const uint8_t *body, size_t body_len, uint8_t seq) {
+    arlo_cfg_save_fields_t f;
+    if (arlo_cfg_save_decode(body, body_len, &f) != ARLO_OK || f.magic != ARLO_CFG_SAVE_MAGIC) {
+        cfg_emit(ARLO_MSG_NACK, ARLO_MSG_CFG_SAVE, seq, ARLO_NACK_BAD_PAYLOAD);
+        return;
+    }
+    arlo_nvm_commit_result_t rc = arlo_nvm_commit_config(&g_nvm, &g_live_cfg);
+    if (rc == ARLO_NVM_COMMIT_OK) {
+        cfg_emit(ARLO_MSG_ACK, ARLO_MSG_CFG_SAVE, seq, 0U);
+    } else if (rc == ARLO_NVM_COMMIT_BUSY) {
+        cfg_emit(ARLO_MSG_NACK, ARLO_MSG_CFG_SAVE, seq, ARLO_NACK_BUSY);
+    } else if (rc == ARLO_NVM_COMMIT_NVM_ERROR) {
+        cfg_emit(ARLO_MSG_NACK, ARLO_MSG_CFG_SAVE, seq, ARLO_NACK_NVM_ERROR);
+    } else {
+        cfg_emit(ARLO_MSG_NACK, ARLO_MSG_CFG_SAVE, seq, ARLO_NACK_BAD_PAYLOAD);
+    }
+}
+
+/* main.c CFG_LOAD branch replica (§10 matrix). */
+static void cfg_load_dispatch(const uint8_t *body, size_t body_len, uint8_t seq) {
+    arlo_cfg_load_fields_t f;
+    if (arlo_cfg_load_decode(body, body_len, &f) != ARLO_OK || f.magic != ARLO_CFG_LOAD_MAGIC) {
+        cfg_emit(ARLO_MSG_NACK, ARLO_MSG_CFG_LOAD, seq, ARLO_NACK_BAD_PAYLOAD);
+        return;
+    }
+    if (arlo_nvm_cfg_load(&g_nvm, &g_live_cfg) == ARLO_NVM_LOAD_NVM_ERROR) {
+        cfg_emit(ARLO_MSG_NACK, ARLO_MSG_CFG_LOAD, seq, ARLO_NACK_NVM_ERROR);
+        return;
+    }
+    cfg_emit(ARLO_MSG_ACK, ARLO_MSG_CFG_LOAD, seq, 0U);
+}
+
+/* T10 on the wire: a CFG_SAVE retry that lands mid-commit is answered
+ * NACK(BUSY) (§10) while the first commit runs to completion and ACKs. */
+void test_t10_cfg_save_busy_on_wire(void) {
+    arlo_cfg_save_fields_t sf;
+    uint8_t body[ARLO_CFG_SAVE_BODY_BYTES];
+    size_t n = 0;
+    uint8_t err = 0;
+    boot_core();
+    config_variant(&g_live_cfg, ARLO_CFG_LIM_ACCEL_W, 0.5f);
+    rig_reset();
+    g_cfg_cap.count = 0U;
+    g_reenter_at = 2; /* inside the commit, after the 2nd row write */
+    g_reenter_cfg = &g_live_cfg;
+    g_reenter_wire = 1;
+    sf.magic = ARLO_CFG_SAVE_MAGIC;
+    TEST_ASSERT_EQUAL_INT(ARLO_OK, arlo_cfg_save_encode(&sf, body, sizeof body, &n));
+    cfg_save_dispatch(body, n, 7U);
+    TEST_ASSERT_EQUAL_UINT_MESSAGE(2U, g_cfg_cap.count, "retry NACK then commit ACK");
+    TEST_ASSERT_EQUAL_UINT_MESSAGE(ARLO_MSG_NACK, cfg_reply(0, &err), "mid-save retry");
+    TEST_ASSERT_EQUAL_UINT_MESSAGE(ARLO_NACK_BUSY, err, "T10: retry NACK(BUSY)");
+    TEST_ASSERT_EQUAL_UINT_MESSAGE(ARLO_MSG_ACK, cfg_reply(1, &err), "first commit ACKs");
+    /* The save completed despite the retry: image == live config. */
+    config_assert_eq(&g_live_cfg, arlo_nvm_config_image(&g_nvm));
+}
+
+/* CFG_SAVE/CFG_LOAD with a wrong magic → NACK(BAD_PAYLOAD), NVRAM
+ * untouched (protocol §4 magic gate, mirrored by the dispatcher). */
+void test_cfg_save_load_magic_gate(void) {
+    uint8_t body[4];
+    uint8_t err = 0;
+    boot_core();
+    arlo_config_init(&g_live_cfg);
+    g_cfg_cap.count = 0U;
+    put_u32(body, 0U); /* neither CFGS nor CFGL */
+    cfg_save_dispatch(body, 4U, 1U);
+    cfg_load_dispatch(body, 4U, 2U);
+    TEST_ASSERT_EQUAL_UINT_MESSAGE(2U, g_cfg_cap.count, "one reply each");
+    TEST_ASSERT_EQUAL_UINT_MESSAGE(ARLO_MSG_NACK, cfg_reply(0, &err), "CFG_SAVE magic");
+    TEST_ASSERT_EQUAL_UINT_MESSAGE(ARLO_NACK_BAD_PAYLOAD, err, "CFG_SAVE magic code");
+    TEST_ASSERT_EQUAL_UINT_MESSAGE(ARLO_MSG_NACK, cfg_reply(1, &err), "CFG_LOAD magic");
+    TEST_ASSERT_EQUAL_UINT_MESSAGE(ARLO_NACK_BAD_PAYLOAD, err, "CFG_LOAD magic code");
+    TEST_ASSERT_EQUAL_INT(ARLO_NVM_BLOB_FACTORY, arlo_nvm_blob_state(&g_nvm, ARLO_NVM_BLOB_CONFIG));
+}
+
+/* T12 on the wire: the CFG_LOAD matrix as frame exchanges — VALID
+ * reloads + ACK, FACTORY defaults + ACK, INVALID NACK(NVM_ERROR) with
+ * the live config untouched. */
+void test_t12_cfg_load_matrix_on_wire(void) {
+    arlo_cfg_load_fields_t lf;
+    arlo_config_t cfg, defaults;
+    uint8_t body[ARLO_CFG_LOAD_BODY_BYTES];
+    uint8_t row[ROW_BYTES];
+    size_t n = 0;
+    uint8_t err = 0;
+    lf.magic = ARLO_CFG_LOAD_MAGIC;
+    TEST_ASSERT_EQUAL_INT(ARLO_OK, arlo_cfg_load_encode(&lf, body, sizeof body, &n));
+
+    /* VALID: the persisted image reloads over the live config + ACK. */
+    boot_core();
+    config_variant(&cfg, ARLO_CFG_PID_KD_R, 0.75f);
+    TEST_ASSERT_EQUAL_INT(ARLO_NVM_COMMIT_OK, arlo_nvm_commit_config(&g_nvm, &cfg));
+    arlo_config_init(&g_live_cfg);
+    g_cfg_cap.count = 0U;
+    cfg_load_dispatch(body, n, 3U);
+    TEST_ASSERT_EQUAL_UINT_MESSAGE(1U, g_cfg_cap.count, "one reply");
+    TEST_ASSERT_EQUAL_UINT_MESSAGE(ARLO_MSG_ACK, cfg_reply(0, &err), "VALID reload ACKs");
+    config_assert_eq(&cfg, &g_live_cfg);
+
+    /* FACTORY: erased medium → defaults loaded + ACK. */
+    nvm_file_erase_rows(&g_f, 0x0000, 32U); /* both config slots */
+    boot_core();
+    arlo_config_init(&g_live_cfg);
+    g_live_cfg.values[0] = -1.0f; /* poison: must be replaced by defaults */
+    g_cfg_cap.count = 0U;
+    cfg_load_dispatch(body, n, 4U);
+    TEST_ASSERT_EQUAL_UINT_MESSAGE(ARLO_MSG_ACK, cfg_reply(0, &err), "FACTORY defaults ACK");
+    arlo_config_init(&defaults);
+    config_assert_eq(&defaults, &g_live_cfg);
+
+    /* INVALID: corrupt both slots → NACK(NVM_ERROR), live untouched. */
+    boot_core();
+    TEST_ASSERT_EQUAL_INT(ARLO_NVM_COMMIT_OK, arlo_nvm_commit_config(&g_nvm, &cfg));
+    file_read(16, row, ROW_BYTES);
+    row[0] ^= 0xFF;
+    file_write(0, row, 1);
+    file_read(0x100 + 16, row, ROW_BYTES);
+    row[0] ^= 0xFF;
+    file_write(0x100, row, 1);
+    boot_core();
+    arlo_config_init(&g_live_cfg);
+    g_live_cfg.values[0] = -7.0f;
+    g_cfg_cap.count = 0U;
+    cfg_load_dispatch(body, n, 5U);
+    TEST_ASSERT_EQUAL_UINT_MESSAGE(ARLO_MSG_NACK, cfg_reply(0, &err), "INVALID NACKs");
+    TEST_ASSERT_EQUAL_UINT_MESSAGE(ARLO_NACK_NVM_ERROR, err, "INVALID NACK code");
+    TEST_ASSERT_EQUAL_FLOAT(-7.0f, g_live_cfg.values[0]);
+}
+
 /* T13: NVM_ERASE wipes 0x0000..0x03FF to 0x00, resets both blobs to
  * FACTORY with faults clear, and survives the reboot that follows it. */
 void test_t13_erase_all(void) {
@@ -901,6 +1121,9 @@ int main(void) {
     RUN_CASE(test_t11_cal_fault_and_clear);
     RUN_CASE(test_t11_pid_gate_opens_on_good_save);
     RUN_CASE(test_t12_cfg_load_matrix);
+    RUN_CASE(test_t10_cfg_save_busy_on_wire);
+    RUN_CASE(test_cfg_save_load_magic_gate);
+    RUN_CASE(test_t12_cfg_load_matrix_on_wire);
     RUN_CASE(test_t13_erase_all);
     RUN_CASE(test_t15_file_policy);
     RUN_CASE(test_t17_out_of_bounds_values_invalid);
