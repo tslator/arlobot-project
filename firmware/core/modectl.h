@@ -290,8 +290,9 @@ void arlo_modectl_set_ramp_to_zero(arlo_modectl_t *m, arlo_modectl_ramp_fn fn, v
  * answers it). System/Config/Calibration/other ids report
  * ARLO_MODECTL_NOT_CONTROL and are untouched (IDLE accepts System/Config
  * per §5.2). Exactly one ACK or NACK is emitted per ACKed-class Control
- * command (they are all §3.4 ACKed-class). Null module/body arguments are
- * safe no-ops (body_len 0 is a legitimate empty body). */
+ * command (they are all §3.4 ACKed-class). A NULL module returns
+ * ARLO_MODECTL_NOT_CONTROL. Body validation is command-specific; a
+ * zero-length body may be valid, but a NULL body is not generally a no-op. */
 arlo_modectl_result_t arlo_modectl_command(arlo_modectl_t *m, uint8_t msg_id, uint8_t seq,
                                            const uint8_t *body, size_t body_len);
 
