@@ -37,6 +37,7 @@ add_library(arlobot_core STATIC
     core/odom.c        # core-internal float trig arlo_sincos, no libm (bead arlobot-x85.5.2, E4-i)
     core/pid.c         # 2-wheel PID + accel limiter, fixed 20 ms tick (bead arlobot-x85.5.5, E4-iii)
     core/config.c      # 19-key RAM config store + ROM bounds (bead arlobot-x85.6.1, E5-i)
+    core/safety.c      # fault latch + loop-overrun + encoder sanity + cmd guard (bead arlobot-x85.7.1, E6-i)
     gen/arlobot_codec.c # generated protocol codec (bead workspace-x85.1.1, C1a)
 )
 target_include_directories(arlobot_core PUBLIC
@@ -238,3 +239,15 @@ add_executable(test_config test/test_config.c)
 target_link_libraries(test_config PRIVATE arlobot_core unity m)
 target_compile_options(test_config PRIVATE -std=c11 -Wall -Wextra -Werror)
 add_test(NAME test_config COMMAND test_config)
+
+# test_safety — Unity suite for the core safety monitor (bead
+# arlobot-x85.7.1, E6-i): safety-v0 §5 latch semantics (RESET-only
+# recovery), §4 5-consecutive-missed-tick loop_overrun + near-miss
+# counter incl. the sanctioned-blocker suspend rule, §6 encoder
+# substitute-previous + spike counter + 5-consecutive fault (incl.
+# 64-bit-safe extreme deltas), §7 cmd_reject bookkeeping, and the
+# since-boot counter accumulation. Integer math only — no libm.
+add_executable(test_safety test/test_safety.c)
+target_link_libraries(test_safety PRIVATE arlobot_core unity)
+target_compile_options(test_safety PRIVATE -std=c11 -Wall -Wextra -Werror)
+add_test(NAME test_safety COMMAND test_safety)
