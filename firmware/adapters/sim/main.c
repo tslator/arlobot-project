@@ -16,7 +16,10 @@
  * flush the session's framed replies back out the socket. The superloop
  * also drives the 20 ms control tick (repo-plan §7 S1): modectl watchdogs,
  * the PID + accel limiter (ramp seam bound via
- * arlo_modectl_set_ramp_to_zero), the sim plant (S1-iv-a: first-order
+ * arlo_modectl_set_ramp_to_zero), the safety monitor tick + event-driven
+ * FAULT push (E6-ii, safety-v0 §4–§7: core/safety.h wired into the loop,
+ * the encoder path sanitized through it, and the §7 CMD_VEL NaN/inf
+ * guard), the sim plant (S1-iv-a: first-order
  * motor lag + encoder quantization, cal-capture §10 — its outputs feed the
  * PID feedback and the odometer), the session odometer update, a STATUS
  * telemetry frame at 5 Hz while READY plus the telem-key-gated ODOM /
@@ -51,6 +54,7 @@
 #include "nvm_file.h"
 #include "pid.h"
 #include "plant.h"
+#include "safety.h"
 #include "session.h"
 #include "wdt.h"
 
@@ -83,9 +87,9 @@
 #define SIM_STATUS_TICK_DIV 10U
 #define SIM_WDT_TIMEOUT_MS 600U
 
-/* safety-v0 §5 fault taxonomy: code 2 = wdt_reset. The FAULT masks use
- * bit = taxonomy code (mapping assumption until core/safety.c lands). */
-#define SIM_FAULT_WDT_RESET 0x0004U
+/* Wheel-revolution constant for the plant-cps -> m/s conversion (the plant
+ * uses the same 2*pi/cpr mapping; E6-ii encoder path). */
+#define SIM_TWO_PI 6.283185307179586f
 
 /* S5 fault injection (safety-v0 §9): with ARLO_SIM_STALL_AFTER_MS=<ms> set,
  * the superloop hangs once, that many ms after a client connects, for 3x
@@ -144,6 +148,10 @@ static void drop_client(sim_state_t *s, const char *why);
 static arlo_modectl_t modectl;
 static arlo_pid_t pid;
 static arlo_sim_plant_t plant;
+/* Safety monitor (E6-ii, safety-v0 §4–§7): the fault latch + loop-overrun
+ * + encoder-sanity + command-guard state. Wired into the control tick
+ * below; its masks/counters feed the FAULT (0x50) frames and STATUS bit9. */
+static arlo_safety_t safety;
 /* Live config store (protocol §7, E5-ii): ROM defaults at boot; CFG_SET
  * applies through arlo_config_set (atomic reject, safety-v0 §7 bounds),
  * CFG_CLEAR resets to defaults. The pid and lim key groups are pushed
@@ -154,6 +162,17 @@ static float meas_l;
 static float meas_r;
 static int32_t enc_l;
 static int32_t enc_r;
+/* E6-ii encoder-path state: previous plant counts (for the wrap-safe
+ * per-tick deltas fed to arlo_safety_enc_sample) and the odometer's
+ * virtual counts driven by the monitor-sanitized cps (identical to the
+ * plant counts while every sample is plausible; substituted rate on an
+ * implausible stream). */
+static int32_t prev_enc_l;
+static int32_t prev_enc_r;
+static int32_t virt_enc_l;
+static int32_t virt_enc_r;
+static float odom_acc_l;
+static float odom_acc_r;
 static uint32_t uptime_ms;
 static uint32_t tick_div;    /* STATUS divider counter */
 static float telem_odom_acc; /* ODOM rate accumulator (telem.odom_hz) */
@@ -323,6 +342,27 @@ static void emit_cfg_snapshot(uint16_t key, float value) {
     }
 }
 
+/* FAULT (0x50) push (protocol §5.1 v0.2, E6-ii): encode the monitor's
+ * current state — active/latched masks, the four since-boot counters and
+ * t_ms — and emit exactly one frame through the shared tx sink. Event
+ * driven + on-query only; never ACKed (the session classifies the whole
+ * 0x5 class as never-ACKed, §3.4). */
+static void push_fault_frame(void) {
+    arlo_fault_fields_t f;
+    uint8_t body[ARLO_FAULT_BODY_BYTES];
+    size_t n = 0;
+    f.active_mask = safety.active_mask;
+    f.latched_mask = safety.latched_mask;
+    f.event_count = safety.event_count;
+    f.near_miss_count = safety.near_miss_count;
+    f.enc_spike_count = safety.enc_spike_count;
+    f.cmd_reject_count = safety.cmd_reject_count;
+    f.t_ms = now_ms();
+    if (arlo_fault_encode(&f, body, sizeof body, &n) == ARLO_OK) {
+        emit_reply(ARLO_MSG_FAULT, body, n);
+    }
+}
+
 /* Live-apply hook (protocol §7 "CFG_SET applies live"): push the store's
  * pid.* gains and lim.* limits into the running PID instance through the
  * E4-iii setters (gains without integrator reset; set_limits re-clamps
@@ -452,6 +492,14 @@ static void handle_config_frame(const arlo_frame_t *frame) {
     }
 }
 
+/* Non-finite float check for the §7 CMD_VEL guard (E6-ii): x != x is NaN;
+ * a nonzero x with x + x == x is ±inf (inf + inf == inf, and no finite
+ * nonzero float satisfies it). Arithmetic form on purpose — arlobot_sim
+ * links no libm (decision A6), so isnan/isinf are off the table here. */
+static int sim_float_bad(float x) {
+    return x != x || (x != 0.0f && x + x == x);
+}
+
 /* Framing sink: hand each validated frame to the session. UNHANDLED means
  * a known command the session leaves to the dispatcher (S1 later beads);
  * the skeleton drops it with a note so the link keeps flowing. RAW_MOTOR
@@ -475,11 +523,33 @@ static void framing_frame_sink(void *user, const arlo_frame_t *frame) {
     arlo_session_result_t r =
         arlo_session_handle(&s->session, frame->msg_id, frame->seq, frame->body, frame->body_len);
     if (r == ARLO_SESSION_UNHANDLED || raw_for_modectl) {
+        /* FAULT_GET (0x51, E6-ii): answered by the FAULT frame itself
+         * (protocol §5.1 v0.2) — never ACKed, so the reply is the whole
+         * response. */
+        if (frame->msg_id == ARLO_MSG_FAULT_GET) {
+            push_fault_frame();
+            return;
+        }
         /* Config-class (0x4x) commands are answered by the config
          * dispatcher before the modectl routing (E5-ii). */
         if ((frame->msg_id & 0xF0U) == 0x40U) {
             handle_config_frame(frame);
             return;
+        }
+        /* §7 command guard (E6-ii): a CMD_VEL with a NaN/inf payload is
+         * rejected before modectl ever sees it — NACK(BAD_PAYLOAD), the
+         * stored command is untouched, cmd_age_ms is NOT refreshed (a
+         * NaN-flooding host still times out at 2 s), and the monitor
+         * counts the reject. Undecodable bodies fall through: modectl
+         * answers the single NACK(BAD_PAYLOAD) itself. */
+        if (frame->msg_id == ARLO_MSG_CMD_VEL) {
+            arlo_cmd_vel_fields_t cv;
+            if (arlo_cmd_vel_decode(frame->body, frame->body_len, &cv) == ARLO_OK &&
+                (sim_float_bad(cv.v_m_s) || sim_float_bad(cv.w_rad_s))) {
+                emit_nack(frame->msg_id, frame->seq, ARLO_NACK_BAD_PAYLOAD);
+                arlo_safety_cmd_reject(&safety);
+                return;
+            }
         }
         /* Control-class (0x1) commands go through the mode gate; modectl
          * emits the single ACK/NACK through the shared tx sink. */
@@ -526,6 +596,9 @@ static void emit_status(uint32_t now) {
     }
     if (modectl.mode == ARLO_MODE_PID) {
         flags |= ARLO_STATUS_PID_ENABLED;
+    }
+    if (safety.latched_mask != 0U) {
+        flags |= ARLO_STATUS_FW_FAULT; /* bit9 (v0.2): any latched fault */
     }
     st.mode = modectl.mode;
     st.flags = flags;
@@ -625,6 +698,7 @@ static void control_tick(void) {
     float telem_hz;
 
     arlo_modectl_tick(&modectl, now);
+    arlo_safety_tick(&safety, now); /* §4 loop-health feed (wall clock) */
     arlo_pid_update(&pid, meas_l, meas_r);
     if (modectl.relay_on && !modectl.settle_hold) {
         if (modectl.mode == ARLO_MODE_PID) {
@@ -644,9 +718,46 @@ static void control_tick(void) {
 #endif
     enc_l = plant.left.enc;
     enc_r = plant.right.enc;
-    meas_l = plant.left.omega * sim_plant_params.wheel_radius_m;
-    meas_r = plant.right.omega * sim_plant_params.wheel_radius_m;
-    arlo_odom_update(&sim.session.odom, enc_l, enc_r);
+    /* E6-ii encoder path (safety-v0 §6): the plant's per-tick count deltas
+     * (wrap-safe two's-complement rule) go through the monitor's sanity
+     * check, and the returned cps — the substituted previous rate on an
+     * implausible sample — feeds the PID feedback and the odometer. With
+     * plausible samples the cps is exactly delta*1000/tick, so the
+     * odometer's virtual counts track the plant counts bit-exactly. */
+    {
+        int32_t dl = (int32_t)((uint32_t)enc_l - (uint32_t)prev_enc_l);
+        int32_t dr = (int32_t)((uint32_t)enc_r - (uint32_t)prev_enc_r);
+        int32_t cps_l;
+        int32_t cps_r;
+        int32_t nl;
+        int32_t nr;
+        prev_enc_l = enc_l;
+        prev_enc_r = enc_r;
+        cps_l = arlo_safety_enc_sample(&safety, ARLO_SAFETY_WHEEL_LEFT, dl, SIM_TICK_MS);
+        cps_r = arlo_safety_enc_sample(&safety, ARLO_SAFETY_WHEEL_RIGHT, dr, SIM_TICK_MS);
+        meas_l = (float)cps_l * SIM_TWO_PI / sim_plant_params.cpr * sim_plant_params.wheel_radius_m;
+        meas_r = (float)cps_r * SIM_TWO_PI / sim_plant_params.cpr * sim_plant_params.wheel_radius_m;
+        odom_acc_l += (float)cps_l * (float)SIM_TICK_MS / 1000.0f;
+        odom_acc_r += (float)cps_r * (float)SIM_TICK_MS / 1000.0f;
+        nl = (int32_t)odom_acc_l; /* trunc toward zero, as the plant does */
+        nr = (int32_t)odom_acc_r;
+        odom_acc_l -= (float)nl;
+        odom_acc_r -= (float)nr;
+        virt_enc_l += nl;
+        virt_enc_r += nr;
+    }
+    arlo_odom_update(&sim.session.odom, virt_enc_l, virt_enc_r);
+    /* Event-driven FAULT push (protocol §5.1 v0.2): exactly one frame per
+     * mask change (set or clear), never ACKed, no periodic stream. A newly
+     * latched fault also mirrors into modectl (force IDLE + block PID/RAW
+     * entry with NACK(FW_FAULT), safety-v0 §5). */
+    if (arlo_safety_take_mask_changed(&safety)) {
+        push_fault_frame();
+    }
+    if (safety.latched_mask != 0U && !modectl.fw_fault) {
+        arlo_modectl_set_fw_fault(&modectl, 1U);
+        arlo_modectl_force_idle(&modectl);
+    }
     wdt_feed();
     uptime_ms += SIM_TICK_MS;
     if (++tick_div >= SIM_STATUS_TICK_DIV) {
@@ -688,14 +799,11 @@ static void sim_hang(uint32_t ms) {
 /* Re-init the core to the boot-state table (safety-v0 §3): IDLE mode,
  * motors off, PID cleared, session back to UNSYNC — then report the
  * latched wdt_reset fault on the wire and drop the client (a reset severs
- * the link; the host must reconnect and HELLO). */
+ * the link; the host must reconnect and HELLO). The boot-cause fault runs
+ * through the safety monitor (E6-ii): code 2 (wdt_reset) occupies mask
+ * bit 1 (code c → bit c−1), latches active+latched, sets STATUS bit9, and
+ * blocks mode entry via modectl's fw_fault mirror. */
 static void sim_boot_reset(void) {
-    arlo_fault_fields_t fault;
-    uint8_t body[ARLO_FAULT_BODY_BYTES];
-    uint8_t frame[ARLO_FRAME_MAX_PAYLOAD_BYTES + 3U];
-    size_t blen = 0;
-    size_t flen = 0;
-
     fprintf(stderr, "arlobot_sim: WDT expired — simulated reset to boot state (wdt_reset)\n");
     arlo_modectl_init(&modectl, session_tx_sink, &sim);
     arlo_modectl_set_mode_hooks(&modectl, NULL, NULL, mode_exit_hook, NULL);
@@ -711,19 +819,26 @@ static void sim_boot_reset(void) {
     meas_r = 0.0f;
     enc_l = 0;
     enc_r = 0;
+    prev_enc_l = 0;
+    prev_enc_r = 0;
+    virt_enc_l = 0;
+    virt_enc_r = 0;
+    odom_acc_l = 0.0f;
+    odom_acc_r = 0.0f;
     telem_odom_acc = 0.0f;
     telem_enc_acc = 0.0f;
     uptime_ms = 0U;
 
-    memset(&fault, 0, sizeof fault);
-    fault.active_mask = SIM_FAULT_WDT_RESET;
-    fault.latched_mask = SIM_FAULT_WDT_RESET;
-    fault.t_ms = now_ms();
-    if (sim.client_fd >= 0 && arlo_fault_encode(&fault, body, sizeof body, &blen) == ARLO_OK &&
-        arlo_frame_encode(frame, sizeof frame, &flen, ARLO_MSG_FAULT, 0U, body, blen) == ARLO_OK) {
-        session_tx_sink(&sim, frame, flen);
+    /* Fresh boot: clean latches + counters, then the wdt_reset boot latch
+     * (§2) mirrored into modectl so the rebooted sim stays IDLE-blocked. */
+    arlo_safety_init(&safety);
+    arlo_safety_boot_latch(&safety, ARLO_FAULT_WDT_RESET);
+    arlo_modectl_set_fw_fault(&modectl, 1U);
+    if (sim.client_fd >= 0) {
+        push_fault_frame(); /* report on the wire before severing (§3) */
         (void)tx_flush(&sim);
     }
+    (void)arlo_safety_take_mask_changed(&safety); /* reported above */
     drop_client(&sim, "wdt reset");
 }
 
@@ -888,6 +1003,7 @@ int main(int argc, char **argv) {
     arlo_config_init(&g_cfg); /* boot table: ROM defaults (§7) */
     arlo_odom_init(&sim.session.odom, &sim_odom_params);
     arlo_sim_plant_init(&plant, &sim_plant_params); /* S1-iv-a */
+    arlo_safety_init(&safety);                      /* E6-ii: clean monitor at process boot */
     if (wdt_start(SIM_WDT_TIMEOUT_MS, wdt_expiry_hook, NULL) != 0) {
         fprintf(stderr, "arlobot_sim: error: cannot start WDT monitor (%s)\n", strerror(errno));
         link_tcp_close(listen_fd);

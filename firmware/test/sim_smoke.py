@@ -15,7 +15,10 @@ Also drives the S14 config surface (bead arlobot-x85.6.2, E5-ii): CFG_SET
 ACK/NACK (bounds, unknown key, telem rate cap), CFG_GET echo + full
 snapshot, and CFG_CLEAR defaults. Also drives the S1-iv-a plant end-to-end
 (bead arlobot-v71.1.4.1): CMD_VEL in PID mode moves the ENCODERS/ODOM
-counts in the commanded direction at a plausible rate over loopback.
+counts in the commanded direction at a plausible rate over loopback. Also
+drives the E6-ii FAULT surface (bead arlobot-x85.7.2): the FAULT_GET round
+trip (answered by a FAULT frame, never ACKed) and the S5 boot latch's
+STATUS bit9 + NACK(FW_FAULT) mode-entry block.
 
 Usage: python sim_smoke.py /path/to/arlobot_sim
 Exit 0 on success, 1 on any failure (each failure prints a line).
@@ -559,7 +562,8 @@ def smoke_wdt_reset(binary: str, nvm_path: str) -> None:
                 return
 
             # The hang fires ~400 ms after connect: expect a FAULT frame
-            # with wdt_reset (taxonomy code 2 -> mask 0x0004) active+latched.
+            # with wdt_reset (taxonomy code 2 -> mask bit 1 -> 0x0002,
+            # code c -> bit c-1, safety-v0 §5) active+latched.
             fault = None
             end = time.monotonic() + 5.0
             while time.monotonic() < end and fault is None:
@@ -568,9 +572,9 @@ def smoke_wdt_reset(binary: str, nvm_path: str) -> None:
                     fault = codec.fault_decode(fr.body)
             if fault is None:
                 fail("wdt: no FAULT frame after the injected superloop hang")
-            elif not (fault.active_mask & 0x0004 and fault.latched_mask & 0x0004):
+            elif not (fault.active_mask & 0x0002 and fault.latched_mask & 0x0002):
                 fail(f"wdt: FAULT masks {fault.active_mask:#06x}/{fault.latched_mask:#06x} "
-                     "lack wdt_reset (0x0004)")
+                     "lack wdt_reset (0x0002)")
 
             # A reset severs the link: the sim must close the socket...
             try:
@@ -597,6 +601,106 @@ def smoke_wdt_reset(binary: str, nvm_path: str) -> None:
             st = next_status(sock, buf, 2.0)
             if st is None or st.mode != int(codec.Mode.IDLE):
                 fail(f"wdt: post-reset boot state is not IDLE: {st}")
+            # E6-ii: the latched boot fault shows as STATUS bit9 (fw_fault,
+            # protocol §5.1 v0.2) and blocks mode entry with NACK(FW_FAULT)
+            # (err 11, safety-v0 §5) until the RESET magic reboots.
+            if st is not None and not st.flags & int(codec.StatusFlag.FW_FAULT):
+                fail(f"wdt: STATUS fw_fault bit9 not set after the boot latch: "
+                     f"{st.flags:#06x}")
+            sock.sendall(codec.frame_encode(
+                int(codec.MsgId.SET_MODE), 3,
+                codec.set_mode_encode(codec.SetModeFields(mode=int(codec.Mode.PID)))))
+            fr = next_frame_of(
+                sock, buf, {int(codec.MsgId.ACK), int(codec.MsgId.NACK)}, RECV_TIMEOUT_S
+            )
+            if fr is None:
+                fail("wdt: no reply to SET_MODE(PID) after the boot latch")
+            elif fr.msg_id == int(codec.MsgId.NACK):
+                n = codec.nack_decode(fr.body)
+                if n.err_code != int(codec.NackCode.FW_FAULT):
+                    fail(f"wdt: SET_MODE(PID) NACK err {n.err_code} != FW_FAULT (11)")
+            else:
+                fail("wdt: SET_MODE(PID) was ACKed despite the latched wdt_reset fault")
+        finally:
+            sock.close()
+    finally:
+        if proc.poll() is None:
+            proc.terminate()
+        try:
+            proc.wait(timeout=5)
+        except subprocess.TimeoutExpired:
+            proc.kill()
+            proc.wait(timeout=5)
+
+
+def smoke_fault_query(binary: str, nvm_path: str) -> None:
+    """E6-ii — FAULT_GET round trip over loopback (protocol §5.1 v0.2):
+    FAULT_GET (0x51) is answered by a FAULT (0x50) frame carrying the
+    monitor's active/latched masks, the four since-boot counters and t_ms
+    (16-byte body), and neither message is ever ACKed (§3.4). On a fresh
+    boot the monitor is clean: zero masks and zero event/enc_spike/
+    cmd_reject counters, and STATUS bit9 (fw_fault) is clear."""
+    port = free_port()
+    proc = subprocess.Popen(
+        [binary, "--tcp", f"127.0.0.1:{port}", "--nvm-file", nvm_path],
+        stdout=subprocess.DEVNULL,
+        stderr=subprocess.DEVNULL,
+    )
+    try:
+        deadline = time.monotonic() + CONNECT_TIMEOUT_S
+        sock: socket.socket | None = None
+        while time.monotonic() < deadline:
+            if proc.poll() is not None:
+                raise RuntimeError(f"sim exited early with code {proc.returncode}")
+            try:
+                sock = socket.create_connection(("127.0.0.1", port), timeout=RECV_TIMEOUT_S)
+                break
+            except OSError:
+                time.sleep(0.05)
+        if sock is None:
+            raise RuntimeError("timed out connecting to the sim listener")
+        sock.settimeout(RECV_TIMEOUT_S)
+        try:
+            buf = bytearray()
+            hello = codec.hello_encode(
+                codec.HelloFields(major=PROTOCOL_MAJOR, minor=0, host_id="sim-smoke-fault!")
+            )
+            sock.sendall(codec.frame_encode(int(codec.MsgId.HELLO), 1, hello))
+            if read_frame(sock, buf).msg_id != int(codec.MsgId.HELLO_ACK):
+                fail("fault: expected HELLO_ACK")
+                return
+
+            # Clean boot: STATUS bit9 clear (no latched fault yet).
+            st = next_status(sock, buf, 2.0)
+            if st is None:
+                fail("fault: no STATUS before FAULT_GET")
+            elif st.flags & int(codec.StatusFlag.FW_FAULT):
+                fail(f"fault: STATUS fw_fault bit9 set on a clean boot: {st.flags:#06x}")
+
+            # FAULT_GET (empty body) -> exactly one FAULT frame, decoded
+            # with the §5.1 field layout; masks and the deterministic
+            # counters are zero on a clean boot (near_miss_count may tick
+            # up on a loaded CI, so it is not asserted).
+            sock.sendall(codec.frame_encode(int(codec.MsgId.FAULT_GET), 2, b""))
+            fr = next_frame_of(sock, buf, {int(codec.MsgId.FAULT)}, RECV_TIMEOUT_S)
+            if fr is None:
+                fail("fault: no FAULT reply to FAULT_GET")
+            else:
+                f = codec.fault_decode(fr.body)
+                if f.active_mask != 0 or f.latched_mask != 0:
+                    fail(f"fault: clean-boot masks {f.active_mask:#06x}/{f.latched_mask:#06x} "
+                         "not zero")
+                if f.event_count != 0 or f.enc_spike_count != 0 or f.cmd_reject_count != 0:
+                    fail(f"fault: clean-boot counters not zero: event={f.event_count} "
+                         f"enc_spike={f.enc_spike_count} cmd_reject={f.cmd_reject_count}")
+
+            # Never ACKed (§3.4): no ACK/NACK may answer FAULT_GET (STATUS
+            # telemetry may interleave; next_frame_of skips it).
+            reply = next_frame_of(
+                sock, buf, {int(codec.MsgId.ACK), int(codec.MsgId.NACK)}, 0.5
+            )
+            if reply is not None:
+                fail(f"fault: FAULT_GET got an ACK-class reply (msg {reply.msg_id:#04x})")
         finally:
             sock.close()
     finally:
@@ -754,6 +858,7 @@ def main() -> int:
         smoke_control(binary, str(Path(tmp) / "nvm2.bin"))
         smoke_config(binary, str(Path(tmp) / "nvm4.bin"))
         smoke_plant(binary, str(Path(tmp) / "nvm5.bin"))
+        smoke_fault_query(binary, str(Path(tmp) / "nvm6.bin"))
         smoke_wdt_reset(binary, str(Path(tmp) / "nvm3.bin"))
 
     if failures:
