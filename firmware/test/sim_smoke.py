@@ -18,7 +18,11 @@ snapshot, and CFG_CLEAR defaults. Also drives the S1-iv-a plant end-to-end
 counts in the commanded direction at a plausible rate over loopback. Also
 drives the E6-ii FAULT surface (bead arlobot-x85.7.2): the FAULT_GET round
 trip (answered by a FAULT frame, never ACKed) and the S5 boot latch's
-STATUS bit9 + NACK(FW_FAULT) mode-entry block.
+STATUS bit9 + NACK(FW_FAULT) mode-entry block. Also drives the E6-iii
+loop-timing injections (bead arlobot-x85.7.3.1) against the arlobot_sim_fi
+twin: S3 a near-miss-band loop block (counter up, no fault, no push) and
+S4 sustained loop starvation (loop_overrun latch -> forced IDLE +
+NACK(FW_FAULT) + exactly one active FAULT push).
 
 Usage: python sim_smoke.py /path/to/arlobot_sim
 Exit 0 on success, 1 on any failure (each failure prints a line).
@@ -834,11 +838,258 @@ def smoke_plant(binary: str, nvm_path: str) -> None:
             proc.wait(timeout=5)
 
 
+def smoke_loop_near_miss(binary: str, nvm_path: str) -> None:
+    """S3 (bead arlobot-x85.7.3.1, E6-iii) — loop block in the near-miss
+    band on the fi build: ARLO_SIM_LOOP_BLOCK_* arms a single 75 ms
+    superloop block, so the next arlo_safety_tick gap is ~95 ms (> 50 ms
+    near-miss, missed-tick streak 1 -> no fault). Assert near_miss_count
+    increments (observable via FAULT_GET), both masks stay zero, no
+    event-driven FAULT push arrives, and STATUS bit9 stays clear."""
+    port = free_port()
+    env = dict(os.environ, ARLO_SIM_LOOP_BLOCK_AFTER_MS="400",
+               ARLO_SIM_LOOP_BLOCK_MS="75")
+    proc = subprocess.Popen(
+        [binary, "--tcp", f"127.0.0.1:{port}", "--nvm-file", nvm_path],
+        stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, env=env,
+    )
+    try:
+        deadline = time.monotonic() + CONNECT_TIMEOUT_S
+        sock: socket.socket | None = None
+        while time.monotonic() < deadline:
+            if proc.poll() is not None:
+                raise RuntimeError(f"sim exited early with code {proc.returncode}")
+            try:
+                sock = socket.create_connection(("127.0.0.1", port), timeout=RECV_TIMEOUT_S)
+                break
+            except OSError:
+                time.sleep(0.05)
+        if sock is None:
+            raise RuntimeError("timed out connecting to the sim listener")
+        sock.settimeout(RECV_TIMEOUT_S)
+        try:
+            buf = bytearray()
+            hello = codec.hello_encode(
+                codec.HelloFields(major=PROTOCOL_MAJOR, minor=0, host_id="sim-smoke-s3!!!!")
+            )
+            sock.sendall(codec.frame_encode(int(codec.MsgId.HELLO), 1, hello))
+            if read_frame(sock, buf).msg_id != int(codec.MsgId.HELLO_ACK):
+                fail("S3: expected HELLO_ACK")
+                return
+
+            # Drain ~1.5 s across the block (~400 ms after boot): STATUS
+            # keeps flowing and NO FAULT frame may arrive (no mask change).
+            saw_status = False
+            end = time.monotonic() + 1.5
+            while time.monotonic() < end:
+                sock.settimeout(0.3)
+                try:
+                    fr = read_frame(sock, buf)
+                except (TimeoutError, OSError):
+                    continue
+                if fr.msg_id == int(codec.MsgId.STATUS):
+                    saw_status = True
+                elif fr.msg_id == int(codec.MsgId.FAULT):
+                    f0 = codec.fault_decode(fr.body)
+                    fail(f"S3: event FAULT push in the near-miss band: "
+                         f"masks {f0.active_mask:#06x}/{f0.latched_mask:#06x}")
+                    break
+            if not saw_status:
+                fail("S3: no STATUS during the near-miss window")
+
+            # FAULT_GET: near_miss_count >= 1 (the 75 ms block; CI jitter
+            # may add more), masks zero, no fault event recorded.
+            sock.sendall(codec.frame_encode(int(codec.MsgId.FAULT_GET), 2, b""))
+            fr = next_frame_of(sock, buf, {int(codec.MsgId.FAULT)}, RECV_TIMEOUT_S)
+            if fr is None:
+                fail("S3: no FAULT reply to FAULT_GET")
+            else:
+                f = codec.fault_decode(fr.body)
+                if f.near_miss_count < 1:
+                    fail(f"S3: near_miss_count {f.near_miss_count} after the block (want >= 1)")
+                if f.active_mask != 0 or f.latched_mask != 0:
+                    fail(f"S3: masks {f.active_mask:#06x}/{f.latched_mask:#06x} not zero "
+                         "after a near-miss")
+                if f.event_count != 0:
+                    fail(f"S3: event_count {f.event_count} != 0 (no fault may latch)")
+
+            st = next_status(sock, buf, 2.0)
+            if st is None:
+                fail("S3: no STATUS after FAULT_GET")
+            elif st.flags & int(codec.StatusFlag.FW_FAULT):
+                fail(f"S3: STATUS fw_fault bit9 set after a near-miss: {st.flags:#06x}")
+        finally:
+            sock.close()
+    finally:
+        if proc.poll() is None:
+            proc.terminate()
+        try:
+            proc.wait(timeout=5)
+        except subprocess.TimeoutExpired:
+            proc.kill()
+            proc.wait(timeout=5)
+
+
+def smoke_loop_overrun(binary: str, nvm_path: str) -> None:
+    """S4 (bead arlobot-x85.7.3.1, E6-iii) — sustained loop starvation on
+    the fi build: 6 consecutive 25 ms blocks (~45 ms tick gaps) drive the
+    5-consecutive-missed-tick rule (safety-v0 §4): loop_overrun (mask bit
+    0) latches active+latched with exactly one event FAULT push carrying
+    the bit active (the recovery push clears only active), the latched
+    fault forces IDLE (from PID), STATUS bit9 sets, and mode entry is
+    blocked with NACK(FW_FAULT=11)."""
+    port = free_port()
+    env = dict(os.environ, ARLO_SIM_LOOP_BLOCK_AFTER_MS="400",
+               ARLO_SIM_LOOP_BLOCK_MS="25", ARLO_SIM_LOOP_BLOCK_TICKS="6")
+    proc = subprocess.Popen(
+        [binary, "--tcp", f"127.0.0.1:{port}", "--nvm-file", nvm_path],
+        stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, env=env,
+    )
+    seq = 10
+    OVERRUN = 0x0001  # taxonomy code 1 -> mask bit 0 (safety-v0 §5)
+
+    def send(msg_id: int, body: bytes) -> None:
+        nonlocal seq
+        sock.sendall(codec.frame_encode(msg_id, seq, body))
+        seq += 1
+
+    try:
+        deadline = time.monotonic() + CONNECT_TIMEOUT_S
+        sock: socket.socket | None = None
+        while time.monotonic() < deadline:
+            if proc.poll() is not None:
+                raise RuntimeError(f"sim exited early with code {proc.returncode}")
+            try:
+                sock = socket.create_connection(("127.0.0.1", port), timeout=RECV_TIMEOUT_S)
+                break
+            except OSError:
+                time.sleep(0.05)
+        if sock is None:
+            raise RuntimeError("timed out connecting to the sim listener")
+        sock.settimeout(RECV_TIMEOUT_S)
+        try:
+            buf = bytearray()
+            hello = codec.hello_encode(
+                codec.HelloFields(major=PROTOCOL_MAJOR, minor=0, host_id="sim-smoke-s4!!!!")
+            )
+            sock.sendall(codec.frame_encode(int(codec.MsgId.HELLO), 1, hello))
+            if read_frame(sock, buf).msg_id != int(codec.MsgId.HELLO_ACK):
+                fail("S4: expected HELLO_ACK")
+                return
+
+            # Enter PID first so the forced IDLE on latch is observable.
+            send(int(codec.MsgId.SET_MODE),
+                 codec.set_mode_encode(codec.SetModeFields(mode=int(codec.Mode.PID))))
+            fr = next_frame_of(sock, buf, {int(codec.MsgId.ACK), int(codec.MsgId.NACK)},
+                               RECV_TIMEOUT_S)
+            if fr is None or fr.msg_id != int(codec.MsgId.ACK):
+                fail(f"S4: SET_MODE(PID) not ACKed before the injection: {fr}")
+                return
+            st = next_status(sock, buf, 2.0)
+            if st is None or st.mode != int(codec.Mode.PID):
+                fail(f"S4: PID mode not observed before the injection: {st}")
+
+            # The block schedule fires ~400 ms after boot: the latch push
+            # is the first FAULT frame with loop_overrun active.
+            latch = None
+            end = time.monotonic() + 5.0
+            while time.monotonic() < end and latch is None:
+                sock.settimeout(0.5)
+                try:
+                    fr = read_frame(sock, buf)
+                except (TimeoutError, OSError):
+                    continue
+                if fr.msg_id == int(codec.MsgId.FAULT):
+                    f = codec.fault_decode(fr.body)
+                    if f.active_mask & OVERRUN:
+                        latch = f
+            if latch is None:
+                fail("S4: no event FAULT frame with loop_overrun active after the blocks")
+            elif not latch.latched_mask & OVERRUN:
+                fail(f"S4: latch push lacks the latched bit: {latch.latched_mask:#06x}")
+            elif latch.event_count != 1:
+                fail(f"S4: event_count {latch.event_count} != 1 on the latch push")
+
+            # Recovery: the streak break clears active (a second push with
+            # active=0 is protocol-correct, §5.1) but the bit must never
+            # go active again — exactly one active FAULT push total.
+            end = time.monotonic() + 1.0
+            while time.monotonic() < end:
+                sock.settimeout(0.3)
+                try:
+                    fr = read_frame(sock, buf)
+                except (TimeoutError, OSError):
+                    continue
+                if fr.msg_id == int(codec.MsgId.FAULT):
+                    f = codec.fault_decode(fr.body)
+                    if f.active_mask & OVERRUN:
+                        fail("S4: a second FAULT push re-activated loop_overrun")
+                    elif not f.latched_mask & OVERRUN:
+                        fail(f"S4: recovery push lost the latched bit: {f.latched_mask:#06x}")
+
+            # FAULT_GET: the latch persists (latched bit, event_count 1).
+            send(int(codec.MsgId.FAULT_GET), b"")
+            fr = next_frame_of(sock, buf, {int(codec.MsgId.FAULT)}, RECV_TIMEOUT_S)
+            if fr is None:
+                fail("S4: no FAULT reply to FAULT_GET")
+            else:
+                f = codec.fault_decode(fr.body)
+                if not f.latched_mask & OVERRUN:
+                    fail(f"S4: FAULT_GET latched_mask {f.latched_mask:#06x} lacks loop_overrun")
+                if f.event_count != 1:
+                    fail(f"S4: FAULT_GET event_count {f.event_count} != 1")
+
+            # Forced IDLE + STATUS bit9 (fw_fault), then NACK(FW_FAULT).
+            idle = None
+            end = time.monotonic() + 2.0
+            while time.monotonic() < end and idle is None:
+                st = next_status(sock, buf, 0.5)
+                if st is not None and st.mode == int(codec.Mode.IDLE):
+                    idle = st
+            if idle is None:
+                fail("S4: mode did not fall to IDLE after the loop_overrun latch")
+            elif not idle.flags & int(codec.StatusFlag.FW_FAULT):
+                fail(f"S4: STATUS fw_fault bit9 not set: {idle.flags:#06x}")
+            send(int(codec.MsgId.SET_MODE),
+                 codec.set_mode_encode(codec.SetModeFields(mode=int(codec.Mode.PID))))
+            fr = next_frame_of(sock, buf, {int(codec.MsgId.ACK), int(codec.MsgId.NACK)},
+                               RECV_TIMEOUT_S)
+            if fr is None:
+                fail("S4: no reply to SET_MODE(PID) after the latch")
+            elif fr.msg_id == int(codec.MsgId.NACK):
+                n = codec.nack_decode(fr.body)
+                if n.err_code != int(codec.NackCode.FW_FAULT):
+                    fail(f"S4: SET_MODE(PID) NACK err {n.err_code} != FW_FAULT (11)")
+            else:
+                fail("S4: SET_MODE(PID) was ACKed despite the latched loop_overrun")
+        finally:
+            sock.close()
+    finally:
+        if proc.poll() is None:
+            proc.terminate()
+        try:
+            proc.wait(timeout=5)
+        except subprocess.TimeoutExpired:
+            proc.kill()
+            proc.wait(timeout=5)
+
+
 def main() -> int:
     if len(sys.argv) != 2:
         print(f"usage: {sys.argv[0]} /path/to/arlobot_sim", file=sys.stderr)
         return 2
     binary = str(Path(sys.argv[1]).resolve())
+
+    # The E6-iii loop-timing injections (S3/S4) live in the compile-gated
+    # faultinj module, so they run against the arlobot_sim_fi twin: pick it
+    # up next to the passed binary, or use the passed binary itself when it
+    # already is the fi build.
+    fi_binary = binary
+    if Path(binary).name != "arlobot_sim_fi":
+        sibling = Path(binary).with_name("arlobot_sim_fi")
+        if sibling.exists():
+            fi_binary = str(sibling)
+        else:
+            fail(f"loop-timing cases: {sibling} not found (build arlobot_sim_fi)")
 
     # CLI contract: every bad invocation exits nonzero with a clear message.
     check_cli(binary, [], ["--tcp"])
@@ -860,6 +1111,8 @@ def main() -> int:
         smoke_plant(binary, str(Path(tmp) / "nvm5.bin"))
         smoke_fault_query(binary, str(Path(tmp) / "nvm6.bin"))
         smoke_wdt_reset(binary, str(Path(tmp) / "nvm3.bin"))
+        smoke_loop_near_miss(fi_binary, str(Path(tmp) / "nvm7.bin"))
+        smoke_loop_overrun(fi_binary, str(Path(tmp) / "nvm8.bin"))
 
     if failures:
         for line in failures:

@@ -10,9 +10,12 @@
  * bit-identical plant replays (cal-capture §10 fault case). */
 #ifdef ARLO_FAULT_INJECTION
 
+#define _POSIX_C_SOURCE 200809L /* clock_gettime for the loop-timing block */
+
 #include <errno.h>
 #include <stdio.h>
 #include <stdlib.h>
+#include <time.h>
 
 #include "faultinj.h"
 
@@ -151,6 +154,106 @@ void arlo_faultinj_plant_hook(arlo_sim_plant_t *plant, uint32_t uptime_ms) {
     w->cps_meas = 0.0f;
     w->acc = 0.0f;
     w->enc = g_fi.frozen_enc;
+}
+
+/* ---- loop-timing injection (bead arlobot-x85.7.3.1, E6-iii) -------------
+ * Env-armed one-shot superloop block (the model contract is in faultinj.h).
+ * The busy-wait uses the same monotonic clock the sim's now_ms() reads, so
+ * the blocked wall time lands exactly where arlo_safety_tick measures its
+ * tick gap: a single >50 ms gap is a near-miss (S3), 5+ consecutive late
+ * ticks latch loop_overrun (S4). */
+
+typedef struct lb_state {
+    int armed;           /* 0 = injection disabled (never armed) */
+    int started;         /* the after-delay elapsed; blocks in progress */
+    int done;            /* the block schedule completed (one-shot) */
+    uint32_t t0_ms;      /* monotonic clock at the first hook call */
+    uint32_t after_ms;   /* delay from t0 before the first block */
+    uint32_t block_ms;   /* busy-wait duration per blocked tick */
+    unsigned ticks_left; /* consecutive ticks still to block */
+} lb_state_t;
+
+static lb_state_t g_lb;
+static int g_lb_env_checked; /* the hook self-arms from env once per process */
+
+static uint32_t lb_now_ms(void) {
+    struct timespec ts;
+    if (clock_gettime(CLOCK_MONOTONIC, &ts) != 0) {
+        return 0U;
+    }
+    return (uint32_t)(((uint64_t)ts.tv_sec * 1000ULL) + (uint64_t)(ts.tv_nsec / 1000000L));
+}
+
+/* Block the caller for `ms` wall-clock ms (S5 sim_hang precedent, but
+ * bounded: the smoke cases keep every block far under the sim WDT). */
+static void lb_busy_wait(uint32_t ms) {
+    uint32_t deadline = lb_now_ms() + ms;
+    while ((int32_t)(lb_now_ms() - deadline) < 0) {
+    }
+}
+
+/* Arm from the environment (independent of the plant-stall seed). The
+ * AFTER var is required; the per-tick duration and tick count default to
+ * the S3 near-miss shape (one 75 ms block). */
+static void lb_arm_from_env(void) {
+    const char *after_env = getenv("ARLO_SIM_LOOP_BLOCK_AFTER_MS");
+    const char *block_env;
+    const char *ticks_env;
+    unsigned long after = 0;
+    unsigned long block = 75UL;
+    unsigned long ticks = 1UL;
+
+    if (after_env == NULL || after_env[0] == '\0') {
+        return;
+    }
+    if (!fi_parse_env("ARLO_SIM_LOOP_BLOCK_AFTER_MS", after_env, 1UL, 60000UL, &after)) {
+        return;
+    }
+    block_env = getenv("ARLO_SIM_LOOP_BLOCK_MS");
+    if (block_env != NULL && block_env[0] != '\0' &&
+        !fi_parse_env("ARLO_SIM_LOOP_BLOCK_MS", block_env, 1UL, 500UL, &block)) {
+        return;
+    }
+    ticks_env = getenv("ARLO_SIM_LOOP_BLOCK_TICKS");
+    if (ticks_env != NULL && ticks_env[0] != '\0' &&
+        !fi_parse_env("ARLO_SIM_LOOP_BLOCK_TICKS", ticks_env, 1UL, 64UL, &ticks)) {
+        return;
+    }
+
+    g_lb.armed = 1;
+    g_lb.started = 0;
+    g_lb.done = 0;
+    g_lb.t0_ms = lb_now_ms();
+    g_lb.after_ms = (uint32_t)after;
+    g_lb.block_ms = (uint32_t)block;
+    g_lb.ticks_left = (unsigned)ticks;
+    fprintf(stderr,
+            "arlobot_sim: loop-timing injection armed — %lu tick(s) x %lu ms block after %lu ms\n",
+            ticks, block, after);
+}
+
+void arlo_faultinj_loop_hook(void) {
+    if (!g_lb_env_checked) {
+        g_lb_env_checked = 1;
+        lb_arm_from_env();
+    }
+    if (!g_lb.armed || g_lb.done) {
+        return;
+    }
+    if (!g_lb.started) {
+        if ((int32_t)(lb_now_ms() - g_lb.t0_ms) < (int32_t)g_lb.after_ms) {
+            return;
+        }
+        g_lb.started = 1;
+        fprintf(stderr,
+                "arlobot_sim: loop-timing injection — blocking the superloop %u tick(s) "
+                "for %u ms each\n",
+                g_lb.ticks_left, (unsigned)g_lb.block_ms);
+    }
+    lb_busy_wait(g_lb.block_ms);
+    if (--g_lb.ticks_left == 0U) {
+        g_lb.done = 1;
+    }
 }
 
 #endif /* ARLO_FAULT_INJECTION */

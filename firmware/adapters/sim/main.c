@@ -715,6 +715,11 @@ static void control_tick(void) {
      * stalled wheel to a dead stop before its enc/meas are read below.
      * No-op unless ARLO_SIM_STALL_SEED armed it; compiled out by default. */
     arlo_faultinj_plant_hook(&plant, uptime_ms);
+    /* E6-iii loop-timing injection (safety-v0 §4): env-armed one-shot
+     * superloop block (near-miss / loop_overrun smoke models, S3/S4). The
+     * block inflates the next tick's arlo_safety_tick gap. No-op unless
+     * ARLO_SIM_LOOP_BLOCK_AFTER_MS armed it; compiled out by default. */
+    arlo_faultinj_loop_hook();
 #endif
     enc_l = plant.left.enc;
     enc_r = plant.right.enc;

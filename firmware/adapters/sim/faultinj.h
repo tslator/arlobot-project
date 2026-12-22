@@ -38,6 +38,24 @@
  * boot-relative tick clock (the value control_tick holds at the tick). */
 void arlo_faultinj_plant_hook(arlo_sim_plant_t *plant, uint32_t uptime_ms);
 
+/* Loop-timing hook (bead arlobot-x85.7.3.1, E6-iii): call once per control
+ * tick from the sim superloop (main.c control_tick, same #ifdef as the
+ * plant hook). Busy-waits on the monotonic clock (the S5 sim_hang
+ * precedent) on each of N consecutive ticks, so arlo_safety_tick measures
+ * a >20 ms gap per blocked tick. One-shot, env-armed once per process:
+ *   ARLO_SIM_LOOP_BLOCK_AFTER_MS=<ms>  required to arm; delay from the
+ *       first hook call before the block schedule starts (unset = no-op),
+ *   ARLO_SIM_LOOP_BLOCK_MS=<ms>        per-tick busy-wait (default 75),
+ *   ARLO_SIM_LOOP_BLOCK_TICKS=<n>      consecutive ticks to block
+ *       (default 1).
+ * safety-v0 §4 counts one missed tick per late tick, so a loop_overrun
+ * latch needs 5+ consecutive late ticks: the S3 smoke case arms a single
+ * 75 ms block (gap ~95 ms: near-miss band, no fault) and S4 arms 6 x 25 ms
+ * (~45 ms gaps: streak 5 latches loop_overrun, ~150 ms total
+ * starvation). All blocks stay far under the 600 ms sim WDT, so the S5
+ * full-hang model is untouched. */
+void arlo_faultinj_loop_hook(void);
+
 /* Test seams (test/test_faultinj.c): arm() derives and installs the
  * schedule for `seed` (start_ms_override == 0 keeps the seed-derived
  * start), disarm() disables injection, schedule() reports the derived
