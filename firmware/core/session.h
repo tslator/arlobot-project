@@ -221,8 +221,9 @@ arlo_session_result_t arlo_session_handle_from(arlo_session_t *s, uint32_t clien
  * ARLO_SESSION_UNHANDLED when the dispatcher owns it (known non-session
  * commands once READY from the controlling client; ACKed-class ones occupy
  * the pending slot first).
- * Null session/body arguments are UNHANDLED no-ops (body_len 0 is a
- * legitimate empty body). */
+ * A NULL session returns ARLO_SESSION_UNHANDLED. A NULL body follows the
+ * message-specific path and is not generally a no-op; empty-body commands
+ * follow their own validation rules. */
 arlo_session_result_t arlo_session_handle(arlo_session_t *s, uint8_t msg_id, uint8_t seq,
                                           const uint8_t *body, size_t body_len);
 
