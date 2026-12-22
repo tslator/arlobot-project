@@ -4,12 +4,11 @@
  * Models the PSoC watchdog: a supervisor independent of the main loop.
  * The superloop must call wdt_feed() at least once per timeout window;
  * if it stops feeding (a full hang), the monitor fires the expiry
- * callback exactly once — the sim's stand-in for the WDT reset.
+ * callback exactly once to signal the simulated WDT expiry.
  *
- * The callback runs on the monitor thread. Keep it minimal (latch a
- * flag); socket work and core re-init stay on the main thread, which is
- * exactly how a hardware WDT behaves (the reset handler runs after the
- * chip restarts, not inside the timer peripheral).
+ * The callback runs on the monitor thread and should only signal expiry;
+ * the main loop performs simulated reset handling when it resumes. A
+ * hardware watchdog resets the MCU rather than invoking this callback.
  */
 #ifndef ARLO_SIM_WDT_H
 #define ARLO_SIM_WDT_H
