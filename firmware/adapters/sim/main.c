@@ -41,6 +41,7 @@
 #include <unistd.h>
 
 #include "arlobot_codec.h"
+#include "config.h"
 #include "framing.h"
 #include "link_tcp.h"
 #include "modectl.h"
@@ -116,6 +117,12 @@ static void drop_client(sim_state_t *s, const char *why);
  * measurements and counts stay zero (the robot stands still). */
 static arlo_modectl_t modectl;
 static arlo_pid_t pid;
+/* Live config store (protocol §7, E5-ii): ROM defaults at boot; CFG_SET
+ * applies through arlo_config_set (atomic reject, safety-v0 §7 bounds),
+ * CFG_CLEAR resets to defaults. The pid and lim key groups are pushed
+ * into the running PID instance below; the kin, tmo and telem groups
+ * persist in the store for their consumers (E6/cal-capture). */
+static arlo_config_t g_cfg;
 static float meas_l;
 static float meas_r;
 static int32_t enc_l;
@@ -238,6 +245,184 @@ static void session_tx_sink(void *user, const uint8_t *frame, size_t frame_len) 
     s->tx_len += frame_len;
 }
 
+/* Emit one MCU->host frame (envelope seq 0, §1.2) through the shared tx
+ * sink — the ACK/NACK/snapshot replies of the Config dispatcher. */
+static void emit_reply(uint8_t msg_id, const uint8_t *body, size_t body_len) {
+    uint8_t frame[ARLO_FRAME_MAX_PAYLOAD_BYTES + 3U];
+    size_t flen = 0;
+    if (arlo_frame_encode(frame, sizeof frame, &flen, msg_id, 0U, body, body_len) == ARLO_OK) {
+        session_tx_sink(&sim, frame, flen);
+    }
+}
+
+/* ACK (ref_id, ref_seq) — §3.4: exactly one response per ACKed-class
+ * command, emitted in arrival order (the session already occupied the
+ * single pending slot for the command being answered). */
+static void emit_ack(uint8_t ref_id, uint8_t ref_seq) {
+    arlo_ack_fields_t f;
+    uint8_t body[ARLO_ACK_BODY_BYTES];
+    size_t n = 0;
+    f.ref_id = ref_id;
+    f.ref_seq = ref_seq;
+    if (arlo_ack_encode(&f, body, sizeof body, &n) == ARLO_OK) {
+        emit_reply(ARLO_MSG_ACK, body, n);
+    }
+}
+
+/* NACK (ref_id, ref_seq, err) — §4/§5.3. */
+static void emit_nack(uint8_t ref_id, uint8_t ref_seq, uint8_t err_code) {
+    arlo_nack_fields_t f;
+    uint8_t body[ARLO_NACK_BODY_BYTES];
+    size_t n = 0;
+    f.ref_id = ref_id;
+    f.ref_seq = ref_seq;
+    f.err_code = err_code;
+    if (arlo_nack_encode(&f, body, sizeof body, &n) == ARLO_OK) {
+        emit_reply(ARLO_MSG_NACK, body, n);
+    }
+}
+
+/* One CFG_SNAPSHOT frame (key, value) — §4 0x41, not acked. */
+static void emit_cfg_snapshot(uint16_t key, float value) {
+    arlo_cfg_snapshot_fields_t f;
+    uint8_t body[ARLO_CFG_SNAPSHOT_BODY_BYTES];
+    size_t n = 0;
+    f.key = key;
+    f.value = value;
+    if (arlo_cfg_snapshot_encode(&f, body, sizeof body, &n) == ARLO_OK) {
+        emit_reply(ARLO_MSG_CFG_SNAPSHOT, body, n);
+    }
+}
+
+/* Live-apply hook (protocol §7 "CFG_SET applies live"): push the store's
+ * pid.* gains and lim.* limits into the running PID instance through the
+ * E4-iii setters (gains without integrator reset; set_limits re-clamps
+ * the stored target). track_width keeps the sim's compiled kinematic —
+ * the kin.* group persists in the store for its E6 consumers. */
+static void apply_config_to_pid(void) {
+    arlo_pid_params_t p = pid.params;
+    arlo_pid_limits_t lm = pid.limits;
+    float v;
+    if (arlo_config_get(&g_cfg, ARLO_CFG_PID_KP_L, &v) == ARLO_CFG_OK) {
+        p.kp_l = v;
+    }
+    if (arlo_config_get(&g_cfg, ARLO_CFG_PID_KI_L, &v) == ARLO_CFG_OK) {
+        p.ki_l = v;
+    }
+    if (arlo_config_get(&g_cfg, ARLO_CFG_PID_KD_L, &v) == ARLO_CFG_OK) {
+        p.kd_l = v;
+    }
+    if (arlo_config_get(&g_cfg, ARLO_CFG_PID_KP_R, &v) == ARLO_CFG_OK) {
+        p.kp_r = v;
+    }
+    if (arlo_config_get(&g_cfg, ARLO_CFG_PID_KI_R, &v) == ARLO_CFG_OK) {
+        p.ki_r = v;
+    }
+    if (arlo_config_get(&g_cfg, ARLO_CFG_PID_KD_R, &v) == ARLO_CFG_OK) {
+        p.kd_r = v;
+    }
+    arlo_pid_set_params(&pid, &p);
+    if (arlo_config_get(&g_cfg, ARLO_CFG_LIM_V_MAX, &v) == ARLO_CFG_OK) {
+        lm.v_max = v;
+    }
+    if (arlo_config_get(&g_cfg, ARLO_CFG_LIM_W_MAX, &v) == ARLO_CFG_OK) {
+        lm.w_max = v;
+    }
+    if (arlo_config_get(&g_cfg, ARLO_CFG_LIM_ACCEL, &v) == ARLO_CFG_OK) {
+        lm.accel = v;
+    }
+    if (arlo_config_get(&g_cfg, ARLO_CFG_LIM_ACCEL_W, &v) == ARLO_CFG_OK) {
+        lm.accel_w = v;
+    }
+    arlo_pid_set_limits(&pid, &lm);
+}
+
+/* True for the key families with a live consumer in the sim (pid 0x01xx,
+ * lim 0x03xx); other families persist in the store only. */
+static int is_live_applied_key(uint16_t key) {
+    uint16_t family = key & 0xFF00U;
+    return family == 0x0100U || family == 0x0300U;
+}
+
+/* Map an arlo_cfg_result rejection onto the §5.3 NACK code. */
+static uint8_t cfg_nack_code(arlo_cfg_result r) {
+    return r == ARLO_CFG_RATE_LIMIT ? ARLO_NACK_RATE_LIMIT : ARLO_NACK_BAD_PAYLOAD;
+}
+
+/* Config-class (0x4x) dispatch (E5-ii, protocol §4/§7). The session has
+ * already gated HELLO, occupied the single pending slot, and returned
+ * UNHANDLED, so this dispatcher owes exactly one ACK/NACK in arrival
+ * order. CFG_SAVE/CFG_LOAD (persistence) are E5-iii and fall through
+ * unclaimed. */
+static void handle_config_frame(const arlo_frame_t *frame) {
+    switch (frame->msg_id) {
+    case ARLO_MSG_CFG_SET: {
+        arlo_cfg_set_fields_t f;
+        arlo_cfg_result r;
+        if (arlo_cfg_set_decode(frame->body, frame->body_len, &f) != ARLO_OK) {
+            emit_nack(frame->msg_id, frame->seq, ARLO_NACK_BAD_PAYLOAD);
+            return;
+        }
+        r = arlo_config_set(&g_cfg, f.key, f.value);
+        if (r != ARLO_CFG_OK) {
+            /* Atomic reject: the live value is untouched (config.h). */
+            emit_nack(frame->msg_id, frame->seq, cfg_nack_code(r));
+            return;
+        }
+        if (is_live_applied_key(f.key)) {
+            apply_config_to_pid();
+        }
+        emit_ack(frame->msg_id, frame->seq);
+        return;
+    }
+    case ARLO_MSG_CFG_GET: {
+        arlo_cfg_get_fields_t f;
+        if (arlo_cfg_get_decode(frame->body, frame->body_len, &f) != ARLO_OK) {
+            emit_nack(frame->msg_id, frame->seq, ARLO_NACK_BAD_PAYLOAD);
+            return;
+        }
+        if (f.key == ARLO_CFG_SNAPSHOT_KEY) {
+            /* Full snapshot (§4): one CFG_SNAPSHOT per key, terminated
+             * by a frame with key = 0xFFFF, then the ACK. */
+            size_t i;
+            for (i = 0; i < ARLO_CFG_KEY_COUNT; i++) {
+                emit_cfg_snapshot(arlo_config_keys[i].key, g_cfg.values[i]);
+            }
+            emit_cfg_snapshot(ARLO_CFG_SNAPSHOT_KEY, 0.0f);
+            emit_ack(frame->msg_id, frame->seq);
+            return;
+        }
+        {
+            float value;
+            if (arlo_config_get(&g_cfg, f.key, &value) != ARLO_CFG_OK) {
+                emit_nack(frame->msg_id, frame->seq, ARLO_NACK_BAD_PAYLOAD);
+                return;
+            }
+            emit_cfg_snapshot(f.key, value);
+            emit_ack(frame->msg_id, frame->seq);
+        }
+        return;
+    }
+    case ARLO_MSG_CFG_CLEAR: {
+        arlo_cfg_clear_fields_t f;
+        if (arlo_cfg_clear_decode(frame->body, frame->body_len, &f) != ARLO_OK ||
+            f.magic != ARLO_CFG_CLEAR_MAGIC) {
+            emit_nack(frame->msg_id, frame->seq, ARLO_NACK_BAD_PAYLOAD);
+            return;
+        }
+        arlo_config_reset(&g_cfg);
+        apply_config_to_pid();
+        emit_ack(frame->msg_id, frame->seq);
+        return;
+    }
+    default:
+        /* CFG_SAVE/CFG_LOAD: persistence is E5-iii; unclaimed for now. */
+        fprintf(stderr, "arlobot_sim: no dispatcher yet; dropping msg 0x%02x seq %u\n",
+                frame->msg_id, (unsigned)frame->seq);
+        return;
+    }
+}
+
 /* Framing sink: hand each validated frame to the session. UNHANDLED means
  * a known command the session leaves to the dispatcher (S1 later beads);
  * the skeleton drops it with a note so the link keeps flowing. RAW_MOTOR
@@ -246,7 +431,14 @@ static void session_tx_sink(void *user, const uint8_t *frame, size_t frame_len) 
  * (modectl.h), so the sink routes it whenever the session accepted it
  * (READY; single-client, so the controlling-client check is implicit).
  * Pre-HELLO RAW_MOTOR is NACK'd by the session and must not feed the
- * watchdog. */
+ * watchdog. Config-class (0x4x) frames route to the live config store
+ * (E5-ii, protocol §7): CFG_SET applies through arlo_config_set (ROM
+ * bounds, atomic reject) and answers ACK / NACK(BAD_PAYLOAD) /
+ * NACK(RATE_LIMIT); CFG_GET answers with CFG_SNAPSHOT frame(s) (single
+ * key, or the full snapshot terminated by key = 0xFFFF); CFG_CLEAR
+ * resets to the ROM defaults. pid/lim key sets apply live to the PID
+ * instance; the other groups persist in the store for later consumers.
+ */
 static void framing_frame_sink(void *user, const arlo_frame_t *frame) {
     sim_state_t *s = user;
     int raw_for_modectl =
@@ -254,6 +446,12 @@ static void framing_frame_sink(void *user, const arlo_frame_t *frame) {
     arlo_session_result_t r =
         arlo_session_handle(&s->session, frame->msg_id, frame->seq, frame->body, frame->body_len);
     if (r == ARLO_SESSION_UNHANDLED || raw_for_modectl) {
+        /* Config-class (0x4x) commands are answered by the config
+         * dispatcher before the modectl routing (E5-ii). */
+        if ((frame->msg_id & 0xF0U) == 0x40U) {
+            handle_config_frame(frame);
+            return;
+        }
         /* Control-class (0x1) commands go through the mode gate; modectl
          * emits the single ACK/NACK through the shared tx sink. */
         arlo_modectl_result_t mr =
@@ -384,6 +582,7 @@ static void sim_boot_reset(void) {
     arlo_modectl_set_ramp_to_zero(&modectl, arlo_pid_modectl_ramp_fn, &pid);
     arlo_modectl_tick(&modectl, now_ms()); /* re-prime the clock origin */
     arlo_pid_init(&pid, &sim_pid_params, &sim_pid_limits);
+    arlo_config_init(&g_cfg); /* boot table: ROM defaults (§7) */
     arlo_session_init(&sim.session, &g_session_id, session_tx_sink, &sim);
     arlo_session_set_handover_hooks(&sim.session, decoder_flush_hook, &sim.reader, NULL, NULL);
     uptime_ms = 0U;
@@ -558,6 +757,7 @@ int main(int argc, char **argv) {
      * stamp its watchdogs against last_tick_ms == 0 and expire instantly. */
     arlo_modectl_tick(&modectl, now_ms());
     arlo_pid_init(&pid, &sim_pid_params, &sim_pid_limits);
+    arlo_config_init(&g_cfg); /* boot table: ROM defaults (§7) */
     arlo_odom_init(&sim.session.odom, &sim_odom_params);
     if (wdt_start(SIM_WDT_TIMEOUT_MS, wdt_expiry_hook, NULL) != 0) {
         fprintf(stderr, "arlobot_sim: error: cannot start WDT monitor (%s)\n", strerror(errno));

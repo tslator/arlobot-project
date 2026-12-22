@@ -11,6 +11,9 @@ created 0x00-filled; wrong size -> refuse start, file untouched). Also
 drives the S1-iii tick driver over the wire: 5 Hz STATUS stream, the S2
 RAW watchdog, the CMD_VEL timeout ramp through the real limiter, and the
 S5 WDT expiry (injected hang -> FAULT(wdt_reset) -> boot-state reconnect).
+Also drives the S14 config surface (bead arlobot-x85.6.2, E5-ii): CFG_SET
+ACK/NACK (bounds, unknown key, telem rate cap), CFG_GET echo + full
+snapshot, and CFG_CLEAR defaults.
 
 Usage: python sim_smoke.py /path/to/arlobot_sim
 Exit 0 on success, 1 on any failure (each failure prints a line).
@@ -323,6 +326,200 @@ def smoke_control(binary: str, nvm_path: str) -> None:
             proc.wait(timeout=5)
 
 
+def next_frame_of(
+    sock: socket.socket, buf: bytearray, want: set[int], deadline_s: float
+) -> "codec.Frame | None":
+    """Read frames until one has msg_id in `want` (skipping interleaved
+    STATUS telemetry and other unsolicited traffic), or None at the deadline."""
+    end = time.monotonic() + deadline_s
+    while time.monotonic() < end:
+        sock.settimeout(max(0.05, end - time.monotonic()))
+        try:
+            fr = read_frame(sock, buf)
+        except (TimeoutError, OSError):
+            return None
+        if fr.msg_id in want:
+            return fr
+    return None
+
+
+def smoke_config(binary: str, nvm_path: str) -> None:
+    """S14 — CFG_SET wiring over the wire (bead arlobot-x85.6.2, E5-ii):
+    in-range CFG_SET applies + ACK and is reflected by CFG_GET; bound-edge-out
+    and unknown-key sets NACK(BAD_PAYLOAD) with the live value untouched;
+    telem over-cap NACK(RATE_LIMIT); the full CFG_GET snapshot enumerates all
+    19 keys terminated by key=0xFFFF; CFG_CLEAR restores the ROM defaults."""
+    port = free_port()
+    proc = subprocess.Popen(
+        [binary, "--tcp", f"127.0.0.1:{port}", "--nvm-file", nvm_path],
+        stdout=subprocess.DEVNULL,
+        stderr=subprocess.DEVNULL,
+    )
+    seq = 10
+    ACK_ID = int(codec.MsgId.ACK)
+    NACK_ID = int(codec.MsgId.NACK)
+    SNAP_ID = int(codec.MsgId.CFG_SNAPSHOT)
+    REPLY_IDS = {ACK_ID, NACK_ID}
+
+    def send(msg_id: int, body: bytes) -> int:
+        nonlocal seq
+        sock.sendall(codec.frame_encode(msg_id, seq, body))
+        used = seq
+        seq += 1
+        return used
+
+    def check_ack(label: str, ref_id: int, ref_seq: int) -> None:
+        fr = next_frame_of(sock, buf, REPLY_IDS, RECV_TIMEOUT_S)
+        if fr is None:
+            fail(f"cfg: {label}: no ACK/NACK arrived")
+        elif fr.msg_id == NACK_ID:
+            n = codec.nack_decode(fr.body)
+            fail(f"cfg: {label}: expected ACK, got NACK err={n.err_code}")
+        else:
+            a = codec.ack_decode(fr.body)
+            if a.ref_id != ref_id or a.ref_seq != ref_seq:
+                fail(f"cfg: {label}: ACK ref {a.ref_id:#04x}/{a.ref_seq} "
+                     f"!= {ref_id:#04x}/{ref_seq}")
+
+    def check_nack(label: str, ref_id: int, ref_seq: int, err: int) -> None:
+        fr = next_frame_of(sock, buf, REPLY_IDS, RECV_TIMEOUT_S)
+        if fr is None:
+            fail(f"cfg: {label}: no ACK/NACK arrived")
+        elif fr.msg_id == ACK_ID:
+            fail(f"cfg: {label}: expected NACK({err}), got ACK")
+        else:
+            n = codec.nack_decode(fr.body)
+            if n.ref_id != ref_id or n.ref_seq != ref_seq or n.err_code != err:
+                fail(f"cfg: {label}: got NACK ref {n.ref_id:#04x}/{n.ref_seq} "
+                     f"err={n.err_code}, expected ref {ref_id:#04x}/{ref_seq} err={err}")
+
+    def cfg_get(key: int) -> "codec.CfgSnapshotFields | None":
+        """CFG_GET -> first CFG_SNAPSHOT frame + matching ACK (or None on a
+        protocol violation, which check_ack/check_nack already recorded)."""
+        ref = send(int(codec.MsgId.CFG_GET), codec.cfg_get_encode(codec.CfgGetFields(key=key)))
+        fr = next_frame_of(sock, buf, {SNAP_ID} | REPLY_IDS, RECV_TIMEOUT_S)
+        if fr is None or fr.msg_id != SNAP_ID:
+            got = "timeout" if fr is None else f"0x{fr.msg_id:02x}"
+            fail(f"cfg: CFG_GET key=0x{key:04x}: expected CFG_SNAPSHOT first, got {got}")
+            return None
+        f = codec.cfg_snapshot_decode(fr.body)
+        if f.key != key:
+            fail(f"cfg: CFG_GET key=0x{key:04x}: snapshot echoed key 0x{f.key:04x}")
+        check_ack(f"CFG_GET 0x{key:04x}", int(codec.MsgId.CFG_GET), ref)
+        return f
+
+    try:
+        deadline = time.monotonic() + CONNECT_TIMEOUT_S
+        sock: socket.socket | None = None
+        while time.monotonic() < deadline:
+            if proc.poll() is not None:
+                raise RuntimeError(f"sim exited early with code {proc.returncode}")
+            try:
+                sock = socket.create_connection(("127.0.0.1", port), timeout=RECV_TIMEOUT_S)
+                break
+            except OSError:
+                time.sleep(0.05)
+        if sock is None:
+            raise RuntimeError("timed out connecting to the sim listener")
+        sock.settimeout(RECV_TIMEOUT_S)
+        try:
+            buf = bytearray()
+            hello = codec.hello_encode(
+                codec.HelloFields(major=PROTOCOL_MAJOR, minor=0, host_id="sim-smoke-cfg!!!")
+            )
+            sock.sendall(codec.frame_encode(int(codec.MsgId.HELLO), 1, hello))
+            if read_frame(sock, buf).msg_id != int(codec.MsgId.HELLO_ACK):
+                fail("cfg: expected HELLO_ACK")
+                return
+
+            kp = int(codec.ConfigKeyId.PID_KP_L)
+            kp_spec = codec.CONFIG_BY_KEY[kp]
+            odom = int(codec.ConfigKeyId.TELEM_ODOM_HZ)
+            odom_spec = codec.CONFIG_BY_KEY[odom]
+            SET_ID = int(codec.MsgId.CFG_SET)
+
+            def cfg_set(key: int, value: float) -> int:
+                return send(SET_ID, codec.cfg_set_encode(codec.CfgSetFields(key=key, value=value)))
+
+            # 1. Boot state: CFG_GET echoes the frozen ROM default (§7).
+            f = cfg_get(kp)
+            if f is not None and abs(f.value - kp_spec.default) > 1e-6:
+                fail(f"cfg: boot pid.kp_l {f.value} != ROM default {kp_spec.default}")
+
+            # 2. In-range CFG_SET -> ACK, and CFG_GET reflects the new value.
+            ref = cfg_set(kp, 5.0)
+            check_ack("CFG_SET pid.kp_l=5.0", SET_ID, ref)
+            f = cfg_get(kp)
+            if f is not None and abs(f.value - 5.0) > 1e-6:
+                fail(f"cfg: accepted set not reflected: CFG_GET -> {f.value}")
+
+            # 3. Bound-edge-out CFG_SET -> NACK(BAD_PAYLOAD), live value
+            #    untouched (atomic reject, proven via the follow-up CFG_GET).
+            ref = cfg_set(kp, kp_spec.max_value + 0.1)
+            check_nack("CFG_SET pid.kp_l=over-max", SET_ID, ref, int(codec.NackCode.BAD_PAYLOAD))
+            f = cfg_get(kp)
+            if f is not None and abs(f.value - 5.0) > 1e-6:
+                fail(f"cfg: rejected set changed the live value to {f.value}")
+
+            # 3b. Unknown key -> NACK(BAD_PAYLOAD).
+            ref = cfg_set(0x7FFF, 1.0)
+            check_nack("CFG_SET unknown key", SET_ID, ref, int(codec.NackCode.BAD_PAYLOAD))
+
+            # 4. telem.* over-cap -> NACK(RATE_LIMIT) (§7 action column).
+            ref = cfg_set(odom, odom_spec.max_value + 1.0)
+            check_nack("CFG_SET telem.odom_hz=over-cap", SET_ID, ref, int(codec.NackCode.RATE_LIMIT))
+
+            # 5. Full snapshot (CFG_GET key=0xFFFF): one CFG_SNAPSHOT per key
+            #    in spec order, terminated by a frame with key=0xFFFF, then ACK.
+            ref = send(int(codec.MsgId.CFG_GET),
+                       codec.cfg_get_encode(codec.CfgGetFields(key=int(codec.CFG_SNAPSHOT_KEY))))
+            seen: list[int] = []
+            terminated = False
+            end = time.monotonic() + RECV_TIMEOUT_S
+            while time.monotonic() < end and not terminated:
+                fr = next_frame_of(sock, buf, {SNAP_ID} | REPLY_IDS, 1.0)
+                if fr is None:
+                    break
+                if fr.msg_id != SNAP_ID:
+                    fail(f"cfg: snapshot: unexpected reply 0x{fr.msg_id:02x} mid-snapshot")
+                    break
+                s = codec.cfg_snapshot_decode(fr.body)
+                if s.key == int(codec.CFG_SNAPSHOT_KEY):
+                    terminated = True
+                else:
+                    seen.append(s.key)
+            if not terminated:
+                fail(f"cfg: full snapshot not terminated by key=0xFFFF (saw {len(seen)} keys)")
+            expected_keys = [c.key for c in codec.CONFIG_KEYS]
+            if seen != expected_keys:
+                fail(f"cfg: snapshot keys {seen} != the 19 §7 keys in spec order")
+            check_ack("CFG_GET full snapshot", int(codec.MsgId.CFG_GET), ref)
+
+            # 6. CFG_CLEAR with the wrong magic -> NACK(BAD_PAYLOAD).
+            ref = send(int(codec.MsgId.CFG_CLEAR),
+                       codec.cfg_clear_encode(codec.CfgClearFields(magic=0x00000000)))
+            check_nack("CFG_CLEAR bad magic", int(codec.MsgId.CFG_CLEAR), ref,
+                       int(codec.NackCode.BAD_PAYLOAD))
+
+            # 7. CFG_CLEAR -> ACK, live config back to the ROM defaults.
+            ref = send(int(codec.MsgId.CFG_CLEAR),
+                       codec.cfg_clear_encode(codec.CfgClearFields(magic=0x43464743)))
+            check_ack("CFG_CLEAR", int(codec.MsgId.CFG_CLEAR), ref)
+            f = cfg_get(kp)
+            if f is not None and abs(f.value - kp_spec.default) > 1e-6:
+                fail(f"cfg: CFG_CLEAR did not restore defaults: pid.kp_l={f.value}")
+        finally:
+            sock.close()
+    finally:
+        if proc.poll() is None:
+            proc.terminate()
+        try:
+            proc.wait(timeout=5)
+        except subprocess.TimeoutExpired:
+            proc.kill()
+            proc.wait(timeout=5)
+
+
 def smoke_wdt_reset(binary: str, nvm_path: str) -> None:
     """S5 — WDT expiry over the wire (bead arlobot-v71.1.3, safety-v0 §9):
     the ARLO_SIM_STALL_AFTER_MS hook hangs the superloop for 3x the WDT
@@ -432,6 +629,7 @@ def main() -> int:
         check_nvm_policy(binary, tmp)
         smoke_session(binary, str(Path(tmp) / "nvm.bin"))
         smoke_control(binary, str(Path(tmp) / "nvm2.bin"))
+        smoke_config(binary, str(Path(tmp) / "nvm4.bin"))
         smoke_wdt_reset(binary, str(Path(tmp) / "nvm3.bin"))
 
     if failures:
