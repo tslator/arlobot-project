@@ -74,6 +74,18 @@ int arlo_caltab_validate_write_table(const arlo_cal_write_table_fields_t *fields
     return 1;
 }
 
+int arlo_caltab_validate_body(const uint8_t *body, size_t body_len) {
+    arlo_cal_write_table_fields_t fields;
+
+    if (body == NULL || body_len != ARLO_CAL_WRITE_TABLE_BODY_BYTES) {
+        return 0;
+    }
+    if (arlo_cal_write_table_decode(body, body_len, &fields) != ARLO_OK) {
+        return 0;
+    }
+    return arlo_caltab_validate_write_table(&fields);
+}
+
 void arlo_caltab_load(arlo_caltab_t *t, uint8_t n, const int16_t pwm_us[ARLO_CALTAB_MAX_POINTS],
                       const int16_t cps[ARLO_CALTAB_MAX_POINTS]) {
     if (t == NULL) {

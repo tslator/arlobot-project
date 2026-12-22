@@ -1,0 +1,828 @@
+/* test_nvram.c — Unity tests for the NVRAM blob core (nvram-blob-v0 §12
+ * T1-T13/T15/T17; bead arlobot-dvz.1, N1).
+ *
+ * The rig runs the blob core over the sim file adapter (adapters/sim/
+ * nvm_file.c) through an injected arlo_nvm_ops_t, so torn writes (T7),
+ * verify-window corruption (T9) and re-entrant commits (T10) are injected
+ * in the write hook without touching the adapter's §9 file policy. A
+ * reboot is modelled by re-initialising the core over the same file.
+ */
+#include <sys/stat.h>
+#include <unistd.h>
+
+#include <stdio.h>
+#include <string.h>
+
+#include "arlobot_codec.h"
+#include "caltab.h"
+#include "config.h"
+#include "modectl.h"
+#include "nvm_file.h"
+#include "nvmcore.h"
+#include "unity.h"
+
+#define TEST_PATH_LEN 64
+#define CFG_ROWS 6U  /* 16 B header + 76 B payload → 96 B */
+#define CAL_ROWS 10U /* 16 B header + 134 B payload → 160 B */
+#define ROW_BYTES 16U
+
+static arlo_nvm_t g_nvm;
+static nvm_file_t g_f;
+static char g_path[TEST_PATH_LEN];
+static unsigned g_seq_no;
+
+/* ---- write-hook injection knobs (reset by rig_reset) -------------------- */
+static long g_budget = -1;  /* bytes accepted before a write tears (T7) */
+static int g_dead;          /* device dead: every op fails (post-tear) */
+static int g_corrupt_after; /* corrupt one byte after the Nth write (T9) */
+static int g_corrupt_off;   /* byte offset inside that last-written row */
+static uint8_t g_corrupt_val;
+static int g_writes_done;
+static int g_reenter_at; /* re-entrant commit after the Nth write (T10) */
+static const arlo_config_t *g_reenter_cfg;
+static arlo_nvm_commit_result_t g_reenter_result;
+
+static void rig_reset(void) {
+    g_budget = -1;
+    g_dead = 0;
+    g_corrupt_after = -1;
+    g_corrupt_off = 0;
+    g_corrupt_val = 0;
+    g_writes_done = 0;
+    g_reenter_at = -1;
+    g_reenter_cfg = NULL;
+    g_reenter_result = ARLO_NVM_COMMIT_OK;
+}
+
+/* ---- ops rig over the nvm_file ctx API ----------------------------------- */
+/* A torn write commits only the first `allow` bytes of the row window
+ * (read-modify-write for the partial row), then the device goes dead for
+ * the rest of the operation — power loss mid-row (§4). */
+static bool rig_read(void *user, uint16_t off, uint8_t *buf, uint16_t len) {
+    (void)user;
+    if (g_dead) {
+        return false;
+    }
+    return nvm_file_read(&g_f, off, buf, len);
+}
+
+static bool rig_write(void *user, uint16_t off, const uint8_t *buf, uint16_t n_rows) {
+    size_t room = (size_t)n_rows * ROW_BYTES;
+    (void)user;
+    if (g_dead) {
+        return false;
+    }
+    if (g_budget >= 0 && (size_t)g_budget < room) {
+        size_t allow = (size_t)g_budget;
+        size_t full = allow / ROW_BYTES * ROW_BYTES;
+        size_t part = allow - full;
+        if (full > 0) {
+            nvm_file_write_rows(&g_f, off, buf, (uint16_t)(full / ROW_BYTES));
+        }
+        if (part > 0) {
+            uint8_t row[ROW_BYTES];
+            uint16_t roff = (uint16_t)(off + full);
+            if (nvm_file_read(&g_f, roff, row, ROW_BYTES)) {
+                memcpy(row, buf + full, part);
+                nvm_file_write_rows(&g_f, roff, row, 1U);
+            }
+        }
+        g_dead = 1;
+        g_budget = -1;
+        return false;
+    }
+    if (g_budget >= 0) {
+        g_budget -= (long)room;
+    }
+    if (!nvm_file_write_rows(&g_f, off, buf, n_rows)) {
+        return false;
+    }
+    g_writes_done++;
+    if (g_corrupt_after >= 0 && g_writes_done == g_corrupt_after) {
+        uint16_t coff = (uint16_t)(off + g_corrupt_off);
+        uint16_t roff = (uint16_t)(coff / ROW_BYTES * ROW_BYTES);
+        uint8_t row[ROW_BYTES];
+        if (nvm_file_read(&g_f, roff, row, ROW_BYTES)) {
+            row[coff % ROW_BYTES] ^= g_corrupt_val; /* XOR: always flips */
+            nvm_file_write_rows(&g_f, roff, row, 1U);
+        }
+    }
+    if (g_reenter_at >= 0 && g_writes_done == g_reenter_at && g_reenter_cfg != NULL) {
+        g_reenter_result = arlo_nvm_commit_config(&g_nvm, g_reenter_cfg);
+    }
+    return true;
+}
+
+static bool rig_erase(void *user, uint16_t off, uint16_t n_rows) {
+    (void)user;
+    if (g_dead) {
+        return false;
+    }
+    return nvm_file_erase_rows(&g_f, off, n_rows);
+}
+
+static const arlo_nvm_ops_t k_ops = {rig_read, rig_write, rig_erase, NULL};
+
+/* Boot a fresh core view over the currently open backing file. */
+static void boot_core(void) {
+    rig_reset();
+    arlo_nvm_init(&g_nvm, &k_ops);
+    arlo_nvm_boot(&g_nvm);
+}
+
+/* ---- medium + payload helpers --------------------------------------------- */
+static void put_u16(uint8_t *p, uint16_t v) {
+    p[0] = (uint8_t)v;
+    p[1] = (uint8_t)(v >> 8);
+}
+
+static void put_u32(uint8_t *p, uint32_t v) {
+    p[0] = (uint8_t)v;
+    p[1] = (uint8_t)(v >> 8);
+    p[2] = (uint8_t)(v >> 16);
+    p[3] = (uint8_t)(v >> 24);
+}
+
+static uint16_t get_u16(const uint8_t *p) {
+    return (uint16_t)((uint16_t)p[0] | ((uint16_t)p[1] << 8));
+}
+
+static void put_f32(uint8_t *p, float f) {
+    uint32_t bits;
+    memcpy(&bits, &f, sizeof bits);
+    put_u32(p, bits);
+}
+
+static void file_read(uint16_t off, uint8_t *buf, uint16_t len) {
+    TEST_ASSERT_TRUE_MESSAGE(nvm_file_read(&g_f, off, buf, len), "file read");
+}
+
+static void file_write(uint16_t off, const uint8_t *buf, uint16_t n_rows) {
+    TEST_ASSERT_TRUE_MESSAGE(nvm_file_write_rows(&g_f, off, buf, n_rows), "file write");
+}
+
+static uint16_t slot_crc(const uint8_t *hdr, const uint8_t *payload, uint16_t psize) {
+    uint8_t buf[12 + ARLO_NVM_CAL_PAYLOAD];
+    memcpy(buf, hdr, 12U);
+    memcpy(buf + 12U, payload, psize);
+    return arlo_crc16_ccitt_false(buf, (size_t)12U + psize);
+}
+
+/* Build one slot image (256 B buffer) with a correct CRC over the given
+ * header fields — the caller may tamper with fields before writing (T5). */
+static void build_slot(uint8_t *image, uint32_t magic, uint16_t fmt, uint16_t psize, uint32_t seq,
+                       const uint8_t *payload) {
+    memset(image, 0, ARLO_NVM_SLOT_SIZE);
+    memcpy(image + ARLO_NVM_HEADER_SIZE, payload, psize);
+    put_u32(image + 0, magic);
+    put_u16(image + 4, fmt);
+    put_u16(image + 6, psize);
+    put_u32(image + 8, seq);
+    put_u16(image + 14, 0U);
+    put_u16(image + 12, slot_crc(image, payload, psize));
+}
+
+static void write_slot(arlo_nvm_blob_id_t blob, unsigned slot, const uint8_t *image,
+                       uint16_t rows) {
+    file_write((uint16_t)((uint16_t)blob * 0x0200U + (uint16_t)slot * 0x0100U), image, rows);
+}
+
+/* Config payload with every value at `frac` between its ROM min and max
+ * (inclusive → always inside bounds), except key `key` at `key_frac`. */
+static void config_variant(arlo_config_t *c, uint16_t key, float key_frac) {
+    unsigned i;
+    arlo_config_init(c);
+    for (i = 0; i < ARLO_CFG_KEY_COUNT; i++) {
+        float lo = arlo_config_keys[i].min_value;
+        float hi = arlo_config_keys[i].max_value;
+        c->values[i] = lo + (hi - lo) * 0.5f;
+    }
+    if (key != 0U) {
+        int idx = arlo_config_index(key);
+        TEST_ASSERT_TRUE_MESSAGE(idx >= 0, "key index");
+        c->values[idx] =
+            arlo_config_keys[idx].min_value +
+            (arlo_config_keys[idx].max_value - arlo_config_keys[idx].min_value) * key_frac;
+    }
+}
+
+static void config_assert_eq(const arlo_config_t *a, const arlo_config_t *b) {
+    unsigned i;
+    for (i = 0; i < ARLO_CFG_KEY_COUNT; i++) {
+        TEST_ASSERT_EQUAL_FLOAT_MESSAGE(a->values[i], b->values[i], "config value");
+    }
+}
+
+/* A valid §6 cal body (n=2 per side, strictly increasing pwm in range). */
+static void make_cal_body(uint8_t *body) {
+    arlo_cal_write_table_fields_t f;
+    uint8_t arrays[128];
+    size_t len = 0;
+    size_t off = 0;
+    unsigned i;
+    memset(&f, 0, sizeof f);
+    f.n_left = 2;
+    f.n_right = 2;
+    for (i = 0; i < ARLO_CALTAB_MAX_POINTS; i++) {
+        f.pwm_l_us[i] = 1500;
+        f.pwm_r_us[i] = 1500;
+    }
+    f.pwm_l_us[1] = 2000;
+    f.pwm_r_us[1] = 2000;
+    f.cps_l[1] = 8000;
+    f.cps_r[1] = 8000;
+    for (i = 0; i < ARLO_CALTAB_MAX_POINTS; i++) {
+        put_u16(arrays + off, (uint16_t)f.pwm_l_us[i]);
+        off += 2;
+    }
+    for (i = 0; i < ARLO_CALTAB_MAX_POINTS; i++) {
+        put_u16(arrays + off, (uint16_t)f.cps_l[i]);
+        off += 2;
+    }
+    for (i = 0; i < ARLO_CALTAB_MAX_POINTS; i++) {
+        put_u16(arrays + off, (uint16_t)f.pwm_r_us[i]);
+        off += 2;
+    }
+    for (i = 0; i < ARLO_CALTAB_MAX_POINTS; i++) {
+        put_u16(arrays + off, (uint16_t)f.cps_r[i]);
+        off += 2;
+    }
+    f.table_crc = arlo_crc16_ccitt_false(arrays, off);
+    TEST_ASSERT_EQUAL_INT_MESSAGE(ARLO_OK, arlo_cal_write_table_encode(&f, body, 134, &len),
+                                  "cal encode");
+    TEST_ASSERT_EQUAL_INT_MESSAGE(134, (int)len, "cal body len");
+}
+
+/* ---- modectl reply capture (T1/T4/T17 NACK checks) ------------------------- */
+typedef struct {
+    uint8_t frame[128];
+    size_t len;
+    int count;
+} sink_t;
+
+static sink_t g_sink;
+
+static void sink_cb(void *user, const uint8_t *frame, size_t frame_len) {
+    sink_t *s = (sink_t *)user;
+    if (frame_len <= sizeof s->frame) {
+        memcpy(s->frame, frame, frame_len);
+        s->len = frame_len;
+    }
+    s->count++;
+}
+
+/* Decode the captured reply: returns msg id, fills body. */
+static uint8_t reply_decode(uint8_t *body, size_t body_cap, size_t *body_len_out) {
+    uint8_t msg_id = 0, seq = 0;
+    size_t len = 0;
+    int rc = arlo_frame_decode(g_sink.frame, g_sink.len, &msg_id, &seq, body, body_cap, &len);
+    TEST_ASSERT_EQUAL_INT_MESSAGE(ARLO_OK, rc, "reply frame decode");
+    if (body_len_out != NULL) {
+        *body_len_out = len;
+    }
+    return msg_id;
+}
+
+static void modectl_set_mode_expect(arlo_modectl_t *m, uint8_t mode, uint8_t want_msg) {
+    g_sink.count = 0;
+    arlo_modectl_result_t res = arlo_modectl_command(m, ARLO_MSG_SET_MODE, 7, &mode, 1);
+    TEST_ASSERT_EQUAL_INT_MESSAGE(ARLO_MODECTL_CONSUMED, res, "SET_MODE result");
+    TEST_ASSERT_EQUAL_INT_MESSAGE(1, g_sink.count, "one reply");
+    uint8_t body[8];
+    size_t blen = 0;
+    TEST_ASSERT_EQUAL_UINT8_MESSAGE(want_msg, reply_decode(body, sizeof body, &blen),
+                                    "reply msg id");
+}
+
+/* ---- fixture --------------------------------------------------------------- */
+void setUp(void) {
+    const char *err = NULL;
+    g_seq_no++;
+    snprintf(g_path, sizeof g_path, "/tmp/arlobot_nvram_%u.bin", g_seq_no);
+    unlink(g_path);
+    rig_reset();
+    TEST_ASSERT_EQUAL_INT_MESSAGE(NVM_FILE_OK, nvm_file_open(&g_f, g_path, &err), "nvm_file_open");
+}
+
+void tearDown(void) {
+    nvm_file_close(&g_f);
+    unlink(g_path);
+}
+
+/* T1: FACTORY boot — defaults, no faults, no cal tables, motion allowed. */
+void test_t1_factory_boot(void) {
+    arlo_modectl_t m;
+    boot_core();
+    TEST_ASSERT_EQUAL_INT(ARLO_NVM_BLOB_FACTORY, arlo_nvm_blob_state(&g_nvm, ARLO_NVM_BLOB_CONFIG));
+    TEST_ASSERT_EQUAL_INT(ARLO_NVM_BLOB_FACTORY, arlo_nvm_blob_state(&g_nvm, ARLO_NVM_BLOB_CAL));
+    TEST_ASSERT_FALSE(arlo_nvm_blob_fault(&g_nvm, ARLO_NVM_BLOB_CONFIG));
+    TEST_ASSERT_FALSE(arlo_nvm_blob_fault(&g_nvm, ARLO_NVM_BLOB_CAL));
+    TEST_ASSERT_FALSE(arlo_nvm_nvm_error(&g_nvm));
+    TEST_ASSERT_FALSE(arlo_nvm_cal_tables_present(&g_nvm));
+    arlo_config_t defaults;
+    arlo_config_init(&defaults);
+    config_assert_eq(&defaults, arlo_nvm_config_image(&g_nvm));
+    /* caps bit1 (cal tables) clear → PID/RAW still selectable: modectl ACKs. */
+    arlo_modectl_init(&m, sink_cb, &g_sink);
+    modectl_set_mode_expect(&m, ARLO_MODE_PID, ARLO_MSG_ACK);
+    modectl_set_mode_expect(&m, ARLO_MODE_IDLE, ARLO_MSG_ACK); /* §5.2: PID→RAW via IDLE */
+    modectl_set_mode_expect(&m, ARLO_MODE_RAW, ARLO_MSG_ACK);
+}
+
+/* T2: save → reboot → seq 1; save again → reboot → seq 2, newest wins. */
+void test_t2_save_reboot_seq(void) {
+    arlo_config_t cfg;
+    boot_core();
+    config_variant(&cfg, ARLO_CFG_LIM_V_MAX, 0.25f);
+    TEST_ASSERT_EQUAL_INT(ARLO_NVM_COMMIT_OK, arlo_nvm_commit_config(&g_nvm, &cfg));
+    boot_core();
+    TEST_ASSERT_EQUAL_INT(ARLO_NVM_BLOB_VALID, arlo_nvm_blob_state(&g_nvm, ARLO_NVM_BLOB_CONFIG));
+    TEST_ASSERT_EQUAL_UINT32(1U, g_nvm.blob[ARLO_NVM_BLOB_CONFIG].seq);
+    config_assert_eq(&cfg, arlo_nvm_config_image(&g_nvm));
+    config_variant(&cfg, ARLO_CFG_LIM_V_MAX, 0.75f);
+    TEST_ASSERT_EQUAL_INT(ARLO_NVM_COMMIT_OK, arlo_nvm_commit_config(&g_nvm, &cfg));
+    boot_core();
+    TEST_ASSERT_EQUAL_UINT32(2U, g_nvm.blob[ARLO_NVM_BLOB_CONFIG].seq);
+    config_assert_eq(&cfg, arlo_nvm_config_image(&g_nvm));
+}
+
+/* T3: one corrupt payload byte in one VALID slot → the other slot wins,
+ * no fault (both directions). */
+void test_t3_one_slot_corrupt_other_wins(void) {
+    arlo_config_t cfg_a, cfg_b;
+    uint8_t row[ROW_BYTES];
+    boot_core();
+    config_variant(&cfg_a, ARLO_CFG_PID_KP_L, 0.25f);
+    TEST_ASSERT_EQUAL_INT(ARLO_NVM_COMMIT_OK, arlo_nvm_commit_config(&g_nvm, &cfg_a));
+    config_variant(&cfg_b, ARLO_CFG_PID_KP_L, 0.75f);
+    TEST_ASSERT_EQUAL_INT(ARLO_NVM_COMMIT_OK, arlo_nvm_commit_config(&g_nvm, &cfg_b));
+    /* corrupt one payload byte of slot A (seq 1) → B (seq 2) wins */
+    file_read(16, row, ROW_BYTES);
+    row[3] ^= 0xA5;
+    file_write(0, row, 1);
+    boot_core();
+    TEST_ASSERT_EQUAL_INT(ARLO_NVM_BLOB_VALID, arlo_nvm_blob_state(&g_nvm, ARLO_NVM_BLOB_CONFIG));
+    TEST_ASSERT_FALSE(arlo_nvm_blob_fault(&g_nvm, ARLO_NVM_BLOB_CONFIG));
+    config_assert_eq(&cfg_b, arlo_nvm_config_image(&g_nvm));
+    /* rebuild both VALID, then corrupt the older slot (A) → newest wins */
+    config_variant(&cfg_a, ARLO_CFG_PID_KP_L, 0.25f);
+    TEST_ASSERT_EQUAL_INT(ARLO_NVM_COMMIT_OK, arlo_nvm_commit_config(&g_nvm, &cfg_a));
+    boot_core();
+    config_assert_eq(&cfg_a, arlo_nvm_config_image(&g_nvm));
+    file_read(0x100 + 16, row, ROW_BYTES);
+    row[5] ^= 0x5A;
+    file_write(0x100, row, 1);
+    boot_core();
+    TEST_ASSERT_EQUAL_INT(ARLO_NVM_BLOB_VALID, arlo_nvm_blob_state(&g_nvm, ARLO_NVM_BLOB_CONFIG));
+    TEST_ASSERT_FALSE(arlo_nvm_blob_fault(&g_nvm, ARLO_NVM_BLOB_CONFIG));
+    config_assert_eq(&cfg_a, arlo_nvm_config_image(&g_nvm));
+}
+
+/* T4: both slots corrupt → INVALID blob, defaults + fault, and the
+ * integrator-side NVM_ERROR gate NACKs SET_MODE with code 6. */
+void test_t4_both_corrupt_defaults_fault_nack(void) {
+    arlo_modectl_t m;
+    arlo_config_t cfg;
+    uint8_t row[ROW_BYTES];
+    boot_core();
+    config_variant(&cfg, ARLO_CFG_LIM_W_MAX, 0.5f);
+    TEST_ASSERT_EQUAL_INT(ARLO_NVM_COMMIT_OK, arlo_nvm_commit_config(&g_nvm, &cfg));
+    file_read(16, row, ROW_BYTES);
+    row[0] ^= 0xFF;
+    file_write(0, row, 1);
+    file_read(0x100 + 16, row, ROW_BYTES);
+    row[0] ^= 0xFF;
+    file_write(0x100, row, 1);
+    boot_core();
+    TEST_ASSERT_EQUAL_INT(ARLO_NVM_BLOB_INVALID, arlo_nvm_blob_state(&g_nvm, ARLO_NVM_BLOB_CONFIG));
+    TEST_ASSERT_TRUE(arlo_nvm_blob_fault(&g_nvm, ARLO_NVM_BLOB_CONFIG));
+    TEST_ASSERT_TRUE(arlo_nvm_nvm_error(&g_nvm));
+    arlo_config_t defaults;
+    arlo_config_init(&defaults);
+    config_assert_eq(&defaults, arlo_nvm_config_image(&g_nvm));
+    arlo_modectl_init(&m, sink_cb, &g_sink);
+    arlo_modectl_set_nvm_error(&m, 1U);
+    g_sink.count = 0;
+    uint8_t mode = ARLO_MODE_PID;
+    TEST_ASSERT_EQUAL_INT(ARLO_MODECTL_REJECTED,
+                          arlo_modectl_command(&m, ARLO_MSG_SET_MODE, 3, &mode, 1));
+    uint8_t body[8];
+    size_t blen = 0;
+    TEST_ASSERT_EQUAL_UINT8(ARLO_MSG_NACK, reply_decode(body, sizeof body, &blen));
+    TEST_ASSERT_EQUAL_INT(ARLO_NACK_BODY_BYTES, (int)blen);
+    TEST_ASSERT_EQUAL_UINT8(ARLO_NACK_NVM_ERROR, body[2]);
+}
+
+/* T5: header-field tampering with an otherwise-correct CRC → INVALID. */
+void test_t5_header_tampering_invalid(void) {
+    arlo_config_t cfg;
+    uint8_t payload[ARLO_NVM_CAL_PAYLOAD];
+    uint8_t image[ARLO_NVM_SLOT_SIZE];
+    unsigned i;
+    config_variant(&cfg, 0, 0.5f);
+    for (i = 0; i < ARLO_CFG_KEY_COUNT; i++) {
+        put_f32(payload + i * 4U, cfg.values[i]);
+    }
+    /* each case: one tampered field, CRC left as if untampered */
+    struct {
+        uint32_t magic;
+        uint16_t fmt;
+        uint16_t psize;
+        uint32_t seq;
+        int break_crc;
+    } cases[] = {
+        {0xDEADBEEFU, 1U, 76U, 1U, 0},                    /* wrong magic */
+        {ARLO_NVM_MAGIC_CONFIG, 2U, 76U, 1U, 0},          /* unknown fmt_version */
+        {ARLO_NVM_MAGIC_CONFIG, 1U, 72U, 1U, 0},          /* wrong payload_size */
+        {ARLO_NVM_MAGIC_CONFIG, 1U, 76U, 0U, 0},          /* reserved seq 0 */
+        {ARLO_NVM_MAGIC_CONFIG, 1U, 76U, 0xFFFFFFFFU, 0}, /* reserved seq max */
+        {ARLO_NVM_MAGIC_CONFIG, 1U, 76U, 1U, 1},          /* CRC mismatch */
+    };
+    for (i = 0; i < sizeof cases / sizeof cases[0]; i++) {
+        build_slot(image, cases[i].magic, cases[i].fmt, cases[i].psize, cases[i].seq, payload);
+        if (cases[i].break_crc) {
+            put_u16(image + 12, (uint16_t)(get_u16(image + 12) ^ 0x1U));
+        }
+        write_slot(ARLO_NVM_BLOB_CONFIG, 0, image, CFG_ROWS);
+        boot_core();
+        TEST_ASSERT_EQUAL_INT((int)ARLO_NVM_SLOT_INVALID,
+                              (int)arlo_nvm_slot_state(&g_nvm, ARLO_NVM_BLOB_CONFIG, 0));
+        TEST_ASSERT_EQUAL_INT(ARLO_NVM_BLOB_INVALID,
+                              arlo_nvm_blob_state(&g_nvm, ARLO_NVM_BLOB_CONFIG));
+        TEST_ASSERT_TRUE(arlo_nvm_blob_fault(&g_nvm, ARLO_NVM_BLOB_CONFIG));
+        nvm_file_erase_rows(&g_f, 0x0000, CFG_ROWS);
+    }
+}
+
+/* T6: seq tie-break — highest VALID seq wins; equal seq → both INVALID. */
+void test_t6_seq_tiebreak(void) {
+    arlo_config_t cfg_a, cfg_b;
+    uint8_t pa[ARLO_NVM_CONFIG_PAYLOAD], pb[ARLO_NVM_CONFIG_PAYLOAD];
+    uint8_t image[ARLO_NVM_SLOT_SIZE];
+    unsigned i;
+    config_variant(&cfg_a, ARLO_CFG_PID_KP_L, 0.25f);
+    config_variant(&cfg_b, ARLO_CFG_PID_KP_L, 0.75f);
+    for (i = 0; i < ARLO_CFG_KEY_COUNT; i++) {
+        put_f32(pa + i * 4U, cfg_a.values[i]);
+        put_f32(pb + i * 4U, cfg_b.values[i]);
+    }
+    build_slot(image, ARLO_NVM_MAGIC_CONFIG, 1U, 76U, 5U, pa);
+    write_slot(ARLO_NVM_BLOB_CONFIG, 0, image, CFG_ROWS);
+    build_slot(image, ARLO_NVM_MAGIC_CONFIG, 1U, 76U, 3U, pb);
+    write_slot(ARLO_NVM_BLOB_CONFIG, 1, image, CFG_ROWS);
+    boot_core();
+    config_assert_eq(&cfg_a, arlo_nvm_config_image(&g_nvm)); /* A5 beats B3 */
+    build_slot(image, ARLO_NVM_MAGIC_CONFIG, 1U, 76U, 3U, pa);
+    write_slot(ARLO_NVM_BLOB_CONFIG, 0, image, CFG_ROWS);
+    build_slot(image, ARLO_NVM_MAGIC_CONFIG, 1U, 76U, 5U, pb);
+    write_slot(ARLO_NVM_BLOB_CONFIG, 1, image, CFG_ROWS);
+    boot_core();
+    config_assert_eq(&cfg_b, arlo_nvm_config_image(&g_nvm)); /* B5 beats A3 */
+    /* equal seq on two VALID slots → both INVALID (§3) */
+    build_slot(image, ARLO_NVM_MAGIC_CONFIG, 1U, 76U, 4U, pa);
+    write_slot(ARLO_NVM_BLOB_CONFIG, 0, image, CFG_ROWS);
+    build_slot(image, ARLO_NVM_MAGIC_CONFIG, 1U, 76U, 4U, pb);
+    write_slot(ARLO_NVM_BLOB_CONFIG, 1, image, CFG_ROWS);
+    boot_core();
+    TEST_ASSERT_EQUAL_INT(ARLO_NVM_SLOT_INVALID,
+                          arlo_nvm_slot_state(&g_nvm, ARLO_NVM_BLOB_CONFIG, 0));
+    TEST_ASSERT_EQUAL_INT(ARLO_NVM_SLOT_INVALID,
+                          arlo_nvm_slot_state(&g_nvm, ARLO_NVM_BLOB_CONFIG, 1));
+    TEST_ASSERT_EQUAL_INT(ARLO_NVM_BLOB_INVALID, arlo_nvm_blob_state(&g_nvm, ARLO_NVM_BLOB_CONFIG));
+}
+
+/* T8: erasing a slot's header row leaves it ERASED (FACTORY, no fault);
+ * an all-0xFF header row is the same ERASED alias (T8b). */
+void test_t8_erased_and_ff_header_slots(void) {
+    arlo_config_t cfg;
+    uint8_t ff[ROW_BYTES];
+    boot_core();
+    config_variant(&cfg, ARLO_CFG_TMO_CMD_S, 0.5f);
+    TEST_ASSERT_EQUAL_INT(ARLO_NVM_COMMIT_OK, arlo_nvm_commit_config(&g_nvm, &cfg));
+    nvm_file_erase_rows(&g_f, 0x0000, 1U); /* header row only */
+    boot_core();
+    TEST_ASSERT_EQUAL_INT(ARLO_NVM_SLOT_ERASED,
+                          arlo_nvm_slot_state(&g_nvm, ARLO_NVM_BLOB_CONFIG, 0));
+    TEST_ASSERT_EQUAL_INT(ARLO_NVM_BLOB_FACTORY, arlo_nvm_blob_state(&g_nvm, ARLO_NVM_BLOB_CONFIG));
+    TEST_ASSERT_FALSE(arlo_nvm_blob_fault(&g_nvm, ARLO_NVM_BLOB_CONFIG));
+    arlo_config_t defaults;
+    arlo_config_init(&defaults);
+    config_assert_eq(&defaults, arlo_nvm_config_image(&g_nvm));
+    /* T8b: all-0xFF header row is the erased alias */
+    memset(ff, 0xFF, sizeof ff);
+    file_write(0x0000, ff, 1U);
+    boot_core();
+    TEST_ASSERT_EQUAL_INT(ARLO_NVM_SLOT_ERASED,
+                          arlo_nvm_slot_state(&g_nvm, ARLO_NVM_BLOB_CONFIG, 0));
+    TEST_ASSERT_EQUAL_INT(ARLO_NVM_BLOB_FACTORY, arlo_nvm_blob_state(&g_nvm, ARLO_NVM_BLOB_CONFIG));
+}
+
+/* T7: exhaustive torn-write injection. For every byte budget K over the
+ * rows one commit writes, power fails after K bytes: the commit must fail,
+ * a reboot must never resurrect a half-written image (VALID-with-new), and
+ * the untouched slot plus the other blob must be byte-identical. */
+static void t7_sweep(arlo_nvm_blob_id_t blob, unsigned rows, int from_factory) {
+    uint8_t snap[NVM_SIZE], now[NVM_SIZE];
+    uint8_t old_cal[ARLO_NVM_CAL_PAYLOAD];
+    arlo_config_t old_cfg;
+    arlo_config_t cfg;
+    uint8_t cal[ARLO_NVM_CAL_PAYLOAD];
+    int total = (int)rows * (int)ROW_BYTES;
+    /* The slot CRC covers only the header prefix and the payload body, so a
+     * tear inside the trailing padding still leaves a VALID slot carrying the
+     * new image (the commit itself fails verify). New values win iff every
+     * CRC-covered byte reached the medium: k >= 16 + payload size. */
+    int covered = 16 + (blob == ARLO_NVM_BLOB_CONFIG ? (int)ARLO_NVM_CONFIG_PAYLOAD
+                                                     : (int)ARLO_NVM_CAL_PAYLOAD);
+    unsigned keep;
+    int k;
+    make_cal_body(cal);
+    for (k = 0; k <= total; k++) {
+        file_read(0, snap, NVM_SIZE);
+        old_cfg = g_nvm.config_image;
+        memcpy(old_cal, arlo_nvm_cal_image(&g_nvm), ARLO_NVM_CAL_PAYLOAD);
+        config_variant(&cfg, ARLO_CFG_LIM_ACCEL, (k % 3 == 0) ? 0.25f : 0.75f);
+        rig_reset();
+        g_budget = k;
+        arlo_nvm_commit_result_t r = (blob == ARLO_NVM_BLOB_CONFIG)
+                                         ? arlo_nvm_commit_config(&g_nvm, &cfg)
+                                         : arlo_nvm_commit_cal(&g_nvm, cal, sizeof cal);
+        if (k == total) {
+            TEST_ASSERT_EQUAL_INT_MESSAGE(ARLO_NVM_COMMIT_OK, r, "full write commits");
+        } else {
+            TEST_ASSERT_EQUAL_INT_MESSAGE(ARLO_NVM_COMMIT_NVM_ERROR, r, "torn write fails");
+        }
+        boot_core(); /* power cycle */
+        if (blob == ARLO_NVM_BLOB_CONFIG) {
+            if (k >= covered) {
+                config_assert_eq(&cfg, arlo_nvm_config_image(&g_nvm));
+            } else {
+                config_assert_eq(&old_cfg, arlo_nvm_config_image(&g_nvm));
+            }
+        } else {
+            if (k >= covered) {
+                TEST_ASSERT_EQUAL_MEMORY(cal, arlo_nvm_cal_image(&g_nvm), ARLO_NVM_CAL_PAYLOAD);
+            } else {
+                TEST_ASSERT_EQUAL_MEMORY(old_cal, arlo_nvm_cal_image(&g_nvm), ARLO_NVM_CAL_PAYLOAD);
+            }
+        }
+        /* untouched neighbours: other blob region + the other slot */
+        file_read(0, now, NVM_SIZE);
+        if (blob == ARLO_NVM_BLOB_CONFIG) {
+            TEST_ASSERT_EQUAL_MEMORY(snap + 0x0200, now + 0x0200, 0x0200);
+            keep = from_factory ? 1U : 0U; /* factory: A torn, B kept; else B torn, A kept */
+            TEST_ASSERT_EQUAL_MEMORY(snap + keep * 0x0100, now + keep * 0x0100, 0x0100);
+        } else {
+            TEST_ASSERT_EQUAL_MEMORY(snap, now, 0x0200);
+            keep = from_factory ? 1U : 0U;
+            TEST_ASSERT_EQUAL_MEMORY(snap + 0x0200 + keep * 0x0100, now + 0x0200 + keep * 0x0100,
+                                     0x0100);
+        }
+        file_write(0, snap, NVM_SIZE / ROW_BYTES); /* restore for next K */
+        boot_core();                               /* resync RAM view with the restored medium */
+    }
+}
+
+void test_t7_torn_config_writes(void) {
+    arlo_config_t cfg;
+    t7_sweep(ARLO_NVM_BLOB_CONFIG, CFG_ROWS, 1);
+    config_variant(&cfg, ARLO_CFG_TELEM_STATUS_HZ, 0.5f);
+    TEST_ASSERT_EQUAL_INT(ARLO_NVM_COMMIT_OK, arlo_nvm_commit_config(&g_nvm, &cfg));
+    t7_sweep(ARLO_NVM_BLOB_CONFIG, CFG_ROWS, 0);
+}
+
+void test_t7_torn_cal_writes(void) {
+    uint8_t cal[ARLO_NVM_CAL_PAYLOAD];
+    make_cal_body(cal);
+    t7_sweep(ARLO_NVM_BLOB_CAL, CAL_ROWS, 1);
+    TEST_ASSERT_EQUAL_INT(ARLO_NVM_COMMIT_OK, arlo_nvm_commit_cal(&g_nvm, cal, sizeof cal));
+    t7_sweep(ARLO_NVM_BLOB_CAL, CAL_ROWS, 0);
+}
+
+/* T9: corruption inside the read-back verify window → COMMIT_NVM_ERROR +
+ * fault; the old image stays authoritative; a good save clears the fault. */
+void test_t9_verify_window_corruption(void) {
+    arlo_config_t cfg;
+    boot_core();
+    config_variant(&cfg, ARLO_CFG_KIN_TRACK_WIDTH, 0.5f);
+    TEST_ASSERT_EQUAL_INT(ARLO_NVM_COMMIT_OK, arlo_nvm_commit_config(&g_nvm, &cfg));
+    config_variant(&cfg, ARLO_CFG_KIN_TRACK_WIDTH, 0.75f);
+    rig_reset();
+    g_corrupt_after = (int)CFG_ROWS; /* after the last payload row */
+    g_corrupt_off = 2;
+    g_corrupt_val = 0xFF;
+    TEST_ASSERT_EQUAL_INT(ARLO_NVM_COMMIT_NVM_ERROR, arlo_nvm_commit_config(&g_nvm, &cfg));
+    TEST_ASSERT_TRUE(arlo_nvm_blob_fault(&g_nvm, ARLO_NVM_BLOB_CONFIG));
+    boot_core();
+    TEST_ASSERT_EQUAL_INT(ARLO_NVM_BLOB_VALID, arlo_nvm_blob_state(&g_nvm, ARLO_NVM_BLOB_CONFIG));
+    config_variant(&cfg, ARLO_CFG_KIN_TRACK_WIDTH, 0.5f);
+    config_assert_eq(&cfg, arlo_nvm_config_image(&g_nvm)); /* old value wins */
+    /* a clean save clears the fault without a reboot (§5) */
+    config_variant(&cfg, ARLO_CFG_KIN_TRACK_WIDTH, 0.75f);
+    TEST_ASSERT_EQUAL_INT(ARLO_NVM_COMMIT_OK, arlo_nvm_commit_config(&g_nvm, &cfg));
+    TEST_ASSERT_FALSE(arlo_nvm_blob_fault(&g_nvm, ARLO_NVM_BLOB_CONFIG));
+}
+
+/* T10: a commit attempted while one is in flight (mid-save retry) is
+ * rejected BUSY before any NVRAM access. */
+void test_t10_reentrant_commit_busy(void) {
+    arlo_config_t cfg;
+    boot_core();
+    config_variant(&cfg, ARLO_CFG_LIM_ACCEL_W, 0.5f);
+    rig_reset();
+    g_reenter_at = 2; /* inside the commit, after the 2nd row write */
+    g_reenter_cfg = &cfg;
+    TEST_ASSERT_EQUAL_INT(ARLO_NVM_COMMIT_OK, arlo_nvm_commit_config(&g_nvm, &cfg));
+    TEST_ASSERT_EQUAL_INT(ARLO_NVM_COMMIT_BUSY, g_reenter_result);
+}
+
+/* T11: garbage cal headers → cal fault at boot (config untouched); a
+ * valid CAL_WRITE_TABLE commit clears the fault without a reboot. */
+void test_t11_cal_fault_and_clear(void) {
+    uint8_t junk[ROW_BYTES];
+    uint8_t cal[ARLO_NVM_CAL_PAYLOAD];
+    boot_core();
+    memset(junk, 0xA5, sizeof junk);
+    file_write(0x0200, junk, 1U);
+    file_write(0x0300, junk, 1U);
+    boot_core();
+    TEST_ASSERT_EQUAL_INT(ARLO_NVM_BLOB_INVALID, arlo_nvm_blob_state(&g_nvm, ARLO_NVM_BLOB_CAL));
+    TEST_ASSERT_TRUE(arlo_nvm_blob_fault(&g_nvm, ARLO_NVM_BLOB_CAL));
+    TEST_ASSERT_FALSE(arlo_nvm_blob_fault(&g_nvm, ARLO_NVM_BLOB_CONFIG));
+    TEST_ASSERT_FALSE(arlo_nvm_cal_tables_present(&g_nvm));
+    make_cal_body(cal);
+    TEST_ASSERT_EQUAL_INT(ARLO_NVM_COMMIT_OK, arlo_nvm_commit_cal(&g_nvm, cal, sizeof cal));
+    TEST_ASSERT_FALSE(arlo_nvm_blob_fault(&g_nvm, ARLO_NVM_BLOB_CAL));
+    TEST_ASSERT_TRUE(arlo_nvm_cal_tables_present(&g_nvm));
+    TEST_ASSERT_EQUAL_MEMORY(cal, arlo_nvm_cal_image(&g_nvm), ARLO_NVM_CAL_PAYLOAD);
+}
+
+/* T12: CFG_LOAD semantics — VALID reloads, FACTORY loads defaults,
+ * INVALID leaves the live config untouched. */
+void test_t12_cfg_load_matrix(void) {
+    arlo_config_t live, cfg;
+    boot_core();
+    config_variant(&cfg, ARLO_CFG_PID_KD_R, 0.75f);
+    TEST_ASSERT_EQUAL_INT(ARLO_NVM_COMMIT_OK, arlo_nvm_commit_config(&g_nvm, &cfg));
+    arlo_config_init(&live);
+    TEST_ASSERT_EQUAL_INT(ARLO_NVM_LOAD_OK, arlo_nvm_cfg_load(&g_nvm, &live));
+    config_assert_eq(&cfg, &live);
+    /* FACTORY: erased medium → defaults + LOAD_FACTORY */
+    nvm_file_erase_rows(&g_f, 0x0000, 32U); /* both config slots */
+    boot_core();
+    arlo_config_init(&live);
+    live.values[0] = -1.0f; /* poison: must be replaced by defaults */
+    TEST_ASSERT_EQUAL_INT(ARLO_NVM_LOAD_FACTORY, arlo_nvm_cfg_load(&g_nvm, &live));
+    arlo_config_t defaults;
+    arlo_config_init(&defaults);
+    config_assert_eq(&defaults, &live);
+    /* INVALID: corrupt both slots → live untouched + LOAD_NVM_ERROR */
+    boot_core();
+    TEST_ASSERT_EQUAL_INT(ARLO_NVM_COMMIT_OK, arlo_nvm_commit_config(&g_nvm, &cfg));
+    uint8_t row[ROW_BYTES];
+    file_read(16, row, ROW_BYTES);
+    row[0] ^= 0xFF;
+    file_write(0, row, 1);
+    file_read(0x100 + 16, row, ROW_BYTES);
+    row[0] ^= 0xFF;
+    file_write(0x100, row, 1);
+    boot_core();
+    arlo_config_init(&live);
+    live.values[0] = -7.0f;
+    TEST_ASSERT_EQUAL_INT(ARLO_NVM_LOAD_NVM_ERROR, arlo_nvm_cfg_load(&g_nvm, &live));
+    TEST_ASSERT_EQUAL_FLOAT(-7.0f, live.values[0]);
+}
+
+/* T13: NVM_ERASE wipes 0x0000..0x03FF to 0x00, resets both blobs to
+ * FACTORY with faults clear, and survives the reboot that follows it. */
+void test_t13_erase_all(void) {
+    arlo_config_t cfg;
+    uint8_t cal[ARLO_NVM_CAL_PAYLOAD];
+    uint8_t buf[NVM_SIZE];
+    unsigned i;
+    boot_core();
+    config_variant(&cfg, ARLO_CFG_KIN_CPR, 0.5f);
+    make_cal_body(cal);
+    TEST_ASSERT_EQUAL_INT(ARLO_NVM_COMMIT_OK, arlo_nvm_commit_config(&g_nvm, &cfg));
+    TEST_ASSERT_EQUAL_INT(ARLO_NVM_COMMIT_OK, arlo_nvm_commit_cal(&g_nvm, cal, sizeof cal));
+    TEST_ASSERT_TRUE(arlo_nvm_erase_all(&g_nvm));
+    file_read(0, buf, NVM_SIZE);
+    for (i = 0; i < NVM_SIZE; i++) {
+        TEST_ASSERT_EQUAL_UINT8_MESSAGE(0x00, buf[i], "erased byte");
+    }
+    TEST_ASSERT_EQUAL_INT(ARLO_NVM_BLOB_FACTORY, arlo_nvm_blob_state(&g_nvm, ARLO_NVM_BLOB_CONFIG));
+    TEST_ASSERT_EQUAL_INT(ARLO_NVM_BLOB_FACTORY, arlo_nvm_blob_state(&g_nvm, ARLO_NVM_BLOB_CAL));
+    TEST_ASSERT_FALSE(arlo_nvm_blob_fault(&g_nvm, ARLO_NVM_BLOB_CONFIG));
+    TEST_ASSERT_FALSE(arlo_nvm_blob_fault(&g_nvm, ARLO_NVM_BLOB_CAL));
+    boot_core();
+    TEST_ASSERT_EQUAL_INT(ARLO_NVM_BLOB_FACTORY, arlo_nvm_blob_state(&g_nvm, ARLO_NVM_BLOB_CONFIG));
+    TEST_ASSERT_EQUAL_INT(ARLO_NVM_BLOB_FACTORY, arlo_nvm_blob_state(&g_nvm, ARLO_NVM_BLOB_CAL));
+    TEST_ASSERT_FALSE(arlo_nvm_nvm_error(&g_nvm));
+}
+
+/* T15: sim file policy (§9): missing → created 0x00-filled; wrong size →
+ * refuse start, file untouched; exact 2048 B used as-is. */
+void test_t15_file_policy(void) {
+    nvm_file_t f;
+    const char *err = NULL;
+    struct stat st;
+    char path[TEST_PATH_LEN];
+    uint8_t buf[300];
+    unsigned i;
+    snprintf(path, sizeof path, "/tmp/arlobot_nvram_policy_%u.bin", g_seq_no);
+    unlink(path);
+    TEST_ASSERT_EQUAL_INT(NVM_FILE_OK, nvm_file_open(&f, path, &err));
+    TEST_ASSERT_EQUAL_INT(0, stat(path, &st));
+    TEST_ASSERT_EQUAL_INT(NVM_SIZE, (int)st.st_size);
+    TEST_ASSERT_TRUE(nvm_file_read(&f, 0, buf, 256));
+    for (i = 0; i < 256; i++) {
+        TEST_ASSERT_EQUAL_UINT8(0x00, buf[i]);
+    }
+    nvm_file_close(&f);
+    /* wrong size: refuse, never truncate or recreate */
+    unlink(path);
+    FILE *fp = fopen(path, "wb");
+    TEST_ASSERT_NOT_NULL(fp);
+    fwrite(buf, 1, 100, fp);
+    fclose(fp);
+    TEST_ASSERT_EQUAL_INT(NVM_FILE_ERR_SIZE, nvm_file_open(&f, path, &err));
+    TEST_ASSERT_NOT_NULL(err);
+    TEST_ASSERT_EQUAL_INT(0, stat(path, &st));
+    TEST_ASSERT_EQUAL_INT(100, (int)st.st_size);
+    /* exact size: used as-is, planted bytes survive */
+    unlink(path);
+    fp = fopen(path, "wb");
+    for (i = 0; i < 300; i++) {
+        buf[i] = (uint8_t)(i ^ 0x5A);
+    }
+    fwrite(buf, 1, NVM_SIZE, fp);
+    fclose(fp);
+    TEST_ASSERT_EQUAL_INT(NVM_FILE_OK, nvm_file_open(&f, path, &err));
+    TEST_ASSERT_TRUE(nvm_file_read(&f, 0, buf, 300));
+    for (i = 0; i < 300; i++) {
+        TEST_ASSERT_EQUAL_UINT8((uint8_t)(i ^ 0x5A), buf[i]);
+    }
+    nvm_file_close(&f);
+    unlink(path);
+}
+
+/* T17: a CRC-valid slot whose values break ROM bounds is INVALID —
+ * defaults + config fault + NVM_ERROR gate (SET_MODE → NACK 6). */
+void test_t17_out_of_bounds_values_invalid(void) {
+    arlo_modectl_t m;
+    arlo_config_t cfg;
+    uint8_t payload[ARLO_NVM_CONFIG_PAYLOAD];
+    uint8_t image[ARLO_NVM_SLOT_SIZE];
+    unsigned i;
+    config_variant(&cfg, 0, 0.5f);
+    for (i = 0; i < ARLO_CFG_KEY_COUNT; i++) {
+        put_f32(payload + i * 4U, cfg.values[i]);
+    }
+    int idx = arlo_config_index(ARLO_CFG_LIM_V_MAX);
+    TEST_ASSERT_TRUE(idx >= 0);
+    put_f32(payload + (unsigned)idx * 4U, 500.0f); /* outside ROM bounds */
+    build_slot(image, ARLO_NVM_MAGIC_CONFIG, 1U, 76U, 1U, payload);
+    write_slot(ARLO_NVM_BLOB_CONFIG, 0, image, CFG_ROWS);
+    boot_core();
+    TEST_ASSERT_EQUAL_INT(ARLO_NVM_SLOT_INVALID,
+                          arlo_nvm_slot_state(&g_nvm, ARLO_NVM_BLOB_CONFIG, 0));
+    TEST_ASSERT_EQUAL_INT(ARLO_NVM_BLOB_INVALID, arlo_nvm_blob_state(&g_nvm, ARLO_NVM_BLOB_CONFIG));
+    TEST_ASSERT_TRUE(arlo_nvm_blob_fault(&g_nvm, ARLO_NVM_BLOB_CONFIG));
+    TEST_ASSERT_TRUE(arlo_nvm_nvm_error(&g_nvm));
+    arlo_config_t defaults;
+    arlo_config_init(&defaults);
+    config_assert_eq(&defaults, arlo_nvm_config_image(&g_nvm));
+    arlo_modectl_init(&m, sink_cb, &g_sink);
+    arlo_modectl_set_nvm_error(&m, 1U);
+    g_sink.count = 0;
+    uint8_t mode = ARLO_MODE_RAW;
+    TEST_ASSERT_EQUAL_INT(ARLO_MODECTL_REJECTED,
+                          arlo_modectl_command(&m, ARLO_MSG_SET_MODE, 9, &mode, 1));
+    uint8_t body[8];
+    size_t blen = 0;
+    TEST_ASSERT_EQUAL_UINT8(ARLO_MSG_NACK, reply_decode(body, sizeof body, &blen));
+    TEST_ASSERT_EQUAL_UINT8(ARLO_NACK_NVM_ERROR, body[2]);
+}
+
+/* ---- main ------------------------------------------------------------------- */
+#define RUN_CASE(t) UnityDefaultTestRun(t, #t, __LINE__)
+
+int main(void) {
+    UnityBegin("test/test_nvram.c");
+    RUN_CASE(test_t1_factory_boot);
+    RUN_CASE(test_t2_save_reboot_seq);
+    RUN_CASE(test_t3_one_slot_corrupt_other_wins);
+    RUN_CASE(test_t4_both_corrupt_defaults_fault_nack);
+    RUN_CASE(test_t5_header_tampering_invalid);
+    RUN_CASE(test_t6_seq_tiebreak);
+    RUN_CASE(test_t7_torn_config_writes);
+    RUN_CASE(test_t7_torn_cal_writes);
+    RUN_CASE(test_t9_verify_window_corruption);
+    RUN_CASE(test_t10_reentrant_commit_busy);
+    RUN_CASE(test_t11_cal_fault_and_clear);
+    RUN_CASE(test_t12_cfg_load_matrix);
+    RUN_CASE(test_t13_erase_all);
+    RUN_CASE(test_t15_file_policy);
+    RUN_CASE(test_t17_out_of_bounds_values_invalid);
+    return UnityEnd();
+}

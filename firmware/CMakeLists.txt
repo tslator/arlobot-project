@@ -36,6 +36,7 @@ add_library(arlobot_core STATIC
     core/odom.c        # core-internal float trig arlo_sincos, no libm (bead arlobot-x85.5.2, E4-i)
     core/pid.c         # 2-wheel PID + accel limiter, fixed 20 ms tick (bead arlobot-x85.5.5, E4-iii)
     core/config.c      # 19-key RAM config store + ROM bounds (bead arlobot-x85.6.1, E5-i)
+    core/nvmcore.c     # NVRAM blob core: header/slots/commit (bead arlobot-dvz.1, N1)
     core/safety.c      # fault latch + loop-overrun + encoder sanity + cmd guard (bead arlobot-x85.7.1, E6-i)
     gen/arlobot_codec.c # generated protocol codec (bead workspace-x85.1.1, C1a)
 )
@@ -250,3 +251,13 @@ add_executable(test_safety test/test_safety.c)
 target_link_libraries(test_safety PRIVATE arlobot_core unity)
 target_compile_options(test_safety PRIVATE -std=c11 -Wall -Wextra -Werror)
 add_test(NAME test_safety COMMAND test_safety)
+
+# test_nvram — Unity suite for the NVRAM blob core (nvram-blob-v0 §12
+# T1-T13/T15/T17; bead arlobot-dvz.1, N1). Links the sim file adapter for
+# its §9 backing-file policy (T15); the blob core binds an injected
+# arlo_nvm_ops_t, so the rig injects torn/corrupt writes for T7/T9/T10.
+add_executable(test_nvram test/test_nvram.c adapters/sim/nvm_file.c)
+target_include_directories(test_nvram PRIVATE adapters/sim)
+target_link_libraries(test_nvram PRIVATE arlobot_core unity)
+target_compile_options(test_nvram PRIVATE -std=c11 -Wall -Wextra -Werror)
+add_test(NAME test_nvram COMMAND test_nvram)

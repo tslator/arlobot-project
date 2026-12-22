@@ -75,6 +75,13 @@ extern "C" {
  * rejection. */
 int arlo_caltab_validate_write_table(const arlo_cal_write_table_fields_t *fields);
 
+/* Same rules over the raw 134-byte §6 body (n_left, n_right, reserved,
+ * four i16 arrays, table_crc little-endian): decode + validate without
+ * the caller staging a fields struct. Used by the NVRAM commit path
+ * (nvram-blob-v0 §4 step 1), which holds the wire bytes verbatim.
+ * Returns 1 accept / 0 reject; NULL or a short buffer reject. */
+int arlo_caltab_validate_body(const uint8_t *body, size_t body_len);
+
 /* One motor's stored magnitude curve (|pwm−1500| ↔ |cps|), the first n
  * entries of each array. n = 0 is the identity fallback (§6). Built from
  * a validated CAL_WRITE_TABLE payload by the table owner (load copies
