@@ -47,8 +47,8 @@
  *    energized, 200 ms (ARLO_RAW_WATCHDOG_MS) without a valid RAW_MOTOR
  *    or PING zeroes the motors and drops to IDLE through the same exit
  *    path as force-IDLE (exit hook fires exactly once); the expiry is
- *    observable as raw_expired, which rejects RAW_MOTOR until SET_MODE(RAW)
- *    re-entry clears it. RAW_MOTOR is never ACKed (B2: fire-and-forget),
+ *    observable as raw_expired in IDLE; a successful entry into PID or
+ *    RAW clears it. RAW_MOTOR is never ACKed (B2: fire-and-forget),
  *    so handling it emits nothing and reports ARLO_MODECTL_RAW_MOTOR;
  *    outside RAW mode it stays NOT_CONTROL (the session owns its liveness
  *    accounting, B2 — modectl stays independent of session.c).
@@ -209,8 +209,9 @@ typedef struct arlo_modectl {
      * the first RAW_MOTOR with nonzero PWM clears it and sets
      * raw_energized. raw_expired records the watchdog expiry: it is set
      * when the 200 ms watchdog zeroes the motors and drops to IDLE, and
-     * it rejects RAW_MOTOR until a SET_MODE(RAW) re-entry clears it
-     * (S2). All three are 0 outside RAW. */
+     * it remains set in IDLE until a successful entry into PID or RAW
+     * clears it (S2). raw_armed and raw_energized are cleared on exit
+     * from an active mode. */
     unsigned raw_armed;
     unsigned raw_energized;
     unsigned raw_expired;

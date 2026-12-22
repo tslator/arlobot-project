@@ -140,7 +140,7 @@ static void apply_raw_pwm(arlo_modectl_t *m, int16_t l_us, int16_t r_us) {
 
 /* Clear the RAW sub-state and settle bookkeeping on leaving an active
  * mode. raw_expired is NOT touched: it records a watchdog expiry and is
- * cleared only by a SET_MODE(RAW) re-entry (§5.2). */
+ * cleared on the next successful PID or RAW entry. */
 static void clear_raw_substate(arlo_modectl_t *m) {
     m->raw_armed = 0U;
     m->raw_energized = 0U;
@@ -244,8 +244,7 @@ arlo_modectl_result_t arlo_modectl_command(arlo_modectl_t *m, uint8_t msg_id, ui
         m->relay_on = 1U;
         zero_pwm(m); /* center held through the settle hold (safety-v0 §3) */
         /* Settle hold starts at relay-on, stamped from the last tick;
-         * raw_expired is cleared here — a RAW re-entry is exactly what
-         * releases the post-expiry RAW_MOTOR rejection (§5.2). */
+         * either active-mode entry clears the RAW expiry record. */
         m->settle_hold = 1U;
         m->relay_on_ms = m->last_tick_ms;
         m->raw_expired = 0U;
@@ -404,8 +403,8 @@ void arlo_modectl_tick(arlo_modectl_t *m, uint32_t now_ms) {
     /* RAW watchdog (§3.2/§5.2, S2): 200 ms without a valid RAW_MOTOR or
      * PING while armed or energized → zero motors → IDLE. The exit
      * happens exactly once: the mode leaves RAW, so later ticks find
-     * nothing to do; raw_expired records the expiry and rejects late
-     * RAW_MOTOR frames until RAW is re-entered. */
+     * nothing to do; raw_expired records the expiry in IDLE, where
+     * RAW_MOTOR frames are not handled by modectl. */
     if (m->mode == ARLO_MODE_RAW && !m->raw_expired &&
         elapsed_ms(now_ms, m->raw_last_alive_ms) >= ARLO_RAW_WATCHDOG_MS) {
         m->raw_expired = 1U;
