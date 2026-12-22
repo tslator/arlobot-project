@@ -21,4 +21,8 @@ def test_arlo_entry_point_exists_and_runs() -> None:
     assert len(entry_points) == 1
 
     main = entry_points[0].load()
-    assert main() == 0
+    # The real CLI (bead arlobot-ehu.3) replaced the stub: a verb with no
+    # --tcp/--port connect spec is a precondition failure (exit class 5,
+    # cal §9). Passing explicit argv also keeps pytest's own argv out of
+    # the parser.
+    assert main(["hello"]) == 5
