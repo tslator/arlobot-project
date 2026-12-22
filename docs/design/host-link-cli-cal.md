@@ -83,8 +83,8 @@ an abort cannot race a concurrent writer.
   `HELLO`-handover rules, protocol §2 [E16], [E26]).
 - **The bridge relay** (local TCP socket relaying raw COBS frames, session-
   blind) as the only path to a port a running bridge owns [E110].
-- Serial device access (POSIX `flock`); the concrete serial library is an
-  open point (§9).
+- Serial device access (POSIX `flock`); the serial library is pyserial per
+  [ADR-0026](../adr/0026-serial-library-cdc-semantics.md) (§9 D1 resolved).
 
 ### 4.2 Provided
 
@@ -159,7 +159,7 @@ interrupted runs restart from scratch.
 | Constraint | Value / rule | Source |
 |---|---|---|
 | Python | ≥ 3.10 host package (index/plan D5); ROS-free dist, `rclpy` never imported by this component | plan D5, §2 |
-| Dependencies | keep the runtime dist minimal (generated codec is PyYAML-free at runtime, D3/D10 [E117]); concrete serial-library choice open (§9) | plan §2, §5 |
+| Dependencies | keep the runtime dist minimal (generated codec is PyYAML-free at runtime, D3/D10 [E117]); serial library: pyserial — pure Python, zero transitive deps (§9 D1 → [ADR-0026](../adr/0026-serial-library-cdc-semantics.md)) | plan §2, §5, §7 H0 |
 | Timing | heartbeat 50 ms period with seconds-scale tolerance; ACK budgets per protocol §3.2; nominal full capture ≈ 70 s + 15 s spin (cal §8) | cal §4, §8 |
 | Artifacts | one JSONL per run, flushed per record (crash-resilient audit trail) | cal §9 |
 | Concurrency | single-threaded by design (§3); no asyncio/threading in cal/link | design decision |
@@ -187,7 +187,7 @@ timing) and the abort paths on hardware. No simulated evidence closes these
 
 | # | Open point | Status / gate |
 |---|---|---|
-| D1 | Serial library + CDC connect/disconnect semantics on Linux (e.g. pyserial vs raw termios) | **U** — pick at M1 implementation; must support `flock` on the device node |
+| D1 | Serial library + CDC connect/disconnect semantics on Linux (e.g. pyserial vs raw termios) | **Resolved (2026-12-22)** — pyserial + `flock` via `Serial.fileno()`; connect/disconnect semantics frozen in [ADR-0026](../adr/0026-serial-library-cdc-semantics.md); real-CDC `flock`/unplug confirmation is an F4 checklist item there |
 | D2 | `--via-bridge` relay latency under bridge load (CLI responsiveness, not safety) | **U** — measure at M3; the relay is session-blind by design [E110] |
 | D3 | Battery health is prompt-only (no battery telemetry in v0, cal §6) | frozen limitation — revisit only via protocol amendment |
 | D4 | Calibration ergonomics if the onboard-SBC topology is chosen (where the CLI runs) | **U** — rides [ADR-0025](../adr/0025-robot-deployment-topology.md) [E142] |
