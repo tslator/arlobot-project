@@ -29,7 +29,6 @@ add_subdirectory(vendor)
 # a core-internal arlo_sincos() approximation; libm may only ever be linked
 # into host test binaries. Do not add "m" to any target_link_libraries here.
 add_library(arlobot_core STATIC
-    core/core_stub.c   # placeholder TU — replaced by real core/*.c modules in bead C1+
     core/framing.c     # core framing reader: COBS + CRC16, desync flush (bead workspace-x85.2.1, E1a)
     core/session.c     # session state + HELLO handshake (bead workspace-x85.3.1, E2a)
     core/modectl.c     # mode FSM + estop latch (bead workspace-x85.4.1, E3a)

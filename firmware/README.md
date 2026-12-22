@@ -27,9 +27,11 @@ see `tools/bootstrap.sh`):
 `tools/zig-cc` and `tools/zig-ar` are sandbox-only shims (they exec
 `.venv/bin/python-zig cc` / `... ar`); do not use them on real machines.
 
-## Status (V0b)
+## Status
 
-`arlobot_core` is a stub: one placeholder TU (`core/core_stub.c`, deleted in
-bead C1+), `ports/` is include-only, C11 with `-Wall -Wextra -Werror`, and no
-libm link (decision A6). CTest is enabled with one placeholder smoke test and
-zero real suites until bead C1.
+`arlobot_core` is built from the framing, session, mode control, calibration
+table, odometry, PID, config, and safety modules, plus the generated protocol
+codec. `ports/` is include-only; the core uses C11 with
+`-Wall -Wextra -Werror` and does not link libm (decision A6). CTest includes
+the sim smoke test when Python is available and Unity suites for the sim
+adapters and core modules.
