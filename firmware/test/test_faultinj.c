@@ -1,0 +1,174 @@
+/* test_faultinj.c — Unity suite for the sim fault-injection hooks (bead
+ * arlobot-v71.1.4.2, S1-iv-b; cal-capture-v0 §10 fault case). Built only
+ * with -DARLO_FAULT_INJECTION=1 (see firmware/CMakeLists.txt): the seeded
+ * plant stall reproduces deterministically from the seed — same seed =>
+ * same derived schedule and bit-identical plant replay — and the stall
+ * window freezes the stalled wheel (omega/enc) while the PWM stays applied.
+ * The default-binary symbol check is a separate CTest (faultinj_symbol_check).
+ */
+#define _POSIX_C_SOURCE 200809L
+
+#include <stdint.h>
+#include <stdlib.h>
+
+#include "faultinj.h"
+#include "plant.h"
+#include "unity.h"
+
+/* Sim defaults (mirrors adapters/sim/main.c + test_plant.c). */
+static const arlo_sim_plant_params_t plant_params = {
+    9.0f, 60.0f, 20.0f, 1000.0f, 0.035f, 30.0f,
+};
+
+static arlo_sim_plant_t plant;
+
+void setUp(void) {
+    /* Keep the env self-arm from interfering with explicit test arms. */
+    unsetenv("ARLO_SIM_STALL_SEED");
+    unsetenv("ARLO_SIM_STALL_AFTER_MS");
+    arlo_faultinj_disarm();
+    arlo_sim_plant_init(&plant, &plant_params);
+}
+
+void tearDown(void) {}
+
+/* Mirror the main.c control_tick call order: plant step, then the hook
+ * with the tick's pre-increment uptime (tick i runs at uptime i*20 ms). */
+static void tick(arlo_sim_plant_t *p, uint32_t uptime_ms, int pwm_us) {
+    arlo_sim_plant_step(p, pwm_us, pwm_us);
+    arlo_faultinj_plant_hook(p, uptime_ms);
+}
+
+/* Replay n ticks of constant PWM under `seed` and report the end state. */
+static void replay(uint32_t seed, int n, int pwm_us, int32_t *enc_l, int32_t *enc_r, float *cps_l,
+                   float *cps_r) {
+    arlo_sim_plant_t p;
+    arlo_sim_plant_init(&p, &plant_params);
+    arlo_faultinj_arm(seed, 0u);
+    for (int i = 0; i < n; i++) {
+        tick(&p, (uint32_t)i * 20u, pwm_us);
+    }
+    *enc_l = p.left.enc;
+    *enc_r = p.right.enc;
+    *cps_l = p.left.cps;
+    *cps_r = p.right.cps;
+}
+
+/* AC1: the same seed derives the same stall schedule, run after run. */
+void test_same_seed_same_schedule(void) {
+    int w1, w2;
+    uint32_t s1, d1, s2, d2;
+
+    arlo_faultinj_arm(0xC0FFEEu, 0u);
+    arlo_faultinj_schedule(&w1, &s1, &d1);
+    arlo_faultinj_arm(0xC0FFEEu, 0u);
+    arlo_faultinj_schedule(&w2, &s2, &d2);
+
+    TEST_ASSERT_EQUAL_INT(w1, w2);
+    TEST_ASSERT_EQUAL_UINT32(s1, s2);
+    TEST_ASSERT_EQUAL_UINT32(d1, d2);
+    /* Schedule stays inside the documented derivation ranges. */
+    TEST_ASSERT_TRUE(w1 == 0 || w1 == 1);
+    TEST_ASSERT_TRUE(s1 >= 500u && s1 <= 2500u);
+    TEST_ASSERT_TRUE(d1 >= 200u && d1 <= 1000u);
+}
+
+/* AC1: the same seed replays bit-identically (encoders and lag states). */
+void test_same_seed_bit_identical_replay(void) {
+    int32_t a_l, a_r, b_l, b_r;
+    float a_cl, a_cr, b_cl, b_cr;
+
+    replay(42u, 300, 200, &a_l, &a_r, &a_cl, &a_cr);
+    replay(42u, 300, 200, &b_l, &b_r, &b_cl, &b_cr);
+
+    TEST_ASSERT_EQUAL_INT32(a_l, b_l);
+    TEST_ASSERT_EQUAL_INT32(a_r, b_r);
+    TEST_ASSERT_TRUE(a_cl == b_cl); /* exact float equality, not tolerance */
+    TEST_ASSERT_TRUE(a_cr == b_cr);
+}
+
+/* The stall window freezes the seeded wheel (omega/cps/enc pinned) while
+ * the PWM stays applied, and the other wheel keeps running. */
+void test_stall_window_freezes_wheel(void) {
+    int wheel;
+    uint32_t start, dur;
+    arlo_sim_plant_wheel_t *stalled;
+    arlo_sim_plant_wheel_t *free_wheel;
+    int32_t frozen_enc;
+
+    arlo_faultinj_arm(7u, 100u); /* pin the start to 100 ms for the test */
+    arlo_faultinj_schedule(&wheel, &start, &dur);
+    TEST_ASSERT_EQUAL_UINT32(100u, start);
+
+    /* Spin both wheels up before the window (uptime 0..80 ms). */
+    for (int i = 0; i < 5; i++) {
+        tick(&plant, (uint32_t)i * 20u, 200);
+    }
+    stalled = wheel == 0 ? &plant.left : &plant.right;
+    free_wheel = wheel == 0 ? &plant.right : &plant.left;
+    frozen_enc = stalled->enc;
+
+    /* Five ticks inside the window (uptime 100..180 ms), PWM still 200. */
+    for (int i = 0; i < 5; i++) {
+        tick(&plant, 100u + (uint32_t)i * 20u, 200);
+        TEST_ASSERT_EQUAL_FLOAT(0.0f, stalled->cps);
+        TEST_ASSERT_EQUAL_FLOAT(0.0f, stalled->omega);
+        TEST_ASSERT_EQUAL_FLOAT(0.0f, stalled->cps_meas);
+        TEST_ASSERT_EQUAL_INT32(frozen_enc, stalled->enc);
+    }
+    /* The unstalled wheel keeps advancing (both wheels got the same PWM). */
+    TEST_ASSERT_TRUE(free_wheel->enc > 0);
+}
+
+/* After the window the stalled wheel spins back up and its encoder
+ * advances again (the stall is a window, not a permanent kill). */
+void test_stall_releases_after_window(void) {
+    int wheel;
+    uint32_t start, dur;
+    arlo_sim_plant_wheel_t *stalled;
+    int32_t enc_at_release;
+
+    arlo_faultinj_arm(7u, 100u);
+    arlo_faultinj_schedule(&wheel, &start, &dur);
+
+    for (uint32_t t = 0; t < start + dur; t += 20u) {
+        tick(&plant, t, 200);
+    }
+    stalled = wheel == 0 ? &plant.left : &plant.right;
+    enc_at_release = stalled->enc;
+
+    for (int i = 0; i < 25; i++) { /* 500 ms past the window */
+        tick(&plant, start + dur + (uint32_t)i * 20u, 200);
+    }
+    TEST_ASSERT_TRUE(stalled->cps > plant_params.floor_cps);
+    TEST_ASSERT_TRUE(stalled->enc > enc_at_release);
+}
+
+/* Disarmed (the default posture, and the env-unset fi case): the hook is a
+ * plant no-op — identical state to stepping the plant without the hook. */
+void test_disarmed_hook_is_noop(void) {
+    arlo_sim_plant_t reference;
+    arlo_sim_plant_init(&reference, &plant_params);
+
+    for (int i = 0; i < 50; i++) {
+        tick(&plant, (uint32_t)i * 20u, 150);
+        arlo_sim_plant_step(&reference, 150, 150);
+    }
+    TEST_ASSERT_EQUAL_INT32(reference.left.enc, plant.left.enc);
+    TEST_ASSERT_EQUAL_INT32(reference.right.enc, plant.right.enc);
+    TEST_ASSERT_TRUE(reference.left.cps == plant.left.cps);
+    TEST_ASSERT_TRUE(reference.right.cps == plant.right.cps);
+}
+
+/* Unity already defines RUN_TEST; use our own name to avoid the clash. */
+#define RUN_CASE(t) UnityDefaultTestRun(t, #t, __LINE__)
+
+int main(void) {
+    UNITY_BEGIN();
+    RUN_CASE(test_same_seed_same_schedule);
+    RUN_CASE(test_same_seed_bit_identical_replay);
+    RUN_CASE(test_stall_window_freezes_wheel);
+    RUN_CASE(test_stall_releases_after_window);
+    RUN_CASE(test_disarmed_hook_is_noop);
+    return (int)UNITY_END();
+}

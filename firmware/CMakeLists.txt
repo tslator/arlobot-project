@@ -66,6 +66,25 @@ add_executable(arlobot_sim
 target_link_libraries(arlobot_sim PRIVATE arlobot_core pthread)
 target_compile_options(arlobot_sim PRIVATE -std=c11 -Wall -Wextra -Werror)
 
+# ---- arlobot_sim_fi ----------------------------------------------------------
+# Fault-injection sim twin (bead arlobot-v71.1.4.2, S1-iv-b): identical to
+# arlobot_sim plus adapters/sim/faultinj.c under -DARLO_FAULT_INJECTION=1
+# (seeded plant stall for the cal-capture §10 fault case, env-armed through
+# ARLO_SIM_STALL_SEED like the S5 hook). The default arlobot_sim target
+# above never compiles faultinj.c — the faultinj_symbol_check test below
+# gates that claim.
+add_executable(arlobot_sim_fi
+    adapters/sim/main.c
+    adapters/sim/link_tcp.c
+    adapters/sim/nvm_file.c
+    adapters/sim/wdt.c
+    adapters/sim/plant.c
+    adapters/sim/faultinj.c # fault-injection hooks, -DARLO_FAULT_INJECTION only
+)
+target_link_libraries(arlobot_sim_fi PRIVATE arlobot_core pthread)
+target_compile_options(arlobot_sim_fi PRIVATE -std=c11 -Wall -Wextra -Werror)
+target_compile_definitions(arlobot_sim_fi PRIVATE ARLO_FAULT_INJECTION=1)
+
 # sim_smoke — loopback smoke test (bead arlobot-v71.1.1, S1-i): launches
 # the built binary on loopback, sends framed HELLO/PING over a raw socket,
 # asserts well-formed HELLO_ACK/PONG replies (CRC valid) + the bad-CLI
@@ -113,6 +132,33 @@ target_include_directories(test_plant PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/adapte
 target_link_libraries(test_plant PRIVATE unity)
 target_compile_options(test_plant PRIVATE -std=c11 -Wall -Wextra -Werror)
 add_test(NAME test_plant COMMAND test_plant)
+
+# test_faultinj — Unity suite for the fault-injection hooks (bead
+# arlobot-v71.1.4.2, S1-iv-b): same seed → identical derived stall
+# schedule and bit-identical plant replay; the stall window freezes the
+# stalled wheel (omega/cps/enc) while the PWM stays applied and releases
+# after the window; the disarmed hook is a plant no-op. Built with the
+# define — the hooks exist only in fault-injection builds.
+add_executable(test_faultinj test/test_faultinj.c adapters/sim/faultinj.c adapters/sim/plant.c)
+target_include_directories(test_faultinj PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/adapters/sim)
+target_link_libraries(test_faultinj PRIVATE unity)
+target_compile_options(test_faultinj PRIVATE -std=c11 -Wall -Wextra -Werror)
+target_compile_definitions(test_faultinj PRIVATE ARLO_FAULT_INJECTION=1)
+add_test(NAME test_faultinj COMMAND test_faultinj)
+
+# faultinj_symbol_check — S1-iv-b AC2: the default arlobot_sim binary is
+# free of faultinj hooks. nm-based when nm/llvm-nm exists (with a positive
+# control on the fi binary so a silent no-match cannot pass); where no nm is
+# available (pilot sandbox), a raw byte search stands in — external symbol
+# names live in .strtab, so a hook-free binary cannot contain the name.
+find_program(ARLO_NM NAMES nm llvm-nm)
+if(ARLO_NM)
+    add_test(NAME faultinj_symbol_check COMMAND sh -c
+        "! ${ARLO_NM} \"$<TARGET_FILE:arlobot_sim>\" | grep -q arlo_faultinj && ${ARLO_NM} \"$<TARGET_FILE:arlobot_sim_fi>\" | grep -q arlo_faultinj")
+else()
+    add_test(NAME faultinj_symbol_check COMMAND sh -c
+        "! grep -aq arlo_faultinj \"$<TARGET_FILE:arlobot_sim>\" && grep -aq arlo_faultinj \"$<TARGET_FILE:arlobot_sim_fi>\"")
+endif()
 
 # test_vectors — replays the protocol/vectors golden corpus in C (bead
 # workspace-x85.1.2, C1b). One Unity case per vector / negative case.

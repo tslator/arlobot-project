@@ -54,6 +54,13 @@
 #include "session.h"
 #include "wdt.h"
 
+#ifdef ARLO_FAULT_INJECTION
+/* S1-iv-b fault injection (test/smoke builds only): the default
+ * arlobot_sim target compiles neither this header's module nor the guarded
+ * call site below — see adapters/sim/faultinj.h. */
+#include "faultinj.h"
+#endif
+
 /* Fixed sim identity (§2 C1: board_id is the frozen sim constant; the
  * protocol major is 0 for the whole v0.x line, so a v0 host HELLOs
  * successfully). caps: SIM only (§4 arlo_cap_bit). */
@@ -629,6 +636,12 @@ static void control_tick(void) {
         }
     }
     arlo_sim_plant_step(&plant, pwm_l, pwm_r);
+#ifdef ARLO_FAULT_INJECTION
+    /* S1-iv-b seeded plant stall (cal-capture §10 fault case): forces the
+     * stalled wheel to a dead stop before its enc/meas are read below.
+     * No-op unless ARLO_SIM_STALL_SEED armed it; compiled out by default. */
+    arlo_faultinj_plant_hook(&plant, uptime_ms);
+#endif
     enc_l = plant.left.enc;
     enc_r = plant.right.enc;
     meas_l = plant.left.omega * sim_plant_params.wheel_radius_m;
