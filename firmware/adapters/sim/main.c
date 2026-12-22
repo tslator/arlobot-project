@@ -16,8 +16,11 @@
  * flush the session's framed replies back out the socket. The superloop
  * also drives the 20 ms control tick (repo-plan §7 S1): modectl watchdogs,
  * the PID + accel limiter (ramp seam bound via
- * arlo_modectl_set_ramp_to_zero), the session odometer update, a STATUS
- * telemetry frame at 5 Hz while READY, and the sim WDT feed. WDT expiry
+ * arlo_modectl_set_ramp_to_zero), the sim plant (S1-iv-a: first-order
+ * motor lag + encoder quantization, cal-capture §10 — its outputs feed the
+ * PID feedback and the odometer), the session odometer update, a STATUS
+ * telemetry frame at 5 Hz while READY plus the telem-key-gated ODOM /
+ * ENCODERS streams, and the sim WDT feed. WDT expiry
  * (safety-v0 §3, S5) re-inits the core to the boot-state table (§3),
  * reports the latched wdt_reset fault on the wire, drops the link, and
  * keeps running as the "rebooted" sim. Test-only S5 injection hook:
@@ -47,6 +50,7 @@
 #include "modectl.h"
 #include "nvm_file.h"
 #include "pid.h"
+#include "plant.h"
 #include "session.h"
 #include "wdt.h"
 
@@ -83,12 +87,26 @@
 #define SIM_WDT_STALL_MULT 3U
 
 /* Nominal sim kinematics + control defaults (the config store / NVRAM
- * load lands in a later bead; these mirror safety-v0 §7 defaults). */
+ * load lands in a later bead; these mirror safety-v0 §7 defaults).
+ * The wheel PID gains are retuned for the S1-iv-a plant closed loop
+ * (kp/ki in us-per-(m/s) against the plant's ~9 cps/us ground truth:
+ * the placeholder gains predate the plant and could not reach the
+ * ~150 us steady-state PWM for 0.3 m/s in any practical time); the
+ * ROM config-store defaults for pid.* are unchanged. */
 static const arlo_pid_params_t sim_pid_params = {
-    2.0f, 1.0f, 0.0f, 2.0f, 1.0f, 0.0f, 0.16f,
+    150.0f, 1500.0f, 0.0f, 150.0f, 1500.0f, 0.0f, 0.16f,
 };
 static const arlo_pid_limits_t sim_pid_limits = {0.5f, 2.0f, 1.0f, 4.0f};
 static const arlo_odom_params_t sim_odom_params = {0.035f, 0.16f, 1000.0f};
+
+/* Sim plant defaults (S1-iv-a, cal-capture §10): first-order lag tau =
+ * 60 ms (3 ticks) and a linear ground-truth curve of 9 cps per us of PWM
+ * offset — full-scale +-500 us at ~4500 cps (~0.99 m/s at the sim
+ * kinematics), mirroring the reference scale of cal-capture §4. The
+ * 30-cps absolute floor is the §10/§4 quantization floor. */
+static const arlo_sim_plant_params_t sim_plant_params = {
+    9.0f, 60.0f, 20.0f, 1000.0f, 0.035f, 30.0f,
+};
 
 /* RX read buffer and the pending-TX frame buffer. One encoded frame is at
  * most ARLO_FRAME_MAX_PAYLOAD_BYTES + 3 bytes (§1.1); 32 frames of TX
@@ -113,10 +131,12 @@ static int tx_flush(sim_state_t *s);
 static void drop_client(sim_state_t *s, const char *why);
 
 /* Control state (S1-iii): mode FSM + watchdogs, PID + accel limiter, and
- * the plant-facing measurements. Encoders/plant land in S1-iv; until then
- * measurements and counts stay zero (the robot stands still). */
+ * the plant-facing measurements. The plant (S1-iv-a) closes the loop:
+ * applied PWM -> first-order lag -> meas_* (PID feedback, m/s at the
+ * wheel) and enc_* (quadrature counts for the odometer). */
 static arlo_modectl_t modectl;
 static arlo_pid_t pid;
+static arlo_sim_plant_t plant;
 /* Live config store (protocol §7, E5-ii): ROM defaults at boot; CFG_SET
  * applies through arlo_config_set (atomic reject, safety-v0 §7 bounds),
  * CFG_CLEAR resets to defaults. The pid and lim key groups are pushed
@@ -128,8 +148,10 @@ static float meas_r;
 static int32_t enc_l;
 static int32_t enc_r;
 static uint32_t uptime_ms;
-static uint32_t tick_div;   /* STATUS divider counter */
-static uint16_t status_pkt; /* STATUS.packet_number */
+static uint32_t tick_div;    /* STATUS divider counter */
+static float telem_odom_acc; /* ODOM rate accumulator (telem.odom_hz) */
+static float telem_enc_acc;  /* ENCODERS rate accumulator (telem.enc_hz) */
+static uint16_t status_pkt;  /* STATUS.packet_number */
 static volatile int g_wdt_expired;
 static arlo_session_init_t g_session_id;
 
@@ -517,6 +539,61 @@ static void emit_status(uint32_t now) {
     }
 }
 
+/* Telemetry rate gate (protocol §4): a telem.* rate of hz frames/s fed by
+ * the 50 Hz tick emits when the rate accumulator crosses one tick's
+ * budget (hz <= 0 = off; hz above the tick rate emits every tick). */
+static int telem_due(float *acc, float hz) {
+    if (hz <= 0.0f) {
+        return 0;
+    }
+    *acc += hz;
+    if (*acc >= (float)(1000U / SIM_TICK_MS)) {
+        *acc = 0.0f;
+        return 1;
+    }
+    return 0;
+}
+
+/* Round-half-away float -> i32 (the ENCODERS cps fields are integers). */
+static int32_t cps_round(float cps) {
+    return (int32_t)(cps >= 0.0f ? cps + 0.5f : cps - 0.5f);
+}
+
+/* Emit one ENCODERS telemetry frame (protocol §4 0x22): the plant's
+ * running quadrature counts + post-floor measured cps (S1-iv-a). */
+static void emit_encoders(void) {
+    arlo_encoders_fields_t f;
+    uint8_t body[ARLO_ENCODERS_BODY_BYTES];
+    size_t n = 0;
+    f.enc_l = enc_l;
+    f.enc_r = enc_r;
+    f.cps_l = cps_round(plant.left.cps_meas);
+    f.cps_r = cps_round(plant.right.cps_meas);
+    f.t_ms = uptime_ms;
+    if (arlo_encoders_encode(&f, body, sizeof body, &n) == ARLO_OK) {
+        emit_reply(ARLO_MSG_ENCODERS, body, n);
+    }
+}
+
+/* Emit one ODOM telemetry frame (protocol §4 0x21): the session
+ * integrator's pose + instantaneous v/w + the plant's counts. */
+static void emit_odom(void) {
+    arlo_odom_fields_t f;
+    uint8_t body[ARLO_ODOM_BODY_BYTES];
+    size_t n = 0;
+    f.x = sim.session.odom.x;
+    f.y = sim.session.odom.y;
+    f.theta = sim.session.odom.theta;
+    f.v = sim.session.odom.v;
+    f.w = sim.session.odom.w;
+    f.enc_l = enc_l;
+    f.enc_r = enc_r;
+    f.t_ms = uptime_ms;
+    if (arlo_odom_encode(&f, body, sizeof body, &n) == ARLO_OK) {
+        emit_reply(ARLO_MSG_ODOM, body, n);
+    }
+}
+
 /* PID mode-exit hook (pid.h: the integrator resets the pipeline on exit;
  * covers timeout auto-exit, ESTOP, and manual SET_MODE). */
 static void mode_exit_hook(void *user, uint8_t mode) {
@@ -527,15 +604,35 @@ static void mode_exit_hook(void *user, uint8_t mode) {
 }
 
 /* The 20 ms control tick (repo-plan §7 S1): modectl watchdogs (RAW 200 ms,
- * CMD_VEL 2 s + ramp seam), the PID/limiter update, the session odometer,
- * the WDT feed, and 5 Hz STATUS telemetry. Motor application is a no-op
- * until the plant lands (S1-iv): the applied PWM lives in modectl
- * (RAW) and the pid wheel outputs (PID). */
+ * CMD_VEL 2 s + ramp seam), the PID/limiter update, the plant step
+ * (S1-iv-a: applied PWM -> lag -> meas_* + enc_*), the session odometer,
+ * the WDT feed, 5 Hz STATUS telemetry, and the telem-key-gated ODOM /
+ * ENCODERS streams (protocol §4: telem.odom_hz / telem.enc_hz, 0 = off).
+ * The plant's PWM source follows the mode: PID wheel outputs in PID, the
+ * RAW outputs in RAW, zero otherwise; the relay and the settle hold gate
+ * both (safety-v0 §3). */
 static void control_tick(void) {
     uint32_t now = now_ms();
+    int pwm_l = 0;
+    int pwm_r = 0;
+    float telem_hz;
 
     arlo_modectl_tick(&modectl, now);
     arlo_pid_update(&pid, meas_l, meas_r);
+    if (modectl.relay_on && !modectl.settle_hold) {
+        if (modectl.mode == ARLO_MODE_PID) {
+            pwm_l = (int)pid.left.out_us;
+            pwm_r = (int)pid.right.out_us;
+        } else if (modectl.mode == ARLO_MODE_RAW) {
+            pwm_l = (int)modectl.pwm_l_us;
+            pwm_r = (int)modectl.pwm_r_us;
+        }
+    }
+    arlo_sim_plant_step(&plant, pwm_l, pwm_r);
+    enc_l = plant.left.enc;
+    enc_r = plant.right.enc;
+    meas_l = plant.left.omega * sim_plant_params.wheel_radius_m;
+    meas_r = plant.right.omega * sim_plant_params.wheel_radius_m;
     arlo_odom_update(&sim.session.odom, enc_l, enc_r);
     wdt_feed();
     uptime_ms += SIM_TICK_MS;
@@ -543,6 +640,16 @@ static void control_tick(void) {
         tick_div = 0;
         if (sim.session.state == ARLO_SESSION_READY) {
             emit_status(now);
+        }
+    }
+    if (sim.session.state == ARLO_SESSION_READY) {
+        if (arlo_config_get(&g_cfg, ARLO_CFG_TELEM_ODOM_HZ, &telem_hz) == ARLO_CFG_OK &&
+            telem_due(&telem_odom_acc, telem_hz)) {
+            emit_odom();
+        }
+        if (arlo_config_get(&g_cfg, ARLO_CFG_TELEM_ENC_HZ, &telem_hz) == ARLO_CFG_OK &&
+            telem_due(&telem_enc_acc, telem_hz)) {
+            emit_encoders();
         }
     }
 }
@@ -585,6 +692,14 @@ static void sim_boot_reset(void) {
     arlo_config_init(&g_cfg); /* boot table: ROM defaults (§7) */
     arlo_session_init(&sim.session, &g_session_id, session_tx_sink, &sim);
     arlo_session_set_handover_hooks(&sim.session, decoder_flush_hook, &sim.reader, NULL, NULL);
+    /* Plant + telemetry state back to the boot standstill (§3). */
+    arlo_sim_plant_init(&plant, &sim_plant_params);
+    meas_l = 0.0f;
+    meas_r = 0.0f;
+    enc_l = 0;
+    enc_r = 0;
+    telem_odom_acc = 0.0f;
+    telem_enc_acc = 0.0f;
     uptime_ms = 0U;
 
     memset(&fault, 0, sizeof fault);
@@ -759,6 +874,7 @@ int main(int argc, char **argv) {
     arlo_pid_init(&pid, &sim_pid_params, &sim_pid_limits);
     arlo_config_init(&g_cfg); /* boot table: ROM defaults (§7) */
     arlo_odom_init(&sim.session.odom, &sim_odom_params);
+    arlo_sim_plant_init(&plant, &sim_plant_params); /* S1-iv-a */
     if (wdt_start(SIM_WDT_TIMEOUT_MS, wdt_expiry_hook, NULL) != 0) {
         fprintf(stderr, "arlobot_sim: error: cannot start WDT monitor (%s)\n", strerror(errno));
         link_tcp_close(listen_fd);

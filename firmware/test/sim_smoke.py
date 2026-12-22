@@ -13,7 +13,9 @@ RAW watchdog, the CMD_VEL timeout ramp through the real limiter, and the
 S5 WDT expiry (injected hang -> FAULT(wdt_reset) -> boot-state reconnect).
 Also drives the S14 config surface (bead arlobot-x85.6.2, E5-ii): CFG_SET
 ACK/NACK (bounds, unknown key, telem rate cap), CFG_GET echo + full
-snapshot, and CFG_CLEAR defaults.
+snapshot, and CFG_CLEAR defaults. Also drives the S1-iv-a plant end-to-end
+(bead arlobot-v71.1.4.1): CMD_VEL in PID mode moves the ENCODERS/ODOM
+counts in the commanded direction at a plausible rate over loopback.
 
 Usage: python sim_smoke.py /path/to/arlobot_sim
 Exit 0 on success, 1 on any failure (each failure prints a line).
@@ -607,6 +609,127 @@ def smoke_wdt_reset(binary: str, nvm_path: str) -> None:
             proc.wait(timeout=5)
 
 
+def smoke_plant(binary: str, nvm_path: str) -> None:
+    """S1-iv-a plant end-to-end (bead arlobot-v71.1.4.1): with the plant in
+    the tick, a CMD_VEL in PID mode must move the ENCODERS/ODOM counts in
+    the commanded (forward, positive) direction at a plausible rate over
+    loopback. telem.enc_hz defaults to 0 (off), so the case enables it via
+    CFG_SET first; telem.odom_hz defaults to 50."""
+    port = free_port()
+    proc = subprocess.Popen(
+        [binary, "--tcp", f"127.0.0.1:{port}", "--nvm-file", nvm_path],
+        stdout=subprocess.DEVNULL,
+        stderr=subprocess.DEVNULL,
+    )
+    seq = 40
+    ENC_ID = int(codec.MsgId.ENCODERS)
+    ODOM_ID = int(codec.MsgId.ODOM)
+    ACK_ID = int(codec.MsgId.ACK)
+
+    def send(msg_id: int, body: bytes) -> None:
+        nonlocal seq
+        sock.sendall(codec.frame_encode(msg_id, seq, body))
+        seq += 1
+
+    try:
+        deadline = time.monotonic() + CONNECT_TIMEOUT_S
+        sock: socket.socket | None = None
+        while time.monotonic() < deadline:
+            if proc.poll() is not None:
+                raise RuntimeError(f"sim exited early with code {proc.returncode}")
+            try:
+                sock = socket.create_connection(("127.0.0.1", port), timeout=RECV_TIMEOUT_S)
+                break
+            except OSError:
+                time.sleep(0.05)
+        if sock is None:
+            raise RuntimeError("timed out connecting to the sim listener")
+        sock.settimeout(RECV_TIMEOUT_S)
+        try:
+            buf = bytearray()
+            hello = codec.hello_encode(
+                codec.HelloFields(major=PROTOCOL_MAJOR, minor=0, host_id="sim-smoke-plant!")
+            )
+            sock.sendall(codec.frame_encode(int(codec.MsgId.HELLO), 1, hello))
+            if read_frame(sock, buf).msg_id != int(codec.MsgId.HELLO_ACK):
+                fail("plant: expected HELLO_ACK")
+                return
+
+            # Enable the ENCODERS stream (telem.enc_hz = 50) and confirm ACK.
+            send(
+                int(codec.MsgId.CFG_SET),
+                codec.cfg_set_encode(
+                    codec.CfgSetFields(key=int(codec.ConfigKeyId.TELEM_ENC_HZ), value=50.0)
+                ),
+            )
+            if next_frame_of(sock, buf, {ACK_ID}, RECV_TIMEOUT_S) is None:
+                fail("plant: CFG_SET telem.enc_hz was not ACKed")
+                return
+
+            # PID mode + a forward command, refreshed well inside the 2 s
+            # CMD_VEL timeout while the limiter ramps and the plant settles.
+            send(int(codec.MsgId.SET_MODE), codec.set_mode_encode(codec.SetModeFields(mode=int(codec.Mode.PID))))
+            st = next_status(sock, buf, 2.0)
+            if st is None or st.mode != int(codec.Mode.PID):
+                fail(f"plant: PID entry not observed: {st}")
+                return
+            cmd = codec.cmd_vel_encode(codec.CmdVelFields(v_m_s=0.3, w_rad_s=0.0))
+            send(int(codec.MsgId.CMD_VEL), cmd)
+            end = time.monotonic() + 2.0
+            next_refresh = time.monotonic() + 0.5
+            while time.monotonic() < end:
+                next_frame_of(sock, buf, {0xFF}, 0.1)  # drain the link
+                if time.monotonic() >= next_refresh:
+                    send(int(codec.MsgId.CMD_VEL), cmd)
+                    next_refresh = time.monotonic() + 0.5
+
+            # Measure the count rate over a 1 s window. v = 0.3 m/s at
+            # r = 0.035 m, cpr = 1000 => ~1364 cps => ~1364 counts/s per
+            # wheel; accept anything plausibly near that (PID + lag).
+            first = next_frame_of(sock, buf, {ENC_ID}, RECV_TIMEOUT_S)
+            if first is None:
+                fail("plant: no ENCODERS frame after enabling telem.enc_hz")
+                return
+            e0 = codec.encoders_decode(first.body)
+            window_end = time.monotonic() + 1.0
+            last = e0
+            odom_fr = None
+            while time.monotonic() < window_end:
+                fr = next_frame_of(sock, buf, {ENC_ID, ODOM_ID}, 1.0)
+                if fr is None:
+                    break
+                if fr.msg_id == ENC_ID:
+                    last = codec.encoders_decode(fr.body)
+                elif odom_fr is None:
+                    odom_fr = codec.odom_decode(fr.body)
+            dt_s = max(0.2, (last.t_ms - e0.t_ms) / 1000.0)
+            dl = last.enc_l - e0.enc_l
+            dr = last.enc_r - e0.enc_r
+            if dl <= 0 or dr <= 0:
+                fail(f"plant: counts did not move forward: dEnc=({dl}, {dr})")
+            else:
+                rate_l = dl / dt_s
+                rate_r = dr / dt_s
+                if not 700.0 < rate_l < 2200.0 or not 700.0 < rate_r < 2200.0:
+                    fail(f"plant: implausible cps rates {rate_l:.0f}/{rate_r:.0f} (expect ~1364)")
+                if last.cps_l <= 0 or last.cps_r <= 0:
+                    fail(f"plant: ENCODERS cps not positive: {last.cps_l}/{last.cps_r}")
+            if odom_fr is None:
+                fail("plant: no ODOM frame arrived (telem.odom_hz default 50)")
+            elif odom_fr.v <= 0.15:
+                fail(f"plant: ODOM v {odom_fr.v} does not reflect the 0.3 m/s command")
+        finally:
+            sock.close()
+    finally:
+        if proc.poll() is None:
+            proc.terminate()
+        try:
+            proc.wait(timeout=5)
+        except subprocess.TimeoutExpired:
+            proc.kill()
+            proc.wait(timeout=5)
+
+
 def main() -> int:
     if len(sys.argv) != 2:
         print(f"usage: {sys.argv[0]} /path/to/arlobot_sim", file=sys.stderr)
@@ -630,6 +753,7 @@ def main() -> int:
         smoke_session(binary, str(Path(tmp) / "nvm.bin"))
         smoke_control(binary, str(Path(tmp) / "nvm2.bin"))
         smoke_config(binary, str(Path(tmp) / "nvm4.bin"))
+        smoke_plant(binary, str(Path(tmp) / "nvm5.bin"))
         smoke_wdt_reset(binary, str(Path(tmp) / "nvm3.bin"))
 
     if failures:
