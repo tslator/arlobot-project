@@ -59,6 +59,7 @@ add_executable(arlobot_sim
     adapters/sim/main.c
     adapters/sim/link_tcp.c
     adapters/sim/nvm_file.c # nvm port over the 2048 B file, nvram §9 policy (bead arlobot-v71.1.2, S1-ii)
+    adapters/sim/wdt.c      # WDT monitor thread, safety §3/S5 (bead arlobot-v71.1.3, S1-iii)
 )
 target_link_libraries(arlobot_sim PRIVATE arlobot_core pthread)
 target_compile_options(arlobot_sim PRIVATE -std=c11 -Wall -Wextra -Werror)
@@ -91,6 +92,15 @@ target_include_directories(test_nvm_file PRIVATE
 target_link_libraries(test_nvm_file PRIVATE unity)
 target_compile_options(test_nvm_file PRIVATE -std=c11 -Wall -Wextra -Werror)
 add_test(NAME test_nvm_file COMMAND test_nvm_file)
+
+# test_wdt — Unity suite for the sim WDT monitor (bead arlobot-v71.1.3,
+# S1-iii): feed prevents expiry, silence expires exactly once with the
+# callback, restart re-arms. Links the sim wdt module + pthread directly.
+add_executable(test_wdt test/test_wdt.c adapters/sim/wdt.c)
+target_include_directories(test_wdt PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/adapters/sim)
+target_link_libraries(test_wdt PRIVATE unity pthread)
+target_compile_options(test_wdt PRIVATE -std=c11 -Wall -Wextra -Werror)
+add_test(NAME test_wdt COMMAND test_wdt)
 
 # test_vectors — replays the protocol/vectors golden corpus in C (bead
 # workspace-x85.1.2, C1b). One Unity case per vector / negative case.

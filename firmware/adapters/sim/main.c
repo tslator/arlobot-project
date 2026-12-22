@@ -9,14 +9,22 @@
  * sim file-NVRAM adapter (nvm_file.h): missing file -> created 0x00-filled;
  * wrong size -> refuse start (nvram §9, bead arlobot-v71.1.2, S1-ii).
  *
- * Superloop (S1-i scope): bind a single-client TCP listener on --tcp, then
+ * Superloop (S1-iii scope): bind a single-client TCP listener on --tcp, then
  * poll() {listener, client}: accept one client (a newcomer while a client
  * is connected is refused), pump client bytes through the core framing
  * reader (core/framing.h) into arlo_session dispatch (core/session.h), and
- * flush the session's framed replies back out the socket. The 20 ms
- * control tick arrives in S1-iii; until then this is the blocking-poll
- * skeleton. Unknown-to-the-session commands report UNHANDLED and are
- * dropped with a stderr note — the dispatcher lands later.
+ * flush the session's framed replies back out the socket. The superloop
+ * also drives the 20 ms control tick (repo-plan §7 S1): modectl watchdogs,
+ * the PID + accel limiter (ramp seam bound via
+ * arlo_modectl_set_ramp_to_zero), the session odometer update, a STATUS
+ * telemetry frame at 5 Hz while READY, and the sim WDT feed. WDT expiry
+ * (safety-v0 §3, S5) re-inits the core to the boot-state table (§3),
+ * reports the latched wdt_reset fault on the wire, drops the link, and
+ * keeps running as the "rebooted" sim. Test-only S5 injection hook:
+ * ARLO_SIM_STALL_AFTER_MS=<ms> hangs the superloop once, that many ms
+ * after a client connects (safety-v0 §9). Unknown-to-the-session
+ * commands route through arlo_modectl_command (mode gate + ACK/NACK);
+ * anything still unclaimed is dropped with a stderr note.
  *
  * Adapters may use libc/POSIX (repo-plan §3.1); arlobot_core's libm-free
  * discipline is untouched — this target links arlobot_core + pthread only.
@@ -35,8 +43,11 @@
 #include "arlobot_codec.h"
 #include "framing.h"
 #include "link_tcp.h"
+#include "modectl.h"
 #include "nvm_file.h"
+#include "pid.h"
 #include "session.h"
+#include "wdt.h"
 
 /* Fixed sim identity (§2 C1: board_id is the frozen sim constant; the
  * protocol major is 0 for the whole v0.x line, so a v0 host HELLOs
@@ -48,9 +59,35 @@
 #define SIM_CAPS ARLO_CAP_SIM
 #define SIM_MAX_SAMPLE_HZ 100U
 
-/* poll() tick: bounds the loop period so shutdown signals are noticed
- * promptly; not the 20 ms control tick (S1-iii). */
+/* poll() tick cap: bounds the loop period so shutdown is noticed promptly;
+ * the poll timeout is otherwise the deadline to the next control tick. */
 #define SIM_POLL_TIMEOUT_MS 100
+
+/* Control tick (repo-plan §7 S1: 20 ms = 50 Hz), STATUS telemetry divider
+ * (every 10 ticks = 5 Hz), and the sim WDT window (safety-v0 §3: models
+ * the WDT reset on a full superloop hang; 600 ms = 30 missed ticks,
+ * generous vs. 20 ms). */
+#define SIM_TICK_MS 20U
+#define SIM_STATUS_TICK_DIV 10U
+#define SIM_WDT_TIMEOUT_MS 600U
+
+/* safety-v0 §5 fault taxonomy: code 2 = wdt_reset. The FAULT masks use
+ * bit = taxonomy code (mapping assumption until core/safety.c lands). */
+#define SIM_FAULT_WDT_RESET 0x0004U
+
+/* S5 fault injection (safety-v0 §9): with ARLO_SIM_STALL_AFTER_MS=<ms> set,
+ * the superloop hangs once, that many ms after a client connects, for 3x
+ * the WDT window — long enough for the WDT monitor to expire while the
+ * loop is hung. Test-only hook; the smoke test drives S5 through it. */
+#define SIM_WDT_STALL_MULT 3U
+
+/* Nominal sim kinematics + control defaults (the config store / NVRAM
+ * load lands in a later bead; these mirror safety-v0 §7 defaults). */
+static const arlo_pid_params_t sim_pid_params = {
+    2.0f, 1.0f, 0.0f, 2.0f, 1.0f, 0.0f, 0.16f,
+};
+static const arlo_pid_limits_t sim_pid_limits = {0.5f, 2.0f, 1.0f, 4.0f};
+static const arlo_odom_params_t sim_odom_params = {0.035f, 0.16f, 1000.0f};
 
 /* RX read buffer and the pending-TX frame buffer. One encoded frame is at
  * most ARLO_FRAME_MAX_PAYLOAD_BYTES + 3 bytes (§1.1); 32 frames of TX
@@ -69,6 +106,31 @@ typedef struct sim_state {
 
 static sim_state_t sim;
 static nvm_file_t g_nvm = {-1};
+
+/* Forward declarations (defined below the control-tick block). */
+static int tx_flush(sim_state_t *s);
+static void drop_client(sim_state_t *s, const char *why);
+
+/* Control state (S1-iii): mode FSM + watchdogs, PID + accel limiter, and
+ * the plant-facing measurements. Encoders/plant land in S1-iv; until then
+ * measurements and counts stay zero (the robot stands still). */
+static arlo_modectl_t modectl;
+static arlo_pid_t pid;
+static float meas_l;
+static float meas_r;
+static int32_t enc_l;
+static int32_t enc_r;
+static uint32_t uptime_ms;
+static uint32_t tick_div;   /* STATUS divider counter */
+static uint16_t status_pkt; /* STATUS.packet_number */
+static volatile int g_wdt_expired;
+static arlo_session_init_t g_session_id;
+
+/* S5 injection state (see SIM_WDT_STALL_MULT): 0 disables the hook; the
+ * injection fires once per process, timed from the client connect. */
+static uint32_t g_stall_after_ms;
+static uint32_t g_stall_client_ms;
+static int g_stall_done;
 
 static void usage(FILE *out) {
     fprintf(out, "usage: arlobot_sim --tcp 127.0.0.1:PORT --nvm-file PATH\n");
@@ -178,14 +240,33 @@ static void session_tx_sink(void *user, const uint8_t *frame, size_t frame_len) 
 
 /* Framing sink: hand each validated frame to the session. UNHANDLED means
  * a known command the session leaves to the dispatcher (S1 later beads);
- * the skeleton drops it with a note so the link keeps flowing. */
+ * the skeleton drops it with a note so the link keeps flowing. RAW_MOTOR
+ * is the exception: the session consumes it for liveness accounting (B2,
+ * returns HANDLED) but modectl still owns the RAW watchdog + PWM
+ * (modectl.h), so the sink routes it whenever the session accepted it
+ * (READY; single-client, so the controlling-client check is implicit).
+ * Pre-HELLO RAW_MOTOR is NACK'd by the session and must not feed the
+ * watchdog. */
 static void framing_frame_sink(void *user, const arlo_frame_t *frame) {
     sim_state_t *s = user;
+    int raw_for_modectl =
+        frame->msg_id == ARLO_MSG_RAW_MOTOR && s->session.state == ARLO_SESSION_READY;
     arlo_session_result_t r =
         arlo_session_handle(&s->session, frame->msg_id, frame->seq, frame->body, frame->body_len);
-    if (r == ARLO_SESSION_UNHANDLED) {
-        fprintf(stderr, "arlobot_sim: no dispatcher yet; dropping msg 0x%02x seq %u\n",
-                frame->msg_id, (unsigned)frame->seq);
+    if (r == ARLO_SESSION_UNHANDLED || raw_for_modectl) {
+        /* Control-class (0x1) commands go through the mode gate; modectl
+         * emits the single ACK/NACK through the shared tx sink. */
+        arlo_modectl_result_t mr =
+            arlo_modectl_command(&modectl, frame->msg_id, frame->seq, frame->body, frame->body_len);
+        if (mr == ARLO_MODECTL_ACCEPTED && frame->msg_id == ARLO_MSG_CMD_VEL) {
+            arlo_cmd_vel_fields_t cv;
+            if (arlo_cmd_vel_decode(frame->body, frame->body_len, &cv) == ARLO_OK) {
+                arlo_pid_set_target(&pid, cv.v_m_s, cv.w_rad_s);
+            }
+        } else if (mr == ARLO_MODECTL_NOT_CONTROL && frame->msg_id != ARLO_MSG_RAW_MOTOR) {
+            fprintf(stderr, "arlobot_sim: no dispatcher yet; dropping msg 0x%02x seq %u\n",
+                    frame->msg_id, (unsigned)frame->seq);
+        }
     }
 }
 
@@ -193,6 +274,130 @@ static void framing_frame_sink(void *user, const arlo_frame_t *frame) {
  * frame (the integrator wrapper session.h expects). */
 static void decoder_flush_hook(void *user) {
     arlo_framing_flush((arlo_framing_t *)user);
+}
+
+/* Emit one STATUS telemetry frame (protocol §5.1) through the shared tx
+ * sink. The sim streams STATUS at 5 Hz while READY (no CMD_TELEMETRY_SET
+ * scheduling yet — later bead). */
+static void emit_status(uint32_t now) {
+    arlo_status_fields_t st;
+    uint8_t body[ARLO_STATUS_BODY_BYTES];
+    uint8_t frame[ARLO_FRAME_MAX_PAYLOAD_BYTES + 3U];
+    size_t blen = 0;
+    size_t flen = 0;
+    uint16_t flags = 0U;
+
+    memset(&st, 0, sizeof st);
+    if (modectl.estop_latched) {
+        flags |= ARLO_STATUS_ESTOP_LATCHED;
+    }
+    if (modectl.cmd_timeout_active) {
+        flags |= ARLO_STATUS_CMD_TIMEOUT_ACTIVE;
+    }
+    if (modectl.relay_on) {
+        flags |= ARLO_STATUS_MOTOR_RELAY_ON;
+    }
+    if (modectl.mode == ARLO_MODE_PID) {
+        flags |= ARLO_STATUS_PID_ENABLED;
+    }
+    st.mode = modectl.mode;
+    st.flags = flags;
+    st.cmd_age_ms = modectl.pid_cmd_active ? (uint16_t)(now - modectl.pid_last_cmd_ms) : 0xFFFFU;
+    st.v_cmd = pid.v_cmd;
+    st.w_cmd = pid.w_cmd;
+    st.v_meas = 0.5f * (meas_l + meas_r);
+    st.w_meas = (meas_r - meas_l) / sim_pid_params.track_width;
+    st.uptime_ms = uptime_ms;
+    st.packet_number = ++status_pkt;
+    st.resync_count = 0U;
+
+    if (arlo_status_encode(&st, body, sizeof body, &blen) != ARLO_OK) {
+        return;
+    }
+    if (arlo_frame_encode(frame, sizeof frame, &flen, ARLO_MSG_STATUS, 0U, body, blen) == ARLO_OK) {
+        session_tx_sink(&sim, frame, flen);
+    }
+}
+
+/* PID mode-exit hook (pid.h: the integrator resets the pipeline on exit;
+ * covers timeout auto-exit, ESTOP, and manual SET_MODE). */
+static void mode_exit_hook(void *user, uint8_t mode) {
+    (void)user;
+    if (mode == ARLO_MODE_PID) {
+        arlo_pid_reset(&pid);
+    }
+}
+
+/* The 20 ms control tick (repo-plan §7 S1): modectl watchdogs (RAW 200 ms,
+ * CMD_VEL 2 s + ramp seam), the PID/limiter update, the session odometer,
+ * the WDT feed, and 5 Hz STATUS telemetry. Motor application is a no-op
+ * until the plant lands (S1-iv): the applied PWM lives in modectl
+ * (RAW) and the pid wheel outputs (PID). */
+static void control_tick(void) {
+    uint32_t now = now_ms();
+
+    arlo_modectl_tick(&modectl, now);
+    arlo_pid_update(&pid, meas_l, meas_r);
+    arlo_odom_update(&sim.session.odom, enc_l, enc_r);
+    wdt_feed();
+    uptime_ms += SIM_TICK_MS;
+    if (++tick_div >= SIM_STATUS_TICK_DIV) {
+        tick_div = 0;
+        if (sim.session.state == ARLO_SESSION_READY) {
+            emit_status(now);
+        }
+    }
+}
+
+/* WDT expiry (safety-v0 §3, S5): latched here; the boot-table re-init and
+ * the wdt_reset report run on the main thread at the next loop check —
+ * the sim cannot report from a hung loop any more than hardware can, and
+ * the report belongs to the post-reset boot (§3). */
+static void wdt_expiry_hook(void *user) {
+    (void)user;
+    g_wdt_expired = 1;
+}
+
+/* Test-only superloop hang (S5 injection, safety-v0 §9): blocks the loop
+ * without feeding the watchdog — the full-hang model. The WDT monitor
+ * thread keeps running, so it expires during the hang. */
+static void sim_hang(uint32_t ms) {
+    struct timespec ts = {(time_t)(ms / 1000U), (long)(ms % 1000U) * 1000000L};
+    while (nanosleep(&ts, &ts) == -1 && errno == EINTR) {
+    }
+}
+
+/* Re-init the core to the boot-state table (safety-v0 §3): IDLE mode,
+ * motors off, PID cleared, session back to UNSYNC — then report the
+ * latched wdt_reset fault on the wire and drop the client (a reset severs
+ * the link; the host must reconnect and HELLO). */
+static void sim_boot_reset(void) {
+    arlo_fault_fields_t fault;
+    uint8_t body[ARLO_FAULT_BODY_BYTES];
+    uint8_t frame[ARLO_FRAME_MAX_PAYLOAD_BYTES + 3U];
+    size_t blen = 0;
+    size_t flen = 0;
+
+    fprintf(stderr, "arlobot_sim: WDT expired — simulated reset to boot state (wdt_reset)\n");
+    arlo_modectl_init(&modectl, session_tx_sink, &sim);
+    arlo_modectl_set_mode_hooks(&modectl, NULL, NULL, mode_exit_hook, NULL);
+    arlo_modectl_set_ramp_to_zero(&modectl, arlo_pid_modectl_ramp_fn, &pid);
+    arlo_modectl_tick(&modectl, now_ms()); /* re-prime the clock origin */
+    arlo_pid_init(&pid, &sim_pid_params, &sim_pid_limits);
+    arlo_session_init(&sim.session, &g_session_id, session_tx_sink, &sim);
+    arlo_session_set_handover_hooks(&sim.session, decoder_flush_hook, &sim.reader, NULL, NULL);
+    uptime_ms = 0U;
+
+    memset(&fault, 0, sizeof fault);
+    fault.active_mask = SIM_FAULT_WDT_RESET;
+    fault.latched_mask = SIM_FAULT_WDT_RESET;
+    fault.t_ms = now_ms();
+    if (sim.client_fd >= 0 && arlo_fault_encode(&fault, body, sizeof body, &blen) == ARLO_OK &&
+        arlo_frame_encode(frame, sizeof frame, &flen, ARLO_MSG_FAULT, 0U, body, blen) == ARLO_OK) {
+        session_tx_sink(&sim, frame, flen);
+        (void)tx_flush(&sim);
+    }
+    drop_client(&sim, "wdt reset");
 }
 
 /* Drain the TX buffer to the client. Returns 0 on success, -1 if the
@@ -289,6 +494,21 @@ int main(int argc, char **argv) {
         return 2;
     }
 
+    /* S5 injection hook (safety-v0 §9): test-only, off unless set. */
+    {
+        const char *stall_env = getenv("ARLO_SIM_STALL_AFTER_MS");
+        if (stall_env != NULL && stall_env[0] != '\0') {
+            char *end = NULL;
+            unsigned long v = strtoul(stall_env, &end, 10);
+            if (*end != '\0' || v == 0UL || v > 60000UL) {
+                fprintf(stderr, "arlobot_sim: error: invalid ARLO_SIM_STALL_AFTER_MS '%s'\n",
+                        stall_env);
+                return 2;
+            }
+            g_stall_after_ms = (uint32_t)v;
+        }
+    }
+
     /* NVRAM policy (nvram §9) before anything else: a wrong-size backing
      * file must refuse startup, never be truncated or recreated. */
     {
@@ -311,27 +531,83 @@ int main(int argc, char **argv) {
     fprintf(stderr, "arlobot_sim: listening on %s:%u (nvm-file %s)\n", host, (unsigned)port,
             nvm_path);
 
-    arlo_session_init_t id;
-    memset(&id, 0, sizeof id);
-    id.board_id = SIM_BOARD_ID;
-    id.fw_major = SIM_FW_MAJOR;
-    id.fw_minor = SIM_FW_MINOR;
-    id.fw_patch = SIM_FW_PATCH;
-    id.caps = SIM_CAPS;
-    id.max_sample_hz = SIM_MAX_SAMPLE_HZ;
-    memcpy(id.git_hash, "sim", 4); /* build stamp placeholder; S1-iii+ */
-    id.build_date = 0U;
+    memset(&g_session_id, 0, sizeof g_session_id);
+    g_session_id.board_id = SIM_BOARD_ID;
+    g_session_id.fw_major = SIM_FW_MAJOR;
+    g_session_id.fw_minor = SIM_FW_MINOR;
+    g_session_id.fw_patch = SIM_FW_PATCH;
+    g_session_id.caps = SIM_CAPS;
+    g_session_id.max_sample_hz = SIM_MAX_SAMPLE_HZ;
+    memcpy(g_session_id.git_hash, "sim", 4); /* build stamp placeholder; later bead */
+    g_session_id.build_date = 0U;
 
     memset(&sim, 0, sizeof sim);
     sim.client_fd = -1;
     arlo_framing_init(&sim.reader, framing_frame_sink, &sim);
-    arlo_session_init(&sim.session, &id, session_tx_sink, &sim);
+    arlo_session_init(&sim.session, &g_session_id, session_tx_sink, &sim);
     arlo_session_set_handover_hooks(&sim.session, decoder_flush_hook, &sim.reader, NULL, NULL);
+
+    /* Control pipeline (S1-iii): mode FSM + watchdogs, PID + accel limiter
+     * with the modectl ramp seam bound to the real limiter (E4-iii
+     * handoff), nominal kinematics, and the WDT monitor. */
+    arlo_modectl_init(&modectl, session_tx_sink, &sim);
+    arlo_modectl_set_mode_hooks(&modectl, NULL, NULL, mode_exit_hook, NULL);
+    arlo_modectl_set_ramp_to_zero(&modectl, arlo_pid_modectl_ramp_fn, &pid);
+    /* Prime the modectl tick clock: the sim's monotonic clock is not 0 at
+     * boot, and a command handled before the first tick would otherwise
+     * stamp its watchdogs against last_tick_ms == 0 and expire instantly. */
+    arlo_modectl_tick(&modectl, now_ms());
+    arlo_pid_init(&pid, &sim_pid_params, &sim_pid_limits);
+    arlo_odom_init(&sim.session.odom, &sim_odom_params);
+    if (wdt_start(SIM_WDT_TIMEOUT_MS, wdt_expiry_hook, NULL) != 0) {
+        fprintf(stderr, "arlobot_sim: error: cannot start WDT monitor (%s)\n", strerror(errno));
+        link_tcp_close(listen_fd);
+        nvm_file_close(&g_nvm);
+        return 1;
+    }
+
+    uint32_t next_tick_ms = now_ms() + SIM_TICK_MS;
 
     for (;;) {
         struct pollfd fds[2];
         nfds_t nfds = 1;
         int rc;
+        int32_t until;
+
+        if (g_wdt_expired) {
+            /* Simulated WDT reset (safety-v0 §3): re-init to the boot
+             * table, report wdt_reset, drop the link — then keep running
+             * as the "rebooted" firmware. wdt_start re-arms the monitor
+             * and clears its latch (wdt.h). */
+            sim_boot_reset();
+            g_wdt_expired = 0;
+            if (wdt_start(SIM_WDT_TIMEOUT_MS, wdt_expiry_hook, NULL) != 0) {
+                fprintf(stderr, "arlobot_sim: cannot re-arm WDT after reset (%s); exiting\n",
+                        strerror(errno));
+                break;
+            }
+            next_tick_ms = now_ms() + SIM_TICK_MS;
+            continue;
+        }
+
+        if (g_stall_after_ms != 0U && !g_stall_done && sim.client_fd >= 0 &&
+            (int32_t)(now_ms() - g_stall_client_ms) >= (int32_t)g_stall_after_ms) {
+            g_stall_done = 1;
+            fprintf(stderr, "arlobot_sim: S5 injection — hanging the superloop for %u ms\n",
+                    (unsigned)(SIM_WDT_TIMEOUT_MS * SIM_WDT_STALL_MULT));
+            sim_hang(SIM_WDT_TIMEOUT_MS * SIM_WDT_STALL_MULT);
+            next_tick_ms = now_ms() + SIM_TICK_MS; /* no burst catch-up after the hang */
+            continue;
+        }
+
+        /* Poll only until the next control tick is due (50 Hz cadence). */
+        until = (int32_t)(next_tick_ms - now_ms());
+        if (until < 1) {
+            until = 1;
+        }
+        if (until > SIM_POLL_TIMEOUT_MS) {
+            until = SIM_POLL_TIMEOUT_MS;
+        }
 
         fds[0].fd = listen_fd;
         fds[0].events = POLLIN;
@@ -342,7 +618,7 @@ int main(int argc, char **argv) {
             fds[1].revents = 0;
             nfds = 2;
         }
-        rc = poll(fds, nfds, SIM_POLL_TIMEOUT_MS);
+        rc = poll(fds, nfds, until);
         if (rc < 0) {
             if (errno == EINTR) {
                 continue;
@@ -358,6 +634,7 @@ int main(int argc, char **argv) {
                     link_tcp_close(incoming);
                 } else {
                     sim.client_fd = incoming;
+                    g_stall_client_ms = now_ms();
                     arlo_framing_flush(&sim.reader);
                     fprintf(stderr, "arlobot_sim: client connected\n");
                 }
@@ -378,8 +655,21 @@ int main(int argc, char **argv) {
         } else if (nfds == 2 && (fds[1].revents & (POLLERR | POLLHUP | POLLNVAL))) {
             drop_client(&sim, "socket event");
         }
+
+        /* Control tick + tick-generated telemetry flush. */
+        if ((int32_t)(now_ms() - next_tick_ms) >= 0) {
+            control_tick();
+            next_tick_ms += SIM_TICK_MS;
+            if ((int32_t)(now_ms() - next_tick_ms) >= 0) {
+                next_tick_ms = now_ms() + SIM_TICK_MS; /* fell behind: skip missed ticks */
+            }
+            if (tx_flush(&sim) != 0) {
+                drop_client(&sim, "tick tx error");
+            }
+        }
     }
 
+    wdt_stop();
     drop_client(&sim, "shutdown");
     link_tcp_close(listen_fd);
     nvm_file_close(&g_nvm);

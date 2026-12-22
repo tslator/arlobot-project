@@ -7,7 +7,10 @@ replies are well-formed HELLO_ACK / PONG frames (CRC valid — frame_decode
 verifies it). Also asserts the CLI contract: missing --tcp / --nvm-file,
 unparseable port/host, and unknown args exit nonzero with a clear message,
 plus the nvram §9 file policy at the binary level (T15: missing file ->
-created 0x00-filled; wrong size -> refuse start, file untouched).
+created 0x00-filled; wrong size -> refuse start, file untouched). Also
+drives the S1-iii tick driver over the wire: 5 Hz STATUS stream, the S2
+RAW watchdog, the CMD_VEL timeout ramp through the real limiter, and the
+S5 WDT expiry (injected hang -> FAULT(wdt_reset) -> boot-state reconnect).
 
 Usage: python sim_smoke.py /path/to/arlobot_sim
 Exit 0 on success, 1 on any failure (each failure prints a line).
@@ -16,6 +19,7 @@ Reuses the generated Python codec (host/src/arlobot/gen/codec.py) for
 COBS + CRC-16 framing — no hand-rolled framing here.
 """
 
+import os
 import socket
 import subprocess
 import sys
@@ -177,6 +181,235 @@ def smoke_session(binary: str, nvm_path: str) -> None:
             proc.wait(timeout=5)
 
 
+def next_status(sock: socket.socket, buf: bytearray, deadline_s: float) -> "codec.StatusFields | None":
+    """Read frames until STATUS arrives (skipping ACKs etc.) or the deadline."""
+    end = time.monotonic() + deadline_s
+    while time.monotonic() < end:
+        sock.settimeout(max(0.05, end - time.monotonic()))
+        try:
+            fr = read_frame(sock, buf)
+        except (TimeoutError, OSError):
+            return None
+        if fr.msg_id == int(codec.MsgId.STATUS):
+            return codec.status_decode(fr.body)
+    return None
+
+
+def smoke_control(binary: str, nvm_path: str) -> None:
+    """Tick-driver observability (bead arlobot-v71.1.3, S1-iii): 5 Hz STATUS
+    stream, S2 RAW watchdog over the wire, and the CMD_VEL timeout ramping
+    through the real accel limiter to IDLE."""
+    port = free_port()
+    proc = subprocess.Popen(
+        [binary, "--tcp", f"127.0.0.1:{port}", "--nvm-file", nvm_path],
+        stdout=subprocess.DEVNULL,
+        stderr=subprocess.DEVNULL,
+    )
+    seq = 10
+
+    def send(msg_id: int, body: bytes) -> None:
+        nonlocal seq
+        sock.sendall(codec.frame_encode(msg_id, seq, body))
+        seq += 1
+
+    try:
+        deadline = time.monotonic() + CONNECT_TIMEOUT_S
+        sock: socket.socket | None = None
+        while time.monotonic() < deadline:
+            if proc.poll() is not None:
+                raise RuntimeError(f"sim exited early with code {proc.returncode}")
+            try:
+                sock = socket.create_connection(("127.0.0.1", port), timeout=RECV_TIMEOUT_S)
+                break
+            except OSError:
+                time.sleep(0.05)
+        if sock is None:
+            raise RuntimeError("timed out connecting to the sim listener")
+        sock.settimeout(RECV_TIMEOUT_S)
+        try:
+            buf = bytearray()
+            hello = codec.hello_encode(
+                codec.HelloFields(major=PROTOCOL_MAJOR, minor=0, host_id="sim-smoke-ctrl!!")
+            )
+            sock.sendall(codec.frame_encode(int(codec.MsgId.HELLO), 1, hello))
+            if read_frame(sock, buf).msg_id != int(codec.MsgId.HELLO_ACK):
+                fail("ctrl: expected HELLO_ACK")
+                return
+
+            # 1. STATUS telemetry at ~5 Hz while READY (5 frames < 2 s).
+            t0 = time.monotonic()
+            pkt: int | None = None
+            for i in range(5):
+                st = next_status(sock, buf, 2.0)
+                if st is None:
+                    fail(f"ctrl: STATUS frame {i + 1} did not arrive")
+                    break
+                if pkt is not None and st.packet_number != pkt + 1:
+                    fail(f"ctrl: STATUS packet_number {st.packet_number} after {pkt}")
+                pkt = st.packet_number
+            if time.monotonic() - t0 > 2.5:
+                fail("ctrl: STATUS stream slower than ~2.5 Hz")
+
+            # 2. S2 — RAW watchdog: enter RAW (relay on) while keeping the
+            # 200 ms watchdog fed (its window equals the 200 ms STATUS
+            # period, so a single-shot entry can expire before the first
+            # STATUS is emitted), then go silent; the watchdog must zero
+            # motors + drop to IDLE.
+            send(int(codec.MsgId.SET_MODE), codec.set_mode_encode(codec.SetModeFields(mode=int(codec.Mode.RAW))))
+            raw = None
+            end = time.monotonic() + 1.0
+            last_feed = 0.0
+            while time.monotonic() < end and raw is None:
+                now = time.monotonic()
+                if now - last_feed > 0.05:
+                    send(int(codec.MsgId.RAW_MOTOR),
+                         codec.raw_motor_encode(codec.RawMotorFields(pwm_l_us=100, pwm_r_us=100)))
+                    last_feed = now
+                st = next_status(sock, buf, 0.1)
+                if st is not None and st.mode == int(codec.Mode.RAW) and st.flags & 0x0010:
+                    raw = st
+            if raw is None:
+                fail("ctrl: RAW entry not observed (mode/relay)")
+            idle = None
+            end = time.monotonic() + 1.5
+            while time.monotonic() < end:
+                st = next_status(sock, buf, 0.5)
+                if st is not None and st.mode == int(codec.Mode.IDLE) and not st.flags & 0x0010:
+                    idle = st
+                    break
+            if idle is None:
+                fail("ctrl: S2 RAW watchdog did not drop to IDLE with relay off")
+
+            # 3. CMD_VEL timeout ramps through the real limiter (E3c/E4
+            # seam): PID entry, one CMD_VEL, then silence for > 2 s.
+            send(int(codec.MsgId.SET_MODE), codec.set_mode_encode(codec.SetModeFields(mode=int(codec.Mode.PID))))
+            st = next_status(sock, buf, 2.0)
+            if st is None or st.mode != int(codec.Mode.PID) or not st.flags & 0x0020:
+                fail(f"ctrl: PID entry not observed (mode/pid_enabled): {st}")
+            send(int(codec.MsgId.CMD_VEL), codec.cmd_vel_encode(codec.CmdVelFields(v_m_s=0.3, w_rad_s=0.0)))
+            ramped = None
+            end = time.monotonic() + 1.0
+            while time.monotonic() < end and ramped is None:
+                st = next_status(sock, buf, 0.5)
+                if st is not None and st.v_cmd > 0.2:
+                    ramped = st
+            if ramped is None:
+                fail("ctrl: v_cmd never ramped up after CMD_VEL")
+            saw_timeout = False
+            done = None
+            end = time.monotonic() + 4.0
+            while time.monotonic() < end:
+                st = next_status(sock, buf, 1.0)
+                if st is None:
+                    break
+                if st.flags & 0x0002:
+                    saw_timeout = True
+                if st.mode == int(codec.Mode.IDLE) and st.v_cmd == 0.0 and saw_timeout:
+                    done = st
+                    break
+            if not saw_timeout:
+                fail("ctrl: cmd_timeout STATUS bit never set during ramp")
+            if done is None:
+                fail("ctrl: timeout ramp did not end in IDLE with v_cmd == 0")
+        finally:
+            sock.close()
+    finally:
+        if proc.poll() is None:
+            proc.terminate()
+        try:
+            proc.wait(timeout=5)
+        except subprocess.TimeoutExpired:
+            proc.kill()
+            proc.wait(timeout=5)
+
+
+def smoke_wdt_reset(binary: str, nvm_path: str) -> None:
+    """S5 — WDT expiry over the wire (bead arlobot-v71.1.3, safety-v0 §9):
+    the ARLO_SIM_STALL_AFTER_MS hook hangs the superloop for 3x the WDT
+    window; the sim must report FAULT(wdt_reset), sever the link, and keep
+    running in the boot-table state (IDLE, session UNSYNC) for a fresh
+    HELLO — the "rebooted" sim, not a dead process."""
+    port = free_port()
+    env = dict(os.environ, ARLO_SIM_STALL_AFTER_MS="400")
+    proc = subprocess.Popen(
+        [binary, "--tcp", f"127.0.0.1:{port}", "--nvm-file", nvm_path],
+        stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, env=env,
+    )
+    try:
+        deadline = time.monotonic() + CONNECT_TIMEOUT_S
+        sock: socket.socket | None = None
+        while time.monotonic() < deadline:
+            if proc.poll() is not None:
+                raise RuntimeError(f"sim exited early with code {proc.returncode}")
+            try:
+                sock = socket.create_connection(("127.0.0.1", port), timeout=RECV_TIMEOUT_S)
+                break
+            except OSError:
+                time.sleep(0.05)
+        if sock is None:
+            raise RuntimeError("timed out connecting to the sim listener")
+        sock.settimeout(RECV_TIMEOUT_S)
+        try:
+            buf = bytearray()
+            hello = codec.hello_encode(
+                codec.HelloFields(major=PROTOCOL_MAJOR, minor=0, host_id="sim-smoke-s5!!!!")
+            )
+            sock.sendall(codec.frame_encode(int(codec.MsgId.HELLO), 1, hello))
+            if read_frame(sock, buf).msg_id != int(codec.MsgId.HELLO_ACK):
+                fail("wdt: expected HELLO_ACK")
+                return
+
+            # The hang fires ~400 ms after connect: expect a FAULT frame
+            # with wdt_reset (taxonomy code 2 -> mask 0x0004) active+latched.
+            fault = None
+            end = time.monotonic() + 5.0
+            while time.monotonic() < end and fault is None:
+                fr = read_frame(sock, buf)
+                if fr.msg_id == int(codec.MsgId.FAULT):
+                    fault = codec.fault_decode(fr.body)
+            if fault is None:
+                fail("wdt: no FAULT frame after the injected superloop hang")
+            elif not (fault.active_mask & 0x0004 and fault.latched_mask & 0x0004):
+                fail(f"wdt: FAULT masks {fault.active_mask:#06x}/{fault.latched_mask:#06x} "
+                     "lack wdt_reset (0x0004)")
+
+            # A reset severs the link: the sim must close the socket...
+            try:
+                if sock.recv(4096):
+                    fail("wdt: sim kept the link open after the reset")
+            except OSError:
+                pass  # a reset RST counts as severing the link too
+
+            # ...and stay up as the "rebooted" sim (boot table, safety §3).
+            if proc.poll() is not None:
+                fail(f"wdt: sim exited after the reset (code {proc.returncode}) — "
+                     "the rebooted sim must keep listening")
+                return
+
+            # Reconnect: boot state means UNSYNC (HELLO required), IDLE mode.
+            sock.close()
+            sock = socket.create_connection(("127.0.0.1", port), timeout=RECV_TIMEOUT_S)
+            sock.settimeout(RECV_TIMEOUT_S)
+            buf = bytearray()
+            sock.sendall(codec.frame_encode(int(codec.MsgId.HELLO), 2, hello))
+            if read_frame(sock, buf).msg_id != int(codec.MsgId.HELLO_ACK):
+                fail("wdt: no HELLO_ACK after reconnect (boot-state session)")
+                return
+            st = next_status(sock, buf, 2.0)
+            if st is None or st.mode != int(codec.Mode.IDLE):
+                fail(f"wdt: post-reset boot state is not IDLE: {st}")
+        finally:
+            sock.close()
+    finally:
+        if proc.poll() is None:
+            proc.terminate()
+        try:
+            proc.wait(timeout=5)
+        except subprocess.TimeoutExpired:
+            proc.kill()
+            proc.wait(timeout=5)
+
+
 def main() -> int:
     if len(sys.argv) != 2:
         print(f"usage: {sys.argv[0]} /path/to/arlobot_sim", file=sys.stderr)
@@ -198,6 +431,8 @@ def main() -> int:
     with tempfile.TemporaryDirectory() as tmp:
         check_nvm_policy(binary, tmp)
         smoke_session(binary, str(Path(tmp) / "nvm.bin"))
+        smoke_control(binary, str(Path(tmp) / "nvm2.bin"))
+        smoke_wdt_reset(binary, str(Path(tmp) / "nvm3.bin"))
 
     if failures:
         for line in failures:
