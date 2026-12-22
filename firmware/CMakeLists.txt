@@ -36,6 +36,7 @@ add_library(arlobot_core STATIC
     core/caltab.c      # CAL_WRITE_TABLE validator + mirror-reverse lookup (bead arlobot-x85.4.3.2, E3c-ii)
     core/odom.c        # core-internal float trig arlo_sincos, no libm (bead arlobot-x85.5.2, E4-i)
     core/pid.c         # 2-wheel PID + accel limiter, fixed 20 ms tick (bead arlobot-x85.5.5, E4-iii)
+    core/config.c      # 19-key RAM config store + ROM bounds (bead arlobot-x85.6.1, E5-i)
     gen/arlobot_codec.c # generated protocol codec (bead workspace-x85.1.1, C1a)
 )
 target_include_directories(arlobot_core PUBLIC
@@ -169,3 +170,14 @@ add_executable(test_pid test/test_pid.c)
 target_link_libraries(test_pid PRIVATE arlobot_core unity)
 target_compile_options(test_pid PRIVATE -std=c11 -Wall -Wextra -Werror)
 add_test(NAME test_pid COMMAND test_pid)
+
+# test_config — Unity suite for the core config store (bead arlobot-x85.6.1,
+# E5-i): S14 store-level cases driven off the generated arlo_config_keys[]
+# table — bound-edge in/out per key (min/max accepted, nextafter-outside
+# rejected), unknown key BAD_PAYLOAD, telem.* bound violations RATE_LIMIT,
+# atomic reject, reset-to-defaults. Links "m" for nextafterf only — host
+# test binaries may link libm (decision A6); arlobot_core never does.
+add_executable(test_config test/test_config.c)
+target_link_libraries(test_config PRIVATE arlobot_core unity m)
+target_compile_options(test_config PRIVATE -std=c11 -Wall -Wextra -Werror)
+add_test(NAME test_config COMMAND test_config)
