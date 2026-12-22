@@ -56,6 +56,30 @@ void arlo_faultinj_plant_hook(arlo_sim_plant_t *plant, uint32_t uptime_ms);
  * full-hang model is untouched. */
 void arlo_faultinj_loop_hook(void);
 
+/* Encoder-spike hook (bead arlobot-x85.7.3.2, E6-iii-b): call once per
+ * control tick from main.c control_tick immediately after
+ * arlo_faultinj_plant_hook() (same #ifdef), before the enc reads. Adds a
+ * fixed +1000-count jump to the LEFT plant encoder on each of N
+ * consecutive ticks, so that tick's delta reads 50 000 cps at the 20 ms
+ * tick — far over ARLO_SAFETY_ENC_MAX_CPS (8000, safety-v0 §6). The
+ * monitor substitutes the wheel's previous rate (motion stays sane) and
+ * bumps enc_spike_count; a run of 5+ raises encoder_implausible.
+ * One-shot, env-armed once per process:
+ *   ARLO_SIM_ENC_SPIKE_AFTER_MS=<ms>  required to arm; boot-relative
+ *       uptime delay before the first spiked tick (unset = no-op),
+ *   ARLO_SIM_ENC_SPIKE_TICKS=<n>      consecutive ticks to spike
+ *       (default 1). The S9 smoke case arms 1 (single substituted
+ *       spike, no fault); S10 arms 6 (run of 5 latches the fault). */
+void arlo_faultinj_enc_hook(arlo_sim_plant_t *plant, uint32_t uptime_ms);
+
+/* Boot-fault marker (bead arlobot-x85.7.3.2, S6, safety-v0 §2): returns
+ * the taxonomy code the fi build must latch at boot from
+ * ARLO_SIM_BOOT_FAULT. Only "hard_fault" is modelled (code 3 -> mask bit
+ * 2, 0x0004); unset returns 0 and an unknown value warns and returns 0.
+ * The caller (main.c) owns the arlo_safety_boot_latch + modectl mirror
+ * and pushes the FAULT frame once a client is connected. */
+unsigned arlo_faultinj_boot_fault_code(void);
+
 /* Test seams (test/test_faultinj.c): arm() derives and installs the
  * schedule for `seed` (start_ms_override == 0 keeps the seed-derived
  * start), disarm() disables injection, schedule() reports the derived

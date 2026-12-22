@@ -61,8 +61,13 @@
 #ifdef ARLO_FAULT_INJECTION
 /* S1-iv-b fault injection (test/smoke builds only): the default
  * arlobot_sim target compiles neither this header's module nor the guarded
- * call site below — see adapters/sim/faultinj.h. */
+ * call sites below — see adapters/sim/faultinj.h. */
 #include "faultinj.h"
+
+/* S6 boot-fault marker (E6-iii-b): 1 while the boot-latched fault still
+ * owes its FAULT frame; pushed once when the first client connects (the
+ * boot latch itself ran at startup, before any link existed). */
+static int g_boot_fault_push_pending;
 #endif
 
 /* Fixed sim identity (§2 C1: board_id is the frozen sim constant; the
@@ -715,6 +720,12 @@ static void control_tick(void) {
      * stalled wheel to a dead stop before its enc/meas are read below.
      * No-op unless ARLO_SIM_STALL_SEED armed it; compiled out by default. */
     arlo_faultinj_plant_hook(&plant, uptime_ms);
+    /* E6-iii-b encoder-spike injection (safety-v0 §6): env-armed one-shot
+     * +1000-count jump on the left plant encoder (substituted-spike /
+     * encoder_implausible smoke models, S9/S10). The monitor sanitizes the
+     * inflated delta below. No-op unless ARLO_SIM_ENC_SPIKE_AFTER_MS armed
+     * it; compiled out by default. */
+    arlo_faultinj_enc_hook(&plant, uptime_ms);
     /* E6-iii loop-timing injection (safety-v0 §4): env-armed one-shot
      * superloop block (near-miss / loop_overrun smoke models, S3/S4). The
      * block inflates the next tick's arlo_safety_tick gap. No-op unless
@@ -1009,6 +1020,23 @@ int main(int argc, char **argv) {
     arlo_odom_init(&sim.session.odom, &sim_odom_params);
     arlo_sim_plant_init(&plant, &sim_plant_params); /* S1-iv-a */
     arlo_safety_init(&safety);                      /* E6-ii: clean monitor at process boot */
+#ifdef ARLO_FAULT_INJECTION
+    /* S6 boot-fault marker (E6-iii-b, safety-v0 §2): the fi build models
+     * the .noinit hard-fault marker — latch the boot fault before the loop
+     * starts (mirroring the WDT boot path), mirror it into modectl so the
+     * sim boots IDLE-blocked, and consume the mask-changed flag so the tick
+     * loop stays quiet; the FAULT frame is pushed once when a client
+     * connects (there is no link at boot to report on). */
+    {
+        unsigned boot_code = arlo_faultinj_boot_fault_code();
+        if (boot_code != 0U) {
+            arlo_safety_boot_latch(&safety, boot_code);
+            arlo_modectl_set_fw_fault(&modectl, 1U);
+            (void)arlo_safety_take_mask_changed(&safety); /* reported on connect */
+            g_boot_fault_push_pending = 1;
+        }
+    }
+#endif
     if (wdt_start(SIM_WDT_TIMEOUT_MS, wdt_expiry_hook, NULL) != 0) {
         fprintf(stderr, "arlobot_sim: error: cannot start WDT monitor (%s)\n", strerror(errno));
         link_tcp_close(listen_fd);
@@ -1087,6 +1115,18 @@ int main(int argc, char **argv) {
                     g_stall_client_ms = now_ms();
                     arlo_framing_flush(&sim.reader);
                     fprintf(stderr, "arlobot_sim: client connected\n");
+#ifdef ARLO_FAULT_INJECTION
+                    /* S6 (E6-iii-b): report the boot-latched fault on the
+                     * wire now that a link exists (the sim_boot_reset
+                     * precedent: push + flush the report). */
+                    if (g_boot_fault_push_pending) {
+                        g_boot_fault_push_pending = 0;
+                        push_fault_frame();
+                        if (tx_flush(&sim) != 0) {
+                            drop_client(&sim, "boot-fault tx error");
+                        }
+                    }
+#endif
                 }
             }
         }

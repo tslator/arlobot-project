@@ -15,6 +15,7 @@
 #include <errno.h>
 #include <stdio.h>
 #include <stdlib.h>
+#include <string.h>
 #include <time.h>
 
 #include "faultinj.h"
@@ -254,6 +255,108 @@ void arlo_faultinj_loop_hook(void) {
     if (--g_lb.ticks_left == 0U) {
         g_lb.done = 1;
     }
+}
+
+/* ---- encoder-spike injection (bead arlobot-x85.7.3.2, E6-iii-b) ----------
+ * Env-armed one-shot count spike (the model contract is in faultinj.h).
+ * Each spiked tick adds a fixed +1000 counts to the LEFT plant encoder
+ * after the plant step, so the caller's per-tick delta reads 50 000 cps at
+ * the 20 ms tick — far over ARLO_SAFETY_ENC_MAX_CPS (safety-v0 §6). The
+ * monitor substitutes the wheel's previous rate (motion stays sane) and
+ * bumps enc_spike_count (S9); a run of 5+ raises encoder_implausible (S10).
+ * The jump is deterministic (no RNG): same arm => same substituted ticks. */
+
+#define ES_SPIKE_COUNTS 1000 /* +50 000 cps at the 20 ms control tick */
+
+typedef struct es_state {
+    int armed;           /* 0 = injection disabled (never armed) */
+    int announced;       /* the first spiked tick logged */
+    int done;            /* the spike schedule completed (one-shot) */
+    uint32_t after_ms;   /* boot-relative uptime before the first spike */
+    unsigned ticks_left; /* consecutive ticks still to spike */
+} es_state_t;
+
+static es_state_t g_es;
+static int g_es_env_checked; /* the hook self-arms from env once per process */
+
+/* Arm from the environment (independent of the plant-stall seed and the
+ * loop-block schedule). The AFTER var is required; the tick count defaults
+ * to the S9 shape (one substituted spike). */
+static void es_arm_from_env(void) {
+    const char *after_env = getenv("ARLO_SIM_ENC_SPIKE_AFTER_MS");
+    const char *ticks_env;
+    unsigned long after = 0;
+    unsigned long ticks = 1UL;
+
+    if (after_env == NULL || after_env[0] == '\0') {
+        return;
+    }
+    if (!fi_parse_env("ARLO_SIM_ENC_SPIKE_AFTER_MS", after_env, 1UL, 60000UL, &after)) {
+        return;
+    }
+    ticks_env = getenv("ARLO_SIM_ENC_SPIKE_TICKS");
+    if (ticks_env != NULL && ticks_env[0] != '\0' &&
+        !fi_parse_env("ARLO_SIM_ENC_SPIKE_TICKS", ticks_env, 1UL, 64UL, &ticks)) {
+        return;
+    }
+
+    g_es.armed = 1;
+    g_es.announced = 0;
+    g_es.done = 0;
+    g_es.after_ms = (uint32_t)after;
+    g_es.ticks_left = (unsigned)ticks;
+    fprintf(stderr,
+            "arlobot_sim: encoder-spike injection armed — %lu tick(s) of +%d counts "
+            "on the left encoder after %lu ms\n",
+            ticks, ES_SPIKE_COUNTS, after);
+}
+
+void arlo_faultinj_enc_hook(arlo_sim_plant_t *plant, uint32_t uptime_ms) {
+    if (plant == NULL) {
+        return;
+    }
+    if (!g_es_env_checked) {
+        g_es_env_checked = 1;
+        es_arm_from_env();
+    }
+    if (!g_es.armed || g_es.done) {
+        return;
+    }
+    if (uptime_ms < g_es.after_ms) {
+        return;
+    }
+    if (!g_es.announced) {
+        g_es.announced = 1;
+        fprintf(stderr,
+                "arlobot_sim: encoder-spike injection — spiking the left encoder at %u ms\n",
+                (unsigned)uptime_ms);
+    }
+    plant->left.enc += ES_SPIKE_COUNTS;
+    if (--g_es.ticks_left == 0U) {
+        g_es.done = 1;
+    }
+}
+
+/* Boot-fault marker (bead arlobot-x85.7.3.2, S6, safety-v0 §2): the fi
+ * build models the .noinit hard-fault marker with ARLO_SIM_BOOT_FAULT.
+ * Only "hard_fault" is modelled (taxonomy code 3 -> mask bit 2); the
+ * caller (main.c) owns the boot latch + modectl mirror and reports the
+ * latched fault on the wire once a client connects. */
+unsigned arlo_faultinj_boot_fault_code(void) {
+    const char *env = getenv("ARLO_SIM_BOOT_FAULT");
+
+    if (env == NULL || env[0] == '\0') {
+        return 0U;
+    }
+    if (strcmp(env, "hard_fault") == 0) {
+        fprintf(stderr, "arlobot_sim: boot-fault marker — hard_fault (code 3, mask bit 2)\n");
+        return 3U; /* ARLO_FAULT_HARD_FAULT (safety-v0 §5) */
+    }
+    fprintf(stderr,
+            "arlobot_sim: boot-fault marker: ignoring ARLO_SIM_BOOT_FAULT='%s' "
+            "(only 'hard_fault' is modelled)\n",
+            env);
+    return 0U;
 }
 
 #endif /* ARLO_FAULT_INJECTION */
