@@ -1,0 +1,17 @@
+# Run from the repository root: doxygen docs/Doxyfile
+PROJECT_NAME          = ArloBot
+OUTPUT_DIRECTORY      = build/doxygen
+INPUT                 = firmware
+FILE_PATTERNS         = *.c *.h
+RECURSIVE             = YES
+GENERATE_HTML         = YES
+GENERATE_LATEX        = NO
+EXTRACT_ALL           = YES
+EXTRACT_STATIC        = YES
+SOURCE_BROWSER        = YES
+OPTIMIZE_OUTPUT_FOR_C = YES
+REFERENCES_RELATION    = YES
+REFERENCED_BY_RELATION = YES
+HAVE_DOT              = YES
+CALL_GRAPH            = YES
+CALLER_GRAPH          = YES
