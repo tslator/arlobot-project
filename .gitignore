@@ -19,8 +19,10 @@ __pycache__/
 dist/
 *.egg-info/
 
-# Build artifacts (repo-plan-v0 §3: cmake -B build)
+# Build artifacts (repo-plan-v0 §3: cmake -B build; build-w* = parallel
+# worker private build dirs used to avoid contention on the shared build/)
 build/
+build-w*/
 CMakeCache.txt
 CMakeFiles/
 compile_commands.json
