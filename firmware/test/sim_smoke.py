@@ -33,7 +33,14 @@ implausible encoder run (encoder_implausible latch -> forced IDLE +
 NACK(FW_FAULT) + exactly one active FAULT push), S6 the boot hard_fault
 marker (connect-pushed FAULT frame + STATUS bit9 + mode-entry block), and
 S11 the CMD_VEL NaN/inf guard (NACK(BAD_PAYLOAD) each, cmd_age_ms keeps
-growing, the 2 s command watchdog still fires).
+growing, the 2 s command watchdog still fires). Also pins the Z1 M1
+vertical slice (bead arlobot-jk6.1) twice: smoke_estop_slice runs the
+frozen acceptance sequence over the raw wire (HELLO -> STATUS stream ->
+SET_MODE(PID) -> CMD_VEL -> ESTOP -> ESTOP_CLEAR, incl. the latch's
+NACK(ESTOP_ACTIVE) mode-entry block and the wrong-magic reject), and
+smoke_cli_slice drives the committed `arlo` CLI as a subprocess through
+the same sequence (hello -> status -> mode pid -> cmd -> estop ->
+estop-clear), proving codec + core + sim + CLI end-to-end.
 
 Usage: python sim_smoke.py /path/to/arlobot_sim
 Exit 0 on success, 1 on any failure (each failure prints a line).
@@ -43,6 +50,7 @@ COBS + CRC-16 framing — no hand-rolled framing here.
 """
 
 import os
+import shutil
 import socket
 import subprocess
 import sys
@@ -1797,6 +1805,265 @@ def smoke_cmd_nan_timeout(binary: str, nvm_path: str) -> None:
             proc.wait(timeout=5)
 
 
+def smoke_estop_slice(binary: str, nvm_path: str) -> None:
+    """Z1 M1 vertical slice over the raw wire (bead arlobot-jk6.1): the
+    frozen acceptance sequence in ONE session — HELLO -> STATUS stream ->
+    SET_MODE(PID) -> CMD_VEL (ramp observed) -> ESTOP (ACK, forced IDLE,
+    relay cut, ESTOP_LATCHED flag) -> mode entry blocked with
+    NACK(ESTOP_ACTIVE) -> wrong-magic ESTOP_CLEAR NACK(BAD_PAYLOAD) with
+    the latch held -> ESTOP_CLEAR (magic 0x53544F50) releases the latch
+    and PID re-entry is accepted again (§5.2 v0.2)."""
+    port = free_port()
+    proc = subprocess.Popen(
+        [binary, "--tcp", f"127.0.0.1:{port}", "--nvm-file", nvm_path],
+        stdout=subprocess.DEVNULL,
+        stderr=subprocess.DEVNULL,
+    )
+    seq = 10
+    ACK_ID = int(codec.MsgId.ACK)
+    NACK_ID = int(codec.MsgId.NACK)
+    REPLY_IDS = {ACK_ID, NACK_ID}
+    ESTOP_FLAG = int(codec.StatusFlag.ESTOP_LATCHED)
+    RELAY_FLAG = int(codec.StatusFlag.MOTOR_RELAY_ON)
+    PID_FLAG = int(codec.StatusFlag.PID_ENABLED)
+
+    def send(msg_id: int, body: bytes) -> int:
+        nonlocal seq
+        sock.sendall(codec.frame_encode(msg_id, seq, body))
+        used = seq
+        seq += 1
+        return used
+
+    def check_ack(label: str, ref_id: int, ref_seq: int) -> None:
+        fr = next_frame_of(sock, buf, REPLY_IDS, RECV_TIMEOUT_S)
+        if fr is None:
+            fail(f"estop: {label}: no ACK/NACK arrived")
+        elif fr.msg_id == NACK_ID:
+            n = codec.nack_decode(fr.body)
+            fail(f"estop: {label}: expected ACK, got NACK err={n.err_code}")
+        else:
+            a = codec.ack_decode(fr.body)
+            if a.ref_id != ref_id or a.ref_seq != ref_seq:
+                fail(f"estop: {label}: ACK ref {a.ref_id:#04x}/{a.ref_seq} "
+                     f"!= {ref_id:#04x}/{ref_seq}")
+
+    def check_nack(label: str, ref_id: int, ref_seq: int, err: int) -> None:
+        fr = next_frame_of(sock, buf, REPLY_IDS, RECV_TIMEOUT_S)
+        if fr is None:
+            fail(f"estop: {label}: no ACK/NACK arrived")
+        elif fr.msg_id == ACK_ID:
+            fail(f"estop: {label}: expected NACK({err}), got ACK")
+        else:
+            n = codec.nack_decode(fr.body)
+            if n.ref_id != ref_id or n.ref_seq != ref_seq or n.err_code != err:
+                fail(f"estop: {label}: got NACK ref {n.ref_id:#04x}/{n.ref_seq} "
+                     f"err={n.err_code}, expected ref {ref_id:#04x}/{ref_seq} err={err}")
+
+    def await_status(pred, deadline_s: float = 2.0):
+        end = time.monotonic() + deadline_s
+        while time.monotonic() < end:
+            st = next_status(sock, buf, min(1.0, max(0.05, end - time.monotonic())))
+            if st is not None and pred(st):
+                return st
+        return None
+
+    try:
+        deadline = time.monotonic() + CONNECT_TIMEOUT_S
+        sock: socket.socket | None = None
+        while time.monotonic() < deadline:
+            if proc.poll() is not None:
+                raise RuntimeError(f"sim exited early with code {proc.returncode}")
+            try:
+                sock = socket.create_connection(("127.0.0.1", port), timeout=RECV_TIMEOUT_S)
+                break
+            except OSError:
+                time.sleep(0.05)
+        if sock is None:
+            raise RuntimeError("timed out connecting to the sim listener")
+        sock.settimeout(RECV_TIMEOUT_S)
+        try:
+            buf = bytearray()
+
+            # 1. HELLO -> HELLO_ACK.
+            hello = codec.hello_encode(
+                codec.HelloFields(major=PROTOCOL_MAJOR, minor=0, host_id="sim-smoke-z1!!!!")
+            )
+            sock.sendall(codec.frame_encode(int(codec.MsgId.HELLO), 1, hello))
+            if read_frame(sock, buf).msg_id != int(codec.MsgId.HELLO_ACK):
+                fail("estop: expected HELLO_ACK")
+                return
+
+            # 2. STATUS stream: three consecutive packet numbers.
+            pkt: int | None = None
+            for i in range(3):
+                st = next_status(sock, buf, 2.0)
+                if st is None:
+                    fail(f"estop: STATUS frame {i + 1} did not arrive")
+                    return
+                if pkt is not None and st.packet_number != pkt + 1:
+                    fail(f"estop: STATUS packet_number {st.packet_number} after {pkt}")
+                pkt = st.packet_number
+
+            # 3. SET_MODE(PID) -> ACK + PID observed on the stream.
+            ref = send(int(codec.MsgId.SET_MODE),
+                       codec.set_mode_encode(codec.SetModeFields(mode=int(codec.Mode.PID))))
+            check_ack("SET_MODE(PID)", int(codec.MsgId.SET_MODE), ref)
+            st = await_status(
+                lambda s: s.mode == int(codec.Mode.PID) and s.flags & PID_FLAG)
+            if st is None:
+                fail("estop: PID entry not observed (mode/pid_enabled)")
+                return
+
+            # 4. CMD_VEL -> ACK + the limiter ramps v_cmd toward the target.
+            ref = send(int(codec.MsgId.CMD_VEL),
+                       codec.cmd_vel_encode(codec.CmdVelFields(v_m_s=0.3, w_rad_s=0.0)))
+            check_ack("CMD_VEL", int(codec.MsgId.CMD_VEL), ref)
+            st = await_status(lambda s: s.v_cmd > 0.2)
+            if st is None:
+                fail("estop: v_cmd never ramped after CMD_VEL")
+
+            # 5. ESTOP -> ACK; forced IDLE, relay cut, latch flag set (§5.2).
+            ref = send(int(codec.MsgId.ESTOP), codec.estop_encode(codec.EstopFields()))
+            check_ack("ESTOP", int(codec.MsgId.ESTOP), ref)
+            st = await_status(
+                lambda s: s.mode == int(codec.Mode.IDLE)
+                and s.flags & ESTOP_FLAG
+                and not s.flags & RELAY_FLAG)
+            if st is None:
+                fail("estop: ESTOP did not produce IDLE + ESTOP_LATCHED + relay off")
+
+            # 6. Mode entry is blocked while latched: NACK(ESTOP_ACTIVE=4).
+            ref = send(int(codec.MsgId.SET_MODE),
+                       codec.set_mode_encode(codec.SetModeFields(mode=int(codec.Mode.PID))))
+            check_nack("SET_MODE(PID) while latched", int(codec.MsgId.SET_MODE), ref,
+                       int(codec.NackCode.ESTOP_ACTIVE))
+
+            # 7. Wrong-magic ESTOP_CLEAR -> NACK(BAD_PAYLOAD), latch held.
+            ref = send(int(codec.MsgId.ESTOP_CLEAR),
+                       codec.estop_clear_encode(codec.EstopClearFields(magic=0x00000000)))
+            check_nack("ESTOP_CLEAR bad magic", int(codec.MsgId.ESTOP_CLEAR), ref,
+                       int(codec.NackCode.BAD_PAYLOAD))
+            st = await_status(lambda s: bool(s.flags & ESTOP_FLAG), 1.0)
+            if st is None:
+                fail("estop: latch flag dropped after the wrong-magic clear")
+
+            # 8. ESTOP_CLEAR (magic) -> ACK + latch flag drops on the stream.
+            ref = send(int(codec.MsgId.ESTOP_CLEAR), codec.estop_clear_encode(
+                codec.EstopClearFields(magic=int(codec.ESTOP_CLEAR_MAGIC))))
+            check_ack("ESTOP_CLEAR", int(codec.MsgId.ESTOP_CLEAR), ref)
+            st = await_status(lambda s: not s.flags & ESTOP_FLAG)
+            if st is None:
+                fail("estop: ESTOP_LATCHED flag still set after ESTOP_CLEAR")
+
+            # 9. PID re-entry is accepted again (then back to IDLE, hygiene).
+            ref = send(int(codec.MsgId.SET_MODE),
+                       codec.set_mode_encode(codec.SetModeFields(mode=int(codec.Mode.PID))))
+            check_ack("SET_MODE(PID) after clear", int(codec.MsgId.SET_MODE), ref)
+            ref = send(int(codec.MsgId.SET_MODE),
+                       codec.set_mode_encode(codec.SetModeFields(mode=int(codec.Mode.IDLE))))
+            check_ack("SET_MODE(IDLE)", int(codec.MsgId.SET_MODE), ref)
+        finally:
+            sock.close()
+    finally:
+        if proc.poll() is None:
+            proc.terminate()
+        try:
+            proc.wait(timeout=5)
+        except subprocess.TimeoutExpired:
+            proc.kill()
+            proc.wait(timeout=5)
+
+
+def smoke_cli_slice(binary: str, nvm_path: str) -> None:
+    """Z1 M1 vertical slice through the operator CLI (bead arlobot-jk6.1):
+    launch the sim, then drive the committed `arlo` CLI as a SUBPROCESS
+    (no CLI internals imported) through the acceptance sequence — hello ->
+    status stream -> mode pid -> cmd (CMD_VEL) -> estop -> estop-clear —
+    asserting each verb's exit class and key output. Every verb opens a
+    fresh HELLO-gated session, so the ESTOP latch's cross-session
+    persistence is proven between verbs: `arlo mode pid` exits 4
+    (NACK(ESTOP_ACTIVE)) after `arlo estop` and 0 again after
+    `arlo estop-clear`."""
+    port = free_port()
+    proc = subprocess.Popen(
+        [binary, "--tcp", f"127.0.0.1:{port}", "--nvm-file", nvm_path],
+        stdout=subprocess.DEVNULL,
+        stderr=subprocess.DEVNULL,
+    )
+    arlo = shutil.which("arlo")
+    base = [arlo] if arlo else [sys.executable, "-m", "arlobot.cli"]
+
+    def run_cli(label: str, args: list[str], expect_exit: int,
+                needles: list[str], lines_with: str | None = None,
+                min_lines: int = 1) -> None:
+        try:
+            # `--port` is a per-verb flag (subparser parents), so it goes
+            # after the verb name: `arlo status --port N --count 3`.
+            p = subprocess.run([*base, *args, "--port", str(port)],
+                               capture_output=True, text=True, timeout=20, check=False)
+        except subprocess.TimeoutExpired:
+            fail(f"cli: {label}: timed out after 20 s")
+            return
+        if p.returncode != expect_exit:
+            fail(f"cli: {label}: exit {p.returncode}, expected {expect_exit} "
+                 f"(stdout={p.stdout.strip()!r} stderr={p.stderr.strip()!r})")
+            return
+        blob = p.stdout + p.stderr
+        for needle in needles:
+            if needle not in blob:
+                fail(f"cli: {label}: output lacks {needle!r}: {blob.strip()!r}")
+        if lines_with is not None:
+            n = sum(1 for line in p.stdout.splitlines() if lines_with in line)
+            if n < min_lines:
+                fail(f"cli: {label}: only {n} line(s) contain {lines_with!r} "
+                     f"(want >= {min_lines}): {p.stdout.strip()!r}")
+
+    try:
+        # Wait for the listener (same budget as the socket sessions).
+        deadline = time.monotonic() + CONNECT_TIMEOUT_S
+        up = False
+        while time.monotonic() < deadline and not up:
+            if proc.poll() is not None:
+                raise RuntimeError(f"sim exited early with code {proc.returncode}")
+            try:
+                with socket.create_connection(("127.0.0.1", port), timeout=1.0):
+                    up = True
+            except OSError:
+                time.sleep(0.05)
+        if not up:
+            raise RuntimeError("timed out connecting to the sim listener")
+
+        # hello: HELLO gate + board identity (§2).
+        run_cli("hello", ["hello"], 0,
+                [f"board 0x{SIM_BOARD_ID:08x}", "protocol"])
+        # status stream: three STATUS lines (§5.1).
+        run_cli("status --count 3", ["status", "--count", "3"], 0, [],
+                lines_with="mode=", min_lines=3)
+        # mode pid: SET_MODE(PID) accepted (§5.2).
+        run_cli("mode pid", ["mode", "pid"], 0, ["set_mode(PID) accepted"])
+        # cmd: CMD_VEL in PID, then back to IDLE (design §4.2 hygiene).
+        run_cli("cmd 0.2 0.0", ["cmd", "0.2", "0.0"], 0,
+                ["cmd_vel v=+0.200", "returned to IDLE"])
+        # estop: latch set (§5.2).
+        run_cli("estop", ["estop"], 0, ["ESTOP asserted"])
+        # The latch survives the session: PID entry is NACK(ESTOP_ACTIVE)
+        # -> CLI exit class 4 (cal §9).
+        run_cli("mode pid while latched", ["mode", "pid"], 4, ["ESTOP_ACTIVE"])
+        # estop-clear: magic clear releases the latch.
+        run_cli("estop-clear", ["estop-clear"], 0, ["ESTOP latch cleared"])
+        # ...and PID entry works again.
+        run_cli("mode pid after clear", ["mode", "pid"], 0,
+                ["set_mode(PID) accepted"])
+    finally:
+        if proc.poll() is None:
+            proc.terminate()
+        try:
+            proc.wait(timeout=5)
+        except subprocess.TimeoutExpired:
+            proc.kill()
+            proc.wait(timeout=5)
+
+
 def main() -> int:
     if len(sys.argv) != 2:
         print(f"usage: {sys.argv[0]} /path/to/arlobot_sim", file=sys.stderr)
@@ -1843,12 +2110,15 @@ def main() -> int:
         smoke_enc_implausible_run(fi_binary, str(Path(tmp) / "nvm10.bin"))
         smoke_boot_hard_fault(fi_binary, str(Path(tmp) / "nvm11.bin"))
         smoke_cmd_nan_timeout(binary, str(Path(tmp) / "nvm12.bin"))
+        smoke_estop_slice(binary, str(Path(tmp) / "nvm16.bin"))
+        smoke_cli_slice(binary, str(Path(tmp) / "nvm17.bin"))
 
     if failures:
         for line in failures:
             print(f"FAIL: {line}", file=sys.stderr)
         return 1
-    print("sim_smoke: PASS (CLI contract + HELLO/PING round trip over loopback)")
+    print("sim_smoke: PASS (CLI contract + HELLO/PING round trip + config/persist "
+          "+ plant + fault cases + Z1 M1 slice over wire and `arlo` CLI)")
     return 0
 
 

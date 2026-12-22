@@ -15,7 +15,7 @@
 #   2. psoc sync-check            — SKIPPED (sync_psoc_sources.py lands in B1/D2)
 #   3. cmake configure + build + ctest          [REAL]
 #   4. pytest host/ + vector corpus self-check      [REAL]
-#   5. sim smoke                                — SKIPPED (arlobot_sim lands in S1)
+#   5. sim smoke                                [REAL]
 #   6. cal-capture headless acceptance          — SKIPPED (lands later)
 #   7. ruff + black --check + clang-format      [REAL]
 #
@@ -108,7 +108,21 @@ step_test() {
 }
 
 step_sim() {
-  skip "sim smoke" "arrives in bead S1: arlobot_sim loopback session"
+  # Step 5 — sim smoke (bead arlobot-jk6.1, Z1): the scripted loopback
+  # session against the step-3 build (firmware/test/sim_smoke.py). Covers
+  # the CLI contract, HELLO/PING, the tick driver, config + persistence,
+  # the plant, the fault-injection cases, and the M1 vertical slice
+  # (hello -> status stream -> SET_MODE(PID) -> CMD_VEL -> ESTOP ->
+  # ESTOP_CLEAR) both raw-on-the-wire and end-to-end through the
+  # committed `arlo` CLI subprocess. Needs a Python that can import the
+  # generated codec — the pinned venv (prefer_venv).
+  python_bin=$(prefer_venv python)
+  sim_bin="$repo_root/build/arlobot_sim"
+  if [ ! -x "$sim_bin" ]; then
+    echo "ERROR: $sim_bin not built — run the build step first (tools/ci.sh build)" >&2
+    exit 1
+  fi
+  "$python_bin" firmware/test/sim_smoke.py "$sim_bin"
 }
 
 step_cal() {

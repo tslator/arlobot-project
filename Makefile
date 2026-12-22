@@ -20,7 +20,7 @@ test:
 codegen:
 	./tools/ci.sh codegen
 
-## sim: sim smoke (ci.sh step 5; SKIPPED until S1)
+## sim: sim smoke (ci.sh step 5; needs the step-3 build in build/)
 sim:
 	./tools/ci.sh sim
 
