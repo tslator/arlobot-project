@@ -216,11 +216,11 @@ block M1–M3; each names its gate.
 
 | # | Open point | Status / gate |
 |---|---|---|
-| D1 | PSoC adapter implementations (CDC buffering, PWM/encoder ISR layout, LVD wiring) | **U** [E126] — F4 work; design here fixes only the port contracts |
+| D1 | PSoC adapter implementations (CDC buffering, PWM/encoder ISR layout, LVD wiring) | **U** [E126] — implementation gated on bead arlobot-v1o.2 (F2, host-buildable, parked 2026-12-23 with revised scope); on-target confirmation at F4; design here fixes only the port contracts |
 | D2 | Flash/RAM byte budget for the PSoC image | **U** — measure at F3/F4; no frozen budget exists |
 | D3 | Superloop-vs-interrupt placement of link RX on hardware (the [E131] single-thread assumption at the adapter level) | **A** — design assumes superloop; revisit only if F4 timing evidence contradicts it |
 | D4 | Physical e-stop interlock and motor-driver overcurrent cutoff | **U** — frozen as F4 hardware requirements R1/R2 (safety §8.1), not firmware scope [E101], [E102] |
-| D5 | Fault-log persistence across resets | **U** — latch is RAM-only today [E105]; deferred, no frozen requirement |
+| D5 | Fault-log persistence across resets | **U** — latch is RAM-only today [E105]; parked with reason: no frozen requirement and no v0 consumer of cross-reset fault history; revisit at M5 scoping or if field debugging demands it |
 | D6 | Onboard-SBC deployment effects on the F4 rig | **U** — rides the open A-vs-B decision in [ADR-0025](../adr/0025-robot-deployment-topology.md) [E142] |
 
 Everything not listed in this section is frozen: this document restates no
