@@ -1,6 +1,13 @@
 {
   "image": "arlobot-tools:dev",
   "python": "3.12.3",
-  "tools": {},
+  "tools": {
+    "clang": "18.1.3",
+    "cmake": "3.28.3",
+    "ctest": "3.28.3",
+    "doxygen": "1.9.8",
+    "gcc": "13.3.0",
+    "ninja": "1.11.1"
+  },
   "uv": "0.13.9"
 }
