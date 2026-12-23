@@ -1,0 +1,75 @@
+# syntax=docker/dockerfile:1
+# tools/Dockerfile — the arlobot project tools container (ADR-0027;
+# design docs/design/tools-container.md).
+#
+# Purpose: give toolchain-less environments (the pilot sandbox has no
+# gcc/clang/cmake/make at all) the real §3.3 gcc+clang matrix plus the
+# debug/analysis tools the gates will grow into. The repo is NOT copied in;
+# it is bind-mounted at /work by tools/run.sh, which owns the uid/volume
+# contract. Build context is tools/ (nothing is COPYed):
+#
+#     docker build -f tools/Dockerfile -t arlobot-tools:dev tools/
+#
+# Deliberately absent (see ADR-0027 — the pinned .venv owns policy-tool
+# versions so gate results never depend on which container ran):
+#   * clang-format, ruff, black, pytest  -> tools/bootstrap.sh (.venv)
+#   * docker CLI                         -> step 8 runs where the socket is
+#   * bd                                 -> opencode-container is the only
+#                                           Dolt writer
+#   * ROS 2                              -> docker/Dockerfile.bridge
+#   * ziglang wheel                      -> the image is the fix for that
+#                                           sandbox workaround
+
+FROM ubuntu:24.04
+
+# Single layer so a dropped package rebuilds the whole apt step consistently.
+# (BuildKit strips full-line comments inside the continuation.)
+RUN apt-get update && apt-get install -y --no-install-recommends \
+    # Tier 1 — what tools/ci.sh needs today
+    build-essential \
+    clang \
+    cmake \
+    ninja-build \
+    git \
+    python3 \
+    doxygen \
+    graphviz \
+    ca-certificates \
+    libasan8 libubsan1 liblsan0 libtsan2 \
+    gdb \
+    strace \
+    file \
+    shellcheck \
+    cppcheck \
+    clang-tidy \
+    gcovr \
+    valgrind \
+    ccache \
+    && rm -rf /var/lib/apt/lists/*
+# Tier notes: build-essential = gcc/g++/make (matrix half 1); clang = matrix
+# half 2; cmake >= 3.28 satisfies firmware/CMakeLists.txt; python3 is the
+# interpreter only (uv builds every venv); doxygen serves docs/Doxyfile
+# (HAVE_DOT=YES); shellcheck guards the POSIX-sh script contract.
+
+# uv pinned to the same version the sandbox ships (0.13.9). The image ships
+# uv only — pytest/ruff/black/cmake-pins come from the project .venv.
+COPY --from=ghcr.io/astral-sh/uv:0.13.9 /uv /uvx /usr/local/bin/
+
+# Caches land on named volumes mounted by tools/run.sh; HOME must be
+# writable for a --user (arbitrary uid) run. The mkdir/chown matters:
+# Docker initializes an empty named volume's ownership from the image
+# directory, so the mount points must exist here owned by uid 1000 (the
+# sandbox/host user). The /work/.venv stub seeds the venv-isolation volume
+# (ADR-0027 decision 3). If a host uses a different uid, recreate the
+# volumes (see tools/run.sh header).
+RUN mkdir -p /ccache /cache /work/.venv && chown -R 1000:1000 /ccache /cache /work
+
+ENV CCACHE_DIR=/ccache \
+    UV_CACHE_DIR=/cache \
+    HOME=/tmp
+
+WORKDIR /work
+
+# No ENTRYPOINT: tools/run.sh passes the command through verbatim
+# (e.g. `sh -c 'sh tools/bootstrap.sh && ./tools/ci.sh'`).
+CMD ["sh"]

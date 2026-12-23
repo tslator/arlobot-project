@@ -50,6 +50,7 @@ try:
     from arlobot_msgs.msg import Status
     from geometry_msgs.msg import Twist
     from nav_msgs.msg import Odometry
+    from rclpy.executors import SingleThreadedExecutor
     from rclpy.qos import HistoryPolicy, ReliabilityPolicy
     from std_msgs.msg import Bool
 
@@ -185,7 +186,9 @@ def wait_bridge_up(probe: Probe) -> None:
     """Block until the bridge's four contract topics are visible."""
 
     def check() -> bool:
-        names = probe.node.get_topic_names_and_types()
+        # rclpy Humble returns a list of (name, types) pairs; dict() keeps
+        # the membership test correct across rclpy versions.
+        names = dict(probe.node.get_topic_names_and_types())
         return all(
             topic in names
             for topic in ("/cmd_vel", "/odom", "/status", "/emergency_stop")
@@ -377,14 +380,16 @@ def test_T4_b6_floor_and_teardown_restore(probe, sim, bridge, tmp_path):
     assert cfg_get(after, 0x0500) == 0.0
     after.close()
 
-    # "never CFG_SAVE": restart the sim on the same NVM file — the raised
-    # value must not have been persisted.
+    # "never CFG_SAVE": restart the sim on the same NVM file. Neither the
+    # test's zeroing nor the bridge's raise was persisted (CFG_SET applies
+    # live, does not persist — protocol §4), so the store comes back at the
+    # ROM default, not 0.0 or the floor value.
     sim.proc.kill()
     sim.proc.wait(timeout=5)
     Sim(sim.port, tmp_path / "nvm.bin")
     client = LinkClient(tcp_transport(sim.port))
     client.hello()
-    assert cfg_get(client, 0x0500) == 0.0
+    assert cfg_get(client, 0x0500) == 10.0
     client.close()
 
 
@@ -560,6 +565,13 @@ def test_T9_loop_stall_fail_safe(probe, sim):
     )
     supervisor.connect_once()
 
+    # rclpy.spin_once() shares one process-global default executor; the
+    # probe's main thread and this loop spin *different* nodes concurrently,
+    # so each needs its own executor (sharing one corrupts the wait set —
+    # Humble raises IndexError "wait set index too big").
+    loop_executor = SingleThreadedExecutor()
+    loop_executor.add_node(node)
+
     stall = {"pending": True}
     stop = {"run": True}
 
@@ -573,7 +585,7 @@ def test_T9_loop_stall_fail_safe(probe, sim):
     def loop() -> None:
         run_bridge_loop(
             step=step,
-            spin_once=lambda: rclpy.spin_once(node, timeout_sec=0.005),
+            spin_once=lambda: loop_executor.spin_once(timeout_sec=0.005),
             ok=lambda: stop["run"],
             on_deadline_missed=lambda s: supervisor.enter_stale(f"stall {s:.3f}s"),
         )
@@ -601,6 +613,7 @@ def test_T9_loop_stall_fail_safe(probe, sim):
         stop["run"] = False
         thread.join(timeout=2.0)
         supervisor.shutdown()
+        loop_executor.remove_node(node)
         node.destroy_node()
 
 
@@ -626,10 +639,13 @@ def test_T10_flood_deadline_and_estop_responsiveness(probe, sim):
     misses: list[float] = []
     stop = {"run": True}
 
+    loop_executor = SingleThreadedExecutor()
+    loop_executor.add_node(node)
+
     def loop() -> None:
         run_bridge_loop(
             step=supervisor.step,
-            spin_once=lambda: rclpy.spin_once(node, timeout_sec=0.005),
+            spin_once=lambda: loop_executor.spin_once(timeout_sec=0.005),
             ok=lambda: stop["run"],
             on_deadline_missed=misses.append,
         )
@@ -667,4 +683,5 @@ def test_T10_flood_deadline_and_estop_responsiveness(probe, sim):
         stop["run"] = False
         thread.join(timeout=2.0)
         supervisor.shutdown()
+        loop_executor.remove_node(node)
         node.destroy_node()

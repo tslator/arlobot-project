@@ -1,0 +1,135 @@
+> **Provenance** — Kind: `component-design` (dev-infrastructure). Records the
+> tools-container plan agreed on 2026-12-23; the binding decisions are in
+> [ADR-0027](../adr/0027-tools-container.md). Set index:
+> [arlo-index.md](../architecture/arlo-index.md). Evidence IDs `[E##]` →
+> [arlo-evidence.md](../architecture/arlo-evidence.md).
+
+# Component Design — Project Tools Container (`tools/`)
+
+**Component:** `tools/Dockerfile`, `tools/run.sh`, and their contract with
+opencode-container and `tools/ci.sh`. **Audience:** anyone running or
+extending the build/test gates on a machine that has no native C toolchain.
+
+## 1. Purpose and scope
+
+Give every environment — including the toolchain-less pilot sandbox — one
+reproducible way to run the §3.3 gate with the **real gcc *and* clang
+matrix** [E114], [E121], without apt-installing into (or rebuilding)
+opencode-container itself.
+
+In scope:
+
+- `tools/Dockerfile` — the pinned tools image.
+- `tools/run.sh` — the only launcher; owns the mount/uid/volume contract.
+- Coexistence rules with opencode-container under
+  `OPENCODE_CONTAINER_CONTAINERS=socket` (shared host directory, two
+  containers, one repo tree).
+
+Out of scope: the ROS bridge image (`docker/Dockerfile.bridge` — ROS stays
+there, plan D5/D11); CI hosting; the `ci.sh` tool-preference switch (tracked
+as a follow-up bead).
+
+## 2. Environment facts this design rests on
+
+Verified in the pilot sandbox on 2026-12-23:
+
+| Fact | Consequence |
+|---|---|
+| opencode-container `/usr/bin` has ~34 binaries: no `id`, `stat`, gcc, clang, cmake, ninja, make, gdb, doxygen | `run.sh` must be POSIX sh and must not assume coreutils beyond the present set; uid is read via `python3 -c 'import os;print(os.getuid())'` fallback |
+| present: `python3` 3.13, `uv`, `git`, `docker` CLI (**no daemon**), `bd` | socket mode is what makes any container flow possible from inside the sandbox |
+| runs as uid/gid 1000; repo tree owned by uid 1000 | `--user $(uid):$(gid)` keeps artifacts writable on both sides |
+| `container=podman` | host daemon may be podman (uid-map/SELinux labels) — `run.sh` parameterizes the mount label |
+| `OPENCODE_WORKSPACE_HOST_PATH` unset until socket mode is configured | `run.sh` must refuse to guess a host path inside opencode-container |
+| `.venv` (uv-pinned: cmake 4.5.1, ninja, clang-format 23.1.8, pytest, ruff, black, ziglang→clang 22) is the current sandbox toolchain | the container supplements it (real compilers, gdb, doxygen); it does not replace the pinned policy tools |
+
+## 3. Tool tiers
+
+**Tier 1 — required by `tools/ci.sh` today:**
+
+| Tool | Gate step | Note |
+|---|---|---|
+| gcc, clang | 3 (matrix) | the point of the image; replaces the zig cc stand-in |
+| cmake ≥ 3.28, ninja, ctest | 3 | Ubuntu 24.04 apt cmake is 3.28.x, satisfies `firmware/CMakeLists.txt` |
+| python3 + uv | 1, 4, 6, 7 | uv only — pytest/ruff/black come from the pinned `.venv` |
+| git | 2 | |
+| doxygen + graphviz | docs (`docs/Doxyfile`, `HAVE_DOT=YES`) | currently unrunnable in the sandbox |
+
+**Tier 2 — included now (cheap, stable, next gates):** sanitizers
+(`libasan8`, `libubsan1`, `liblsan0`, `libtsan2`; clang compiler-rt ships
+with `clang`), gdb, strace, file, shellcheck (the POSIX-sh scripts are a
+contract), cppcheck, clang-tidy, gcovr, valgrind, ccache.
+
+**Excluded on purpose:** clang-format, ruff, black, pytest (decision: the
+pinned `.venv` owns all policy-tool versions — gate results must not depend
+on which container ran); docker CLI (ADR-0027 decision 6); `bd` (single
+Dolt writer is opencode-container); ROS 2; the `ziglang` wheel (the image
+*is* the fix for that workaround — `bootstrap.sh` keeps the zig fallback for
+socket-less machines).
+
+## 4. Conflict policy for tools present in both places
+
+`ci.sh` resolves tools via `prefer_system` (cmake, clang-format) or
+`prefer_venv` (python tools). The image is shaped so every overlap lands on
+the pinned copy:
+
+| Tool | opencode-container | tools image | Resolution |
+|---|---|---|---|
+| clang-format | `.venv` pin 23.1.8 | **absent** | `prefer_system` falls through to `.venv` → identical gate output in both containers |
+| ruff / black / pytest | `.venv` pins | absent | `prefer_venv` finds the volume-backed `.venv` |
+| cmake / ninja | `.venv` pins 4.5.1 | apt 3.28.x | `ARLBOT_TOOL_PREFERENCE=system` (default) picks the image copy on the container path (real-machine parity); `=venv` forces the pinned copies and hard-errors if absent. The zig cc recipe is chosen by *compiler* absence only, so pinned cmake + real compilers is a valid combination |
+| python3 | 3.13.5 | 3.12 (noble) | never shared: each flow's `.venv` is built and used by its own container (§5) |
+| git | yes | yes | git/bd operations run only in opencode-container; the tools container is build/test-only |
+| docker CLI | yes (no daemon) | absent | step 8 runs where the socket is configured; inside the tools image it prints its existing `SKIPPED` line |
+
+## 5. The shared-mount model
+
+With socket mode, opencode-container and the tools container bind-mount the
+same host directory. Rules (all implemented by `tools/run.sh`):
+
+1. **Host-path resolution.** `-v` must receive the *host* path. `run.sh`
+   uses `${OPENCODE_WORKSPACE_HOST_PATH:-$repo_root}` and hard-fails inside
+   opencode-container (`OPENCODE=1`) when the variable is unset.
+2. **Path identity.** The repo mounts at `/work` in the tools container
+   while opencode-container sees `/workspace`. CMake caches embed absolute
+   paths, so a cache built in one container is invalid in the other.
+   `ARLBOT_BUILD_DIR` (implemented in `ci.sh`, forwarded by `run.sh`) gives
+   each flow its own tree — e.g. `ARLBOT_BUILD_DIR=build-tools
+   tools/run.sh ./tools/ci.sh` keeps the host `build/` untouched.
+3. **`.venv` isolation by volume.** A named volume is mounted *over*
+   `/work/.venv`, so the container's `uv sync` (python 3.12) can never
+   clobber the host `.venv` (python 3.13), and `ci.sh`'s `.venv` fallbacks
+   work unchanged. First run populates it via `tools/bootstrap.sh`.
+4. **Ownership.** `--user $(uid):$(gid)` (1000:1000 in the sandbox) so
+   artifacts are writable from both containers and the host. `HOME=/tmp`
+   for tools that want a writable home.
+5. **Caches on named volumes** (`ccache`, uv cache) so repeat runs don't
+   re-download or re-compile cold.
+6. **SELinux/podman labels.** Bind mount carries `${ARLBOT_MOUNT_LABEL}`
+   (default `:z`, accepted-and-ignored by docker on non-SELinux hosts).
+7. **`.beads/` is off-limits** to the tools container (ADR-0027 decision 5).
+   Nothing in the gate reads it; nothing in the container should.
+8. **ptrace tools** (gdb, strace) need `--cap-add SYS_PTRACE` on docker;
+   opt in with `ARLBOT_PTRACE=1 tools/run.sh …`.
+
+## 6. Usage
+
+```sh
+# build the image (context is tools/ — the image COPYs nothing; the repo is
+# mounted at run time). From inside opencode-container this needs socket mode.
+docker build -f tools/Dockerfile -t arlobot-tools:dev tools/
+
+# full gate with the real matrix (bootstrap is idempotent):
+tools/run.sh sh -c 'sh tools/bootstrap.sh && ./tools/ci.sh'
+
+# container build tree kept separate from the host's build/ (ADR-0027 d.2):
+ARLBOT_BUILD_DIR=build-tools tools/run.sh ./tools/ci.sh
+
+# or via make:
+make container-ci
+```
+
+## 7. Open items
+
+- First live validation on a socket-mode host: image build, `ci.sh` green
+  with both compilers, compose smoke unchanged (bead arlobot-ein).
+- Pin the image by digest once the base is chosen in practice.

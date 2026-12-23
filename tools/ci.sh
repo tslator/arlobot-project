@@ -7,8 +7,10 @@
 # print the bead that replaces them.
 #
 # POSIX sh on purpose (like tools/bootstrap.sh): the pilot sandbox has no
-# bash. `set -o pipefail` is enabled where the shell supports it (bash/zsh)
-# and ignored on dash.
+# bash. `set -o pipefail` is enabled where the shell supports it (bash/zsh
+# and newer dashes); older dashes (e.g. Ubuntu 24.04's dash 0.5.12) treat an
+# unknown `set -o` option as a *fatal* error that exits the shell — `|| :`
+# cannot catch it — so the option is probed in a subshell first.
 #
 # Gate order (§3.3 steps 1–7, plus the B3 image-build addition):
 #   1. spec.yaml audit + codegen regen-diff check  [REAL]
@@ -32,16 +34,38 @@
 #     firmware/CMakeLists.txt: Ninja + zig cc via tools/zig-cc / tools/zig-ar.
 #   * pytest/ruff/black: prefer the pinned .venv copies (reproducible); fall
 #     back to system copies if no .venv exists.
+#   * ARLBOT_TOOL_PREFERENCE=system|venv (default system) makes the above
+#     explicit (ADR-0027 follow-up, bead arlobot-vlh): `venv` forbids the
+#     silent system fallback — a missing pinned copy is a hard error, so gate
+#     results are reproducible regardless of host fatness (tools-container
+#     design §4).
+#   * ARLBOT_BUILD_DIR (default build) selects the CMake build tree — one
+#     cache per toolchain; never share a cache between host and container
+#     flows (ADR-0027 decision 2).
+#   * ADR-0028: the tools container image + uv.lock are the source of truth
+#     for toolchain versions. A startup check (tools/check_toolchain.py vs
+#     tools/toolchain.json) hard-fails on drift in any environment.
 #
 # Usage (from anywhere):
 #   tools/ci.sh                 # all steps
 #   tools/ci.sh build test      # only the named steps (canonical order kept)
 # Step names: codegen sync-check build test sim cal format docker
+# Environment: ARLBOT_BUILD_DIR, ARLBOT_TOOL_PREFERENCE (see policy above).
 set -eu
-set -o pipefail 2>/dev/null || :  # bash/zsh get pipefail; dash ignores it
+(set -o pipefail) 2>/dev/null && set -o pipefail  # bash/zsh/new dash only
 
 repo_root=$(cd "$(dirname "$0")/.." && pwd)
 cd "$repo_root"
+
+build_dir=${ARLBOT_BUILD_DIR:-build}
+tool_pref=${ARLBOT_TOOL_PREFERENCE:-system}
+case "$tool_pref" in
+  system|venv) ;;
+  *)
+    printf 'ERROR: ARLBOT_TOOL_PREFERENCE="%s" (known: system|venv)\n' "$tool_pref" >&2
+    exit 2
+    ;;
+esac
 
 ALL_STEPS="codegen sync-check build test sim cal format docker"
 current_step="startup"
@@ -53,9 +77,44 @@ on_exit() {
 }
 trap on_exit EXIT
 
+# Toolchain policy (ADR-0028): the tools container image + uv.lock define the
+# canonical versions; drift in any environment is a hard error. The check runs
+# under the resolved venv python so it inspects the interpreter the gate will
+# actually use. Escape hatch for bootstrapping only: ARLBOT_SKIP_TOOLCHAIN_CHECK=1.
+if [ "${ARLBOT_SKIP_TOOLCHAIN_CHECK:-}" != 1 ]; then
+  current_step="toolchain check"
+  if [ -x "$repo_root/.venv/bin/python" ]; then
+    py_bin="$repo_root/.venv/bin/python"
+  elif command -v python3 >/dev/null 2>&1; then
+    py_bin=python3
+  else
+    echo "ERROR: no usable python — run tools/bootstrap.sh first" >&2
+    exit 1
+  fi
+  "$py_bin" "$repo_root/tools/check_toolchain.py"
+  current_step="startup"
+fi
+
+# Resolve a tool under the active ARLBOT_TOOL_PREFERENCE. These run inside
+# $(...) substitutions, so failures must `return 1` (set -e then aborts the
+# assignment in the parent) rather than exit.
+require_venv() {
+  printf 'ERROR: ARLBOT_TOOL_PREFERENCE=venv but %s/.venv/bin/%s is missing — run tools/bootstrap.sh first\n' \
+    "$repo_root" "$1" >&2
+  return 1
+}
+
 # Prefer a system binary (real machines); fall back to the pinned .venv copy.
+# Under preference=venv the system path is forbidden: the pinned copy is
+# required (no silent fallback).
 prefer_system() {
-  if command -v "$1" >/dev/null 2>&1; then
+  if [ "$tool_pref" = venv ]; then
+    if [ ! -x "$repo_root/.venv/bin/$1" ]; then
+      require_venv "$1"
+      return 1
+    fi
+    printf '%s\n' "$repo_root/.venv/bin/$1"
+  elif command -v "$1" >/dev/null 2>&1; then
     printf '%s\n' "$1"
   else
     printf '%s\n' "$repo_root/.venv/bin/$1"
@@ -63,9 +122,12 @@ prefer_system() {
 }
 
 # Prefer the pinned .venv binary (reproducibility); fall back to system.
+# Under preference=venv the system fallback is forbidden.
 prefer_venv() {
   if [ -x "$repo_root/.venv/bin/$1" ]; then
     printf '%s\n' "$repo_root/.venv/bin/$1"
+  elif [ "$tool_pref" = venv ]; then
+    require_venv "$1"
   else
     printf '%s\n' "$1"
   fi
@@ -93,18 +155,29 @@ step_sync_check() {
 }
 
 step_build() {
-  if command -v cmake >/dev/null 2>&1 && command -v ctest >/dev/null 2>&1; then
-    echo "  cmake: system ($(cmake --version | head -1))"
-    cmake -B build -S firmware
-    cmake --build build
-    ctest --test-dir build --output-on-failure
+  # Tool resolution follows ARLBOT_TOOL_PREFERENCE (see header). The zig cc
+  # recipe is chosen by compiler availability only — it is the sandbox
+  # stand-in for a missing system C compiler, independent of which cmake
+  # binary is in use (ADR-0027 design §4: pinned cmake + real compilers is
+  # a valid combination).
+  cmake_bin=$(prefer_system cmake)
+  ctest_bin=$(prefer_system ctest)
+  echo "  cmake: $("$cmake_bin" --version | head -1) ($cmake_bin); build dir: $build_dir"
+  if command -v cc >/dev/null 2>&1; then
+    echo "  compiler: system cc ($(cc --version 2>/dev/null | head -1))"
+    # Keep the default (Unix Makefiles) where make exists so existing
+    # caches stay valid; fall back to the pinned ninja where it doesn't
+    # (.venv/bin goes on PATH for the invocation).
+    gen=""
+    if ! command -v make >/dev/null 2>&1; then gen="-G Ninja"; fi
+    PATH="$repo_root/.venv/bin:$PATH" "$cmake_bin" -B "$build_dir" $gen -S firmware
   else
-    echo "  cmake: no system cmake/ctest — using .venv cmake + zig cc (sandbox recipe)"
-    PATH="$repo_root/.venv/bin:$PATH" "$repo_root/.venv/bin/cmake" -B build -G Ninja -S firmware \
+    echo "  compiler: zig cc (sandbox recipe — no system C compiler)"
+    PATH="$repo_root/.venv/bin:$PATH" "$cmake_bin" -B "$build_dir" -G Ninja -S firmware \
       -DCMAKE_C_COMPILER="$repo_root/tools/zig-cc" -DCMAKE_AR="$repo_root/tools/zig-ar"
-    "$repo_root/.venv/bin/cmake" --build build
-    "$repo_root/.venv/bin/ctest" --test-dir build --output-on-failure
   fi
+  "$cmake_bin" --build "$build_dir"
+  "$ctest_bin" --test-dir "$build_dir" --output-on-failure
 }
 
 step_test() {
@@ -126,7 +199,7 @@ step_sim() {
   # committed `arlo` CLI subprocess. Needs a Python that can import the
   # generated codec — the pinned venv (prefer_venv).
   python_bin=$(prefer_venv python)
-  sim_bin="$repo_root/build/arlobot_sim"
+  sim_bin="$repo_root/$build_dir/arlobot_sim"
   if [ ! -x "$sim_bin" ]; then
     echo "ERROR: $sim_bin not built — run the build step first (tools/ci.sh build)" >&2
     exit 1
@@ -143,7 +216,7 @@ step_cal() {
   # failed point recorded in the JSONL artifact (point failure, not a
   # link-loss abort). Needs the pinned venv (arlobot is installed there);
   # kept out of step 4's `pytest host/` by living under firmware/test/.
-  for b in "$repo_root/build/arlobot_sim" "$repo_root/build/arlobot_sim_fi"; do
+  for b in "$repo_root/$build_dir/arlobot_sim" "$repo_root/$build_dir/arlobot_sim_fi"; do
     if [ ! -x "$b" ]; then
       echo "ERROR: $b not built — run the build step first (tools/ci.sh build)" >&2
       exit 1

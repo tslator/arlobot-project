@@ -49,6 +49,10 @@ tools/             ci.sh (the gate), sync_psoc_sources.py, check_codegen.py, for
 
 ## Daily commands (target state)
 
+All commands run inside the tools container (ADR-0027/0028). From a host
+terminal use `make`; from opencode-container (no make, docker via socket
+mode) use `./tools/make.sh` with the same word:
+
 ```bash
 make ci            # the ONLY authoritative gate (tools/ci.sh, 7 fail-fast steps)
 make test          # cmake -B build && cmake --build build && ctest --test-dir build

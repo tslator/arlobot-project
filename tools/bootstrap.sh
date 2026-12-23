@@ -56,4 +56,7 @@ if [ "$fail" -ne 0 ]; then
   echo "bootstrap incomplete — see FAIL lines above" >&2
   exit 1
 fi
+# ADR-0028: the tools container defines the canonical versions; verify this
+# environment matches the manifest (regenerate: tools/gen_toolchain_manifest.py).
+.venv/bin/python tools/check_toolchain.py
 echo "bootstrap complete: toolchain ready in $repo_root/.venv"

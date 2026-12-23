@@ -74,8 +74,15 @@ arlo estop-clear --port 5760                # release the latch (magic-gated)
 ### 4. The gate
 
 ```bash
-make ci        # or directly: ./tools/ci.sh
+make ci            # runs entirely inside the tools container (ADR-0027/0028)
+./tools/make.sh ci # same thing without make — required inside opencode-container
 ```
+
+The tools container is the only sanctioned toolchain, so host/sandbox
+tool versions never matter; from opencode-container this needs socket mode
+(`OPENCODE_CONTAINER_CONTAINERS=socket`). `tools/make.sh` lists all commands
+(`test`, `codegen`, `sim`, `sync-check`, `cal`, `format`, `image`, `bridge`,
+`shell`, ...).
 
 Seven fail-fast steps: codegen regen-diff → psoc sync-check → cmake build +
 ctest → pytest → sim smoke (the loopback session above, incl. the M1
