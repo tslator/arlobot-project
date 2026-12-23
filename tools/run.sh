@@ -11,7 +11,11 @@
 #     opencode-container (OPENCODE=1) that is $OPENCODE_WORKSPACE_HOST_PATH
 #     (set by socket mode); we refuse to guess. On a plain host the repo
 #     path is already the host path.
-#   * --user $(uid):$(gid) keeps artifacts writable on both sides.
+#   * --user $(uid):$(gid) keeps artifacts writable on both sides — except
+#     on a rootless engine (podman/docker rootless), where host uid 1000
+#     maps to container uid 0 and container uid 1000 lands on a host
+#     subuid; there we drop -u so the container runs as root, which maps
+#     back to the host user (bead arlobot-413).
 #   * Named volume over /work/.venv isolates the container's uv venv from
 #     the host .venv (different Python/glibc would clobber it).
 #   * Named volumes for ccache + uv cache keep repeat runs warm.
@@ -57,7 +61,7 @@ if [ -z "$cli" ]; then
   done
 fi
 [ -n "$cli" ] || { echo "ERROR: no docker/podman CLI found (set ARLBOT_CONTAINER_CLI)" >&2; exit 1; }
-"$cli" info >/dev/null 2>&1 || {
+engine_info=$("$cli" info 2>/dev/null) || {
   echo "ERROR: '$cli' found but no daemon is reachable." >&2
   echo "  Inside opencode-container this needs OPENCODE_CONTAINER_CONTAINERS=socket." >&2
   exit 1
@@ -79,6 +83,18 @@ fi
 uid=$(id -u 2>/dev/null || python3 -c 'import os;print(os.getuid())')
 gid=$(id -g 2>/dev/null || python3 -c 'import os;print(os.getgid())')
 
+# ---- rootless engine detection (bead arlobot-413) -----------------------------
+# A rootless engine (podman or docker rootless) maps container uid 0 to the
+# host user and container uid 1000 to a host *subuid*, so -u $uid:$gid makes
+# writes into the bind mount fail (CMake: "Cannot open file for write").
+# There, container root is the correct identity: it maps back to the host
+# user, keeping artifacts writable on both sides. Rootful engines keep the
+# -u path unchanged. Both report "rootless" in `info` Security Options.
+useropt="-u $uid:$gid"
+if printf '%s\n' "$engine_info" | grep -qi rootless; then
+  useropt=""
+fi
+
 # ---- optional flags ----------------------------------------------------------
 ttyopt=""
 if [ -t 1 ]; then ttyopt="-t"; fi
@@ -90,9 +106,10 @@ if [ "${ARLBOT_PTRACE:-}" = "1" ]; then ptraceopt="--cap-add=SYS_PTRACE"; fi
 # --pids-limit=-1: the socket-mode engine (podman docker-compat) inherits a
 # cgroup pids.max=1 from the sandbox, which makes every fork in the container
 # fail. Real docker hosts default to unlimited, so the override is a no-op there.
+# shellcheck disable=SC2086  # intentional word-split: empty means no -u flag
 exec "$cli" run --rm \
   --pids-limit=-1 \
-  -u "$uid:$gid" \
+  $useropt \
   -v "$host_path:/work$label" \
   -v arlobot-tools-venv:/work/.venv \
   -v arlobot-tools-ccache:/ccache \
