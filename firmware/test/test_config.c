@@ -198,6 +198,7 @@ void test_null_safety(void) {
 #define RUN_CASE(t) UnityDefaultTestRun(t, #t, __LINE__)
 
 int main(void) {
+    setvbuf(stdout, NULL, _IONBF, 0); /* keep the run log when a crash kills the pipe buffer */
     UNITY_BEGIN();
     RUN_CASE(test_defaults_match_generated_table);
     RUN_CASE(test_bound_edges_in_out_per_key);

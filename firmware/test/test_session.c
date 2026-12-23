@@ -999,6 +999,7 @@ static void test_ack_scope_unknown_ids(void) {
 #define RUN_CASE(t) UnityDefaultTestRun(t, #t, __LINE__)
 
 int main(void) {
+    setvbuf(stdout, NULL, _IONBF, 0); /* keep the run log when a crash kills the pipe buffer */
     UNITY_BEGIN();
     RUN_CASE(test_hello_happy_path);
     RUN_CASE(test_major_mismatch_stays_unsync);

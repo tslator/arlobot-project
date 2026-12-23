@@ -5,7 +5,7 @@
 #
 # NOTE: recipe lines below must be indented with TABs, not spaces.
 
-.PHONY: ci container-ci test codegen sim sync-check cal format toolchain-manifest image bridge shell
+.PHONY: ci container-ci test valgrind sanitize codegen sim sync-check cal format toolchain-manifest image bridge shell
 .DEFAULT_GOAL := ci
 
 ## ci: full §3.3 gate in the tools container (tools/make.sh)
@@ -19,6 +19,14 @@ container-ci:
 ## test: build + ctest + pytest in the tools container
 test:
 	./tools/make.sh test
+
+## valgrind: build + memcheck leg over the Unity test binaries
+valgrind:
+	./tools/make.sh valgrind
+
+## sanitize: ASan+UBSan tree build + ctest in the tools container
+sanitize:
+	./tools/make.sh sanitize
 
 ## codegen: codegen regen-diff check in the tools container
 codegen:

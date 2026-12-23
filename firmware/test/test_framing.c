@@ -450,6 +450,7 @@ static void test_gap_idle_link_no_resync_then_flood_recovers(void) {
 #define RUN_CASE(t) UnityDefaultTestRun(t, #t, __LINE__)
 
 int main(void) {
+    setvbuf(stdout, NULL, _IONBF, 0); /* keep the run log when a crash kills the pipe buffer */
     UNITY_BEGIN();
     RUN_CASE(test_valid_frame);
     RUN_CASE(test_empty_body_frame);

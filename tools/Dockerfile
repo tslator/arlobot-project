@@ -37,6 +37,7 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
     ca-certificates \
     libasan8 libubsan1 liblsan0 libtsan2 \
     gdb \
+    libc6-dbg \
     strace \
     file \
     shellcheck \
@@ -49,7 +50,10 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
 # Tier notes: build-essential = gcc/g++/make (matrix half 1); clang = matrix
 # half 2; cmake >= 3.28 satisfies firmware/CMakeLists.txt; python3 is the
 # interpreter only (uv builds every venv); doxygen serves docs/Doxyfile
-# (HAVE_DOT=YES); shellcheck guards the POSIX-sh script contract.
+# (HAVE_DOT=YES); shellcheck guards the POSIX-sh script contract; libc6-dbg
+# ships glibc symbols under /usr/lib/debug/.build-id so gdb resolves faults
+# inside libc locally (Ubuntu's debuginfod 404s for these build-ids —
+# bead arlobot-n2x).
 
 # uv pinned to the same version the sandbox ships (0.13.9). The image ships
 # uv only — pytest/ruff/black/cmake-pins come from the project .venv.

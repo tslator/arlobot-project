@@ -982,6 +982,7 @@ static void replay_negatives(void) {
 }
 
 int main(void) {
+    setvbuf(stdout, NULL, _IONBF, 0); /* keep the run log when a crash kills the pipe buffer */
     const jval *root = load_json("index.json");
     const jval *files = jneed(root, "files", "index.json");
     size_t i;

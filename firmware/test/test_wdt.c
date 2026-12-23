@@ -6,6 +6,7 @@
 
 #include <stdbool.h>
 #include <stdint.h>
+#include <stdio.h>
 #include <time.h>
 #include <unistd.h>
 
@@ -69,6 +70,7 @@ void test_restart_clears_latch(void) {
 #define RUN_CASE(t) UnityDefaultTestRun(t, #t, __LINE__)
 
 int main(void) {
+    setvbuf(stdout, NULL, _IONBF, 0); /* keep the run log when a crash kills the pipe buffer */
     UNITY_BEGIN();
     RUN_CASE(test_feeding_prevents_expiry);
     RUN_CASE(test_expiry_without_feed);

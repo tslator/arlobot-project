@@ -9,6 +9,7 @@
  * side contracts are what this suite pins.
  */
 #include <stdint.h>
+#include <stdio.h>
 
 #include "safety.h"
 #include "unity.h"
@@ -301,6 +302,7 @@ void test_counters_accumulate_since_boot(void) {
 #define RUN_CASE(t) UnityDefaultTestRun(t, #t, __LINE__)
 
 int main(void) {
+    setvbuf(stdout, NULL, _IONBF, 0); /* keep the run log when a crash kills the pipe buffer */
     UNITY_BEGIN();
     RUN_CASE(test_init_clean);
     RUN_CASE(test_latch_reset_only_recovery);

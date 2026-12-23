@@ -248,6 +248,7 @@ void test_globals_delegate_to_activated(void) {
 #define RUN_CASE(t) UnityDefaultTestRun(t, #t, __LINE__)
 
 int main(void) {
+    setvbuf(stdout, NULL, _IONBF, 0); /* keep the run log when a crash kills the pipe buffer */
     UNITY_BEGIN();
     RUN_CASE(test_missing_file_created_zero_filled);
     RUN_CASE(test_wrong_size_refuses_start);

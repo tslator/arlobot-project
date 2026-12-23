@@ -519,6 +519,7 @@ static void test_session_pre_hello_gate_first(void) {
 #define RUN_CASE(t) UnityDefaultTestRun(t, #t, __LINE__)
 
 int main(void) {
+    setvbuf(stdout, NULL, _IONBF, 0); /* keep the run log when a crash kills the pipe buffer */
     UNITY_BEGIN();
     RUN_CASE(test_mirror_symmetry_zero_and_extremes);
     RUN_CASE(test_mirror_zero_is_anchor);

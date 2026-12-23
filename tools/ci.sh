@@ -1,5 +1,6 @@
 #!/bin/sh
-# tools/ci.sh — seven-step CI gate (bead workspace-6zf.1.5, repo-plan-v0 §3.3/D6)
+# tools/ci.sh — ten-step CI gate (bead workspace-6zf.1.5, repo-plan-v0 §3.3/D6;
+# steps 9–10 added by bead arlobot-n2x)
 #
 # Runs identically on a dev machine and in this pilot sandbox; steps run in
 # §3.3 order and fail fast (any real-step failure exits nonzero immediately).
@@ -26,6 +27,11 @@
 #                                                   the image build is part
 #                                                   of the gate; the pilot
 #                                                   sandbox has the CLI only)
+#   9. valgrind memcheck over the test binaries — REAL (skips without
+#                                                   valgrind; catches the
+#                                                   libc-internal overruns
+#                                                   ASan cannot see)
+#  10. ASan+UBSan build + ctest                [REAL] (dedicated tree)
 #
 # Toolchain policy:
 #   * cmake/ctest and clang-format: prefer the system binaries (real machines,
@@ -49,8 +55,9 @@
 # Usage (from anywhere):
 #   tools/ci.sh                 # all steps
 #   tools/ci.sh build test      # only the named steps (canonical order kept)
-# Step names: codegen sync-check build test sim cal format docker
-# Environment: ARLBOT_BUILD_DIR, ARLBOT_TOOL_PREFERENCE (see policy above).
+# Step names: codegen sync-check build test sim cal format docker valgrind sanitize
+# Environment: ARLBOT_BUILD_DIR, ARLBOT_TOOL_PREFERENCE (see policy above),
+#   ARLBOT_SANITIZE_BUILD_DIR (default "${ARLBOT_BUILD_DIR}-sanitize").
 set -eu
 (set -o pipefail) 2>/dev/null && set -o pipefail  # bash/zsh/new dash only
 
@@ -67,7 +74,7 @@ case "$tool_pref" in
     ;;
 esac
 
-ALL_STEPS="codegen sync-check build test sim cal format docker"
+ALL_STEPS="codegen sync-check build test sim cal format docker valgrind sanitize"
 current_step="startup"
 on_exit() {
   status=$?
@@ -163,21 +170,30 @@ step_build() {
   cmake_bin=$(prefer_system cmake)
   ctest_bin=$(prefer_system ctest)
   echo "  cmake: $("$cmake_bin" --version | head -1) ($cmake_bin); build dir: $build_dir"
-  if command -v cc >/dev/null 2>&1; then
-    echo "  compiler: system cc ($(cc --version 2>/dev/null | head -1))"
-    # Keep the default (Unix Makefiles) where make exists so existing
-    # caches stay valid; fall back to the pinned ninja where it doesn't
-    # (.venv/bin goes on PATH for the invocation).
-    gen=""
-    if ! command -v make >/dev/null 2>&1; then gen="-G Ninja"; fi
-    PATH="$repo_root/.venv/bin:$PATH" "$cmake_bin" -B "$build_dir" $gen -S firmware
-  else
-    echo "  compiler: zig cc (sandbox recipe — no system C compiler)"
-    PATH="$repo_root/.venv/bin:$PATH" "$cmake_bin" -B "$build_dir" -G Ninja -S firmware \
-      -DCMAKE_C_COMPILER="$repo_root/tools/zig-cc" -DCMAKE_AR="$repo_root/tools/zig-ar"
-  fi
+  cmake_recipe
+  PATH="$repo_root/.venv/bin:$PATH" "$cmake_bin" -B "$build_dir" $cmake_gen -S firmware $cmake_comp
   "$cmake_bin" --build "$build_dir"
   "$ctest_bin" --test-dir "$build_dir" --output-on-failure
+}
+
+# Resolve the CMake configure recipe for the current environment into
+# $cmake_gen (generator flag) and $cmake_comp (compiler flags), shared by
+# the plain build and the sanitizer tree. System cc when present — keeping
+# the default (Unix Makefiles) generator where make exists so existing
+# caches stay valid, falling back to the pinned Ninja where it doesn't
+# (.venv/bin goes on PATH for the invocation); otherwise the sandbox zig cc
+# stand-in (ADR-0027 design §4).
+cmake_recipe() {
+  if command -v cc >/dev/null 2>&1; then
+    echo "  compiler: system cc ($(cc --version 2>/dev/null | head -1))"
+    cmake_gen=""
+    if ! command -v make >/dev/null 2>&1; then cmake_gen="-G Ninja"; fi
+    cmake_comp=""
+  else
+    echo "  compiler: zig cc (sandbox recipe — no system C compiler)"
+    cmake_gen="-G Ninja"
+    cmake_comp="-DCMAKE_C_COMPILER=$repo_root/tools/zig-cc -DCMAKE_AR=$repo_root/tools/zig-ar"
+  fi
 }
 
 step_test() {
@@ -255,6 +271,61 @@ step_docker() {
   docker build -f docker/Dockerfile.bridge -t arlobot-bridge:dev .
 }
 
+step_valgrind() {
+  # Step 9 — memcheck leg (bead arlobot-n2x): every Unity test binary from
+  # the step-3 build under valgrind memcheck. This is the leg that catches
+  # buffer overruns that happen INSIDE libc — e.g. an fwrite whose size
+  # argument exceeds the source buffer — which ASan cannot see because it
+  # does not intercept fwrite/fread copies (the flaky test_nvram segfault
+  # hunt is the cautionary tale). Leaks are out of scope here
+  # (--leak-check=no): the leg gates memory errors, not allocation
+  # hygiene; --track-origins=yes points at the origin of uninitialized
+  # values. Needs the step-3 build (tools/ci.sh build valgrind).
+  if ! command -v valgrind >/dev/null 2>&1; then
+    skip valgrind "valgrind not installed (the tools container ships it)"
+    return
+  fi
+  found=0
+  for exe in "$build_dir"/test_*; do
+    [ -f "$exe" ] && [ -x "$exe" ] || continue
+    found=1
+    name=$(basename "$exe")
+    printf '  memcheck: %s\n' "$name"
+    # cwd matches ctest's (the build dir) so tests see the same relative paths.
+    ( cd "$build_dir" && valgrind -q --error-exitcode=99 --leak-check=no \
+        --track-origins=yes "./$name" )
+  done
+  if [ "$found" -eq 0 ]; then
+    echo "ERROR: no test binaries in $build_dir — run the build step first (tools/ci.sh build)" >&2
+    exit 1
+  fi
+}
+
+step_sanitize() {
+  # Step 10 — ASan+UBSan leg (bead arlobot-n2x): a dedicated sanitizer
+  # build tree; never shares a CMake cache with the plain build (ADR-0027
+  # decision 2). ASan gates heap/stack/global overflows and use-after-free
+  # at the point of use; UBSan gates undefined behavior. Leak detection is
+  # off — this leg hunts memory errors in short-lived test processes, and
+  # the valgrind leg owns allocation hygiene. Remember the ASan blind spot:
+  # libc-internal copies (fwrite/fread) are invisible here; that is what
+  # the valgrind leg is for.
+  cmake_bin=$(prefer_system cmake)
+  ctest_bin=$(prefer_system ctest)
+  san_dir=${ARLBOT_SANITIZE_BUILD_DIR:-${build_dir}-sanitize}
+  san_flags="-fsanitize=address,undefined -fno-omit-frame-pointer -g"
+  echo "  cmake: $("$cmake_bin" --version | head -1) ($cmake_bin); build dir: $san_dir"
+  cmake_recipe
+  if [ ! -f "$san_dir/CMakeCache.txt" ]; then
+    PATH="$repo_root/.venv/bin:$PATH" "$cmake_bin" -B "$san_dir" $cmake_gen -S firmware $cmake_comp \
+      -DCMAKE_C_FLAGS="$san_flags" -DCMAKE_EXE_LINKER_FLAGS="$san_flags"
+  fi
+  "$cmake_bin" --build "$san_dir"
+  ASAN_OPTIONS=detect_leaks=0 \
+  UBSAN_OPTIONS=print_stacktrace=1:halt_on_error=1 \
+    "$ctest_bin" --test-dir "$san_dir" --output-on-failure
+}
+
 # ---- runner ------------------------------------------------------------------
 
 requested="$ALL_STEPS"
@@ -292,6 +363,8 @@ for name in $ALL_STEPS; do
     cal)        step_cal ;;
     format)     step_format ;;
     docker)     step_docker ;;
+    valgrind)   step_valgrind ;;
+    sanitize)   step_sanitize ;;
   esac
 done
 

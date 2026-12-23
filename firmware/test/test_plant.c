@@ -5,6 +5,7 @@
  * floor: sub-floor rates never advance the counters).
  */
 #include <stdint.h>
+#include <stdio.h>
 
 #include "plant.h"
 #include "unity.h"
@@ -107,6 +108,7 @@ void test_deterministic_replay(void) {
 #define RUN_CASE(t) UnityDefaultTestRun(t, #t, __LINE__)
 
 int main(void) {
+    setvbuf(stdout, NULL, _IONBF, 0); /* keep the run log when a crash kills the pipe buffer */
     UNITY_BEGIN();
     RUN_CASE(test_zero_input_stays_still);
     RUN_CASE(test_step_response_converges);

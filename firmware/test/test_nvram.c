@@ -1107,6 +1107,7 @@ void test_t17_out_of_bounds_values_invalid(void) {
 #define RUN_CASE(t) UnityDefaultTestRun(t, #t, __LINE__)
 
 int main(void) {
+    setvbuf(stdout, NULL, _IONBF, 0); /* keep the run log when a crash kills the pipe buffer */
     UnityBegin("test/test_nvram.c");
     RUN_CASE(test_t1_factory_boot);
     RUN_CASE(test_t2_save_reboot_seq);

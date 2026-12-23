@@ -30,6 +30,14 @@
 # ARLBOT_BUILD_DIR and ARLBOT_TOOL_PREFERENCE (tools/ci.sh switches) are
 # forwarded into the container when set in the environment.
 #
+# Known limitation (bead arlobot-n2x): under the opencode-container socket
+# docker shim, commands that fork/vfork inside the container fail —
+# `sh -c '...'` dies with `sh: 0: Cannot fork`, and compilers/valgrind that
+# spawn children abort with `vfork: Resource temporarily unavailable`.
+# Single-process commands (running a test binary directly, shellcheck, ...)
+# work. Full gate runs therefore need a real docker/podman daemon; inside
+# the sandbox, use direct single-process invocations for repro loops.
+#
 # Usage (from anywhere):
 #   tools/run.sh                                  # interactive shell
 #   tools/run.sh ./tools/ci.sh                    # a gate run (venv must exist)

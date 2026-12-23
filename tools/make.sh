@@ -14,6 +14,8 @@
 # Commands:
 #   ci                  full §3.3 gate in the tools container (default)
 #   test                build + ctest + pytest only
+#   valgrind            build + memcheck leg over the Unity test binaries
+#   sanitize            ASan+UBSan tree configure/build + ctest
 #   codegen             codegen regen-diff check only
 #   sim                 sim smoke (needs the build step's artifacts)
 #   sync-check          psoc source sync check only
@@ -46,7 +48,7 @@ if [ -z "$cli" ]; then
 fi
 
 usage() {
-  printf 'usage: tools/make.sh [ci|test|codegen|sim|sync-check|cal|format|toolchain-manifest|image|bridge|shell]\n'
+  printf 'usage: tools/make.sh [ci|test|valgrind|sanitize|codegen|sim|sync-check|cal|format|toolchain-manifest|image|bridge|shell]\n'
   printf 'All gate commands run inside the tools container via tools/run.sh.\n'
 }
 
@@ -66,6 +68,8 @@ cmd=${1:-ci}
 case "$cmd" in
   ci|container-ci)     gate ;;
   test)                gate build test ;;
+  valgrind)            gate build valgrind ;;
+  sanitize)            gate sanitize ;;
   codegen)             gate codegen ;;
   sim)                 gate sim ;;
   sync-check)          gate sync-check ;;

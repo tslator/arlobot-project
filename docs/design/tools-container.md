@@ -56,8 +56,11 @@ Verified in the pilot sandbox on 2026-12-23:
 
 **Tier 2 — included now (cheap, stable, next gates):** sanitizers
 (`libasan8`, `libubsan1`, `liblsan0`, `libtsan2`; clang compiler-rt ships
-with `clang`), gdb, strace, file, shellcheck (the POSIX-sh scripts are a
-contract), cppcheck, clang-tidy, gcovr, valgrind, ccache.
+with `clang`), gdb, `libc6-dbg` (glibc symbols under
+`/usr/lib/debug/.build-id` so gdb resolves faults inside libc locally —
+Ubuntu's debuginfod 404s for noble build-ids; bead arlobot-n2x), strace,
+file, shellcheck (the POSIX-sh scripts are a contract), cppcheck,
+clang-tidy, gcovr, valgrind, ccache.
 
 **Excluded on purpose:** clang-format, ruff, black, pytest (decision: the
 pinned `.venv` owns all policy-tool versions — gate results must not depend
@@ -128,8 +131,40 @@ ARLBOT_BUILD_DIR=build-tools tools/run.sh ./tools/ci.sh
 make container-ci
 ```
 
+### 6.1 Post-crash forensics legs (bead arlobot-n2x)
+
+Two extra gate steps exist because the flaky `test_nvram` segfault (T15
+`fwrite` overrun) was only diagnosable with ad-hoc tooling:
+
+- **`make valgrind`** (`tools/ci.sh build valgrind`) — runs every Unity
+  test binary under memcheck (`-q --error-exitcode=99 --leak-check=no
+  --track-origins=yes`). This is the leg that catches overruns *inside*
+  libc: ASan does not intercept `fwrite`/`fread`, so a size-mismatched
+  copy is invisible to the sanitizer builds but a hard memcheck error.
+  Skips with an explicit line where valgrind is not installed.
+- **`make sanitize`** (`tools/ci.sh sanitize`) — configures/builds a
+  dedicated ASan+UBSan tree (`${ARLBOT_BUILD_DIR}-sanitize`, never a
+  shared cache — ADR-0027 d.2) and runs ctest in it with
+  `ASAN_OPTIONS=detect_leaks=0` and `UBSAN_OPTIONS=halt_on_error=1`.
+  Leak gating belongs to the valgrind leg's scope split, not here.
+
+Unity test mains call `setvbuf(stdout, NULL, _IONBF, 0)` so a segfault no
+longer discards the whole buffered run log through the ctest pipe (the
+failing T15 run produced an empty `LastTest.log`).
+
+**Sandbox limitation:** under the opencode-container socket docker shim,
+anything that forks inside the tools container fails (`sh -c` →
+`sh: 0: Cannot fork`; compilers/valgrind → `vfork: Resource temporarily
+unavailable`). Single-process commands run fine. The two legs above
+therefore need a real daemon host for their first green run (bead
+arlobot-ein covers live validation); inside the sandbox, repro loops use
+direct single-process `tools/run.sh <binary>` invocations and the host
+`.venv` zig/cc recipes.
+
 ## 7. Open items
 
 - First live validation on a socket-mode host: image build, `ci.sh` green
-  with both compilers, compose smoke unchanged (bead arlobot-ein).
+  with both compilers, compose smoke unchanged (bead arlobot-ein). The
+  valgrind and sanitize legs (arlobot-n2x) also need their first real-daemon
+  run here — they are unexercised in the sandbox (fork limitation above).
 - Pin the image by digest once the base is chosen in practice.
