@@ -31,6 +31,7 @@ from arlobot.link import (
     VersionMismatchError,
 )
 
+from . import cal as cal_verb
 from . import verbs
 from .verbs import NackRejection, NoReply
 
@@ -100,6 +101,35 @@ def build_parser() -> argparse.ArgumentParser:
     sub.add_parser("estop", parents=[common], help="ESTOP (latching)")
     sub.add_parser("estop-clear", parents=[common], help="clear the ESTOP latch")
     sub.add_parser("ping", parents=[common], help="PING/PONG round-trip")
+
+    p_cal = sub.add_parser("cal", help="calibration capture (cal-capture-v0)")
+    cal_sub = p_cal.add_subparsers(dest="cal_command", required=True)
+    p_capture = cal_sub.add_parser("capture", parents=[common], help="run a capture")
+    p_capture.add_argument(
+        "--wheels",
+        choices=("left", "right", "both"),
+        default="both",
+        help="which motor(s) to capture (default both)",
+    )
+    p_capture.add_argument(
+        "--out", metavar="FILE", help="raw JSONL artifact path (default §9 name)"
+    )
+    p_capture.add_argument(
+        "--dry-run",
+        action="store_true",
+        help="print ladder/timing/estimate; energize nothing",
+    )
+    p_capture.add_argument(
+        "--yes",
+        action="store_true",
+        help="skip the start confirmation (checklist still printed)",
+    )
+    p_capture.add_argument(
+        "--dwell-ms",
+        type=int,
+        metavar="N",
+        help="scale the per-point sample window (discard stays proportional)",
+    )
     return parser
 
 
@@ -135,6 +165,19 @@ def dispatch(args: argparse.Namespace, client: LinkClient) -> int:
         return verbs.estop_clear(client)
     if args.verb == "ping":
         return verbs.ping(client)
+    if args.verb == "cal":
+        if args.cal_command == "capture":
+            if args.dwell_ms is not None and args.dwell_ms < 100:
+                raise UsageError(f"--dwell-ms too small: {args.dwell_ms}")
+            return cal_verb.capture(
+                client,
+                args.wheels,
+                args.out,
+                args.dry_run,
+                args.yes,
+                args.dwell_ms,
+            )
+        raise UsageError(f"unknown cal command {args.cal_command!r}")
     raise UsageError(f"unknown verb {args.verb!r}")  # pragma: no cover
 
 
