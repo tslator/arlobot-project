@@ -5,11 +5,10 @@
   <version>0.0.0</version>
   <description>
     Minimal ROS 2 message package for the arlobot bridge: the frozen
-    Status message of the bridge ROS contract (repo-plan-v0 §7.1,
-    amendment C14). Built into the bridge Docker image only; the
-    arlobot Python dist stays ROS-free.
+    Status message of the bridge ROS contract. Built into the bridge
+    Docker image only; the arlobot Python dist stays ROS-free.
   </description>
-  <maintainer email="maintainers@arlobot.invalid">arlobot maintainers</maintainer>
+  <maintainer email="trslator@gmail.com">arlobot maintainers</maintainer>
 
   <buildtool_depend>ament_cmake</buildtool_depend>
   <buildtool_depend>rosidl_default_generators</buildtool_depend>
