@@ -9,6 +9,7 @@
 #include <arpa/inet.h>
 #include <errno.h>
 #include <netinet/in.h>
+#include <netinet/tcp.h>
 #include <string.h>
 #include <sys/socket.h>
 #include <unistd.h>
@@ -51,7 +52,21 @@ int link_tcp_listen(const char *host, uint16_t port) {
 }
 
 int link_tcp_accept(int listen_fd) {
-    return accept(listen_fd, NULL, NULL);
+    int fd = accept(listen_fd, NULL, NULL);
+    if (fd < 0) {
+        return fd;
+    }
+    /* B7 (protocol §1.3): every link socket runs with TCP_NODELAY — the
+     * host transports do the same; without it, Nagle + delayed-ACK adds
+     * ~40 ms to small replies while telemetry keeps bytes in flight. */
+    int on = 1;
+    if (setsockopt(fd, IPPROTO_TCP, TCP_NODELAY, &on, sizeof on) != 0) {
+        int saved = errno;
+        close(fd);
+        errno = saved;
+        return -1;
+    }
+    return fd;
 }
 
 ssize_t link_tcp_read(int fd, uint8_t *buf, size_t cap) {
