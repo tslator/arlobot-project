@@ -5,7 +5,7 @@
 #
 # NOTE: recipe lines below must be indented with TABs, not spaces.
 
-.PHONY: ci container-ci test valgrind plt-scan sanitize codegen sim sync-check cal format docs build-clean toolchain-manifest image bridge shell help
+.PHONY: ci container-ci build test valgrind plt-scan sanitize codegen sim sync-check cal format docs build-clean toolchain-manifest image bridge shell help
 .DEFAULT_GOAL := ci
 
 ## ci: full §3.3 gate in the tools container (tools/make.sh)
@@ -15,6 +15,10 @@ ci:
 ## container-ci: alias for ci (kept for compatibility)
 container-ci:
 	./tools/make.sh ci
+
+## build: configure + compile in the tools container
+build:
+	./tools/make.sh build
 
 ## test: build + ctest + pytest in the tools container
 test:

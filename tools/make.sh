@@ -13,6 +13,7 @@
 #
 # Commands:
 #   ci                  full §3.3 gate in the tools container (default)
+#   build               configure + compile in the tools container (no tests)
 #   test                build + ctest + pytest only
 #   valgrind            build + memcheck leg over the Unity test binaries
 #   plt-scan            build + PLT over-read scan (T15 pattern) over the tests
@@ -51,7 +52,7 @@ if [ -z "$cli" ]; then
 fi
 
 usage() {
-  printf 'usage: tools/make.sh [ci|test|valgrind|plt-scan|sanitize|codegen|sim|sync-check|cal|format|docs|build-clean|toolchain-manifest|image|bridge|shell]\n'
+  printf 'usage: tools/make.sh [ci|build|test|valgrind|plt-scan|sanitize|codegen|sim|sync-check|cal|format|docs|build-clean|toolchain-manifest|image|bridge|shell]\n'
   printf 'All gate commands run inside the tools container via tools/run.sh.\n'
 }
 
@@ -70,6 +71,7 @@ cmd=${1:-ci}
 
 case "$cmd" in
   ci|container-ci)     gate ;;
+  build)               gate build ;;
   test)                gate build test ;;
   valgrind)            gate build valgrind ;;
   plt-scan)            gate build plt-scan ;;

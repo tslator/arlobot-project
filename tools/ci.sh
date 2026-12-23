@@ -16,8 +16,8 @@
 # Gate order (§3.3 steps 1–7, plus the B3 image-build addition):
 #   1. spec.yaml audit + codegen regen-diff check  [REAL]
 #   2. psoc sync-check                               [REAL]
-#   3. cmake configure + build + ctest          [REAL]
-#   4. pytest host/ + vector corpus self-check      [REAL]
+#   3. cmake configure + build                  [REAL]
+#   4. ctest + pytest host/ + vector corpus self-check  [REAL]
 #   5. sim smoke                                [REAL]
 #   6. cal-capture headless acceptance          — SKIPPED (lands later)
 #   7. ruff + black --check + clang-format      [REAL]
@@ -168,18 +168,18 @@ step_sync_check() {
 }
 
 step_build() {
+  # Purely build-only (bead arlobot-bkz): configure + compile, no test run —
+  # ctest lives in step_test so `ci.sh build` is a standalone build gate.
   # Tool resolution follows ARLBOT_TOOL_PREFERENCE (see header). The zig cc
   # recipe is chosen by compiler availability only — it is the sandbox
   # stand-in for a missing system C compiler, independent of which cmake
   # binary is in use (ADR-0027 design §4: pinned cmake + real compilers is
   # a valid combination).
   cmake_bin=$(prefer_system cmake)
-  ctest_bin=$(prefer_system ctest)
   echo "  cmake: $("$cmake_bin" --version | head -1) ($cmake_bin); build dir: $build_dir"
   cmake_recipe
   PATH="$repo_root/.venv/bin:$PATH" "$cmake_bin" -B "$build_dir" $cmake_gen -S firmware $cmake_comp $cmake_launcher
   "$cmake_bin" --build "$build_dir"
-  "$ctest_bin" --test-dir "$build_dir" --output-on-failure
 }
 
 # Resolve the CMake configure recipe for the current environment into
@@ -216,6 +216,14 @@ cmake_recipe() {
 }
 
 step_test() {
+  # ctest moved here from step_build (bead arlobot-bkz) so the build step is
+  # purely configure + compile; the order (ctest before pytest) is unchanged.
+  ctest_bin=$(prefer_system ctest)
+  if [ ! -f "$build_dir/CMakeCache.txt" ]; then
+    echo "ERROR: $build_dir is not configured — run the build step first (tools/ci.sh build)" >&2
+    exit 1
+  fi
+  "$ctest_bin" --test-dir "$build_dir" --output-on-failure
   pytest_bin=$(prefer_venv pytest)
   "$pytest_bin" host/
   # P3b corpus self-check (bead workspace-vbx.4.2): replay every golden
