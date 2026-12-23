@@ -98,6 +98,12 @@ if(ARLO_SMOKE_PYTHON)
         COMMAND ${ARLO_SMOKE_PYTHON} ${CMAKE_CURRENT_SOURCE_DIR}/test/sim_smoke.py
                 $<TARGET_FILE:arlobot_sim>)
     set_tests_properties(sim_smoke PROPERTIES TIMEOUT 60)
+    # fi_stall_pin (bead arlobot-za9): the plant-stall-only env pins must
+    # freeze the wheel without arming the S5 hang; registered here so the
+    # step-3 ctest gate covers it (bead arlobot-jk6.2 scope amendment).
+    add_test(NAME fi_stall_pin
+        COMMAND ${ARLO_SMOKE_PYTHON} ${CMAKE_CURRENT_SOURCE_DIR}/test/test_fi_stall_pin.py
+                $<TARGET_FILE:arlobot_sim_fi>)
 else()
     message(STATUS "sim_smoke: no python3 found on PATH — smoke test not registered")
 endif()

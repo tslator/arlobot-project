@@ -129,7 +129,22 @@ step_sim() {
 }
 
 step_cal() {
-  skip "cal-capture acceptance" "arrives later: cal-capture-v0 §10 headless acceptance"
+  # Step 6 — cal-capture headless acceptance (bead arlobot-jk6.2,
+  # cal-capture-v0 §10): the clean-plant capture on the plain sim and the
+  # pinned plant-stall fault case on the fi sim (za9 plant-stall-only
+  # pins), both driven through the committed `arlo cal capture` CLI
+  # against the step-3 builds. The pinned stall must exit 2 with the
+  # failed point recorded in the JSONL artifact (point failure, not a
+  # link-loss abort). Needs the pinned venv (arlobot is installed there);
+  # kept out of step 4's `pytest host/` by living under firmware/test/.
+  for b in "$repo_root/build/arlobot_sim" "$repo_root/build/arlobot_sim_fi"; do
+    if [ ! -x "$b" ]; then
+      echo "ERROR: $b not built — run the build step first (tools/ci.sh build)" >&2
+      exit 1
+    fi
+  done
+  pytest_bin=$(prefer_venv pytest)
+  "$pytest_bin" firmware/test/test_cal_ci_acceptance.py
 }
 
 step_format() {
