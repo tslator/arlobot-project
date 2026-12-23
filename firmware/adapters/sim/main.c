@@ -1115,6 +1115,19 @@ int main(int argc, char **argv) {
         }
     }
 
+#ifdef ARLO_FAULT_INJECTION
+    /* Plant-stall-only env pins (bead arlobot-za9): validate at startup so
+     * a bad value refuses boot like ARLO_SIM_STALL_AFTER_MS above. The fi
+     * build applies them inside faultinj's env arming (faultinj.h); they
+     * pin the plant stall window only and never arm the S5 hang above. */
+    if (arlo_faultinj_stall_pin_check() != 0) {
+        fprintf(stderr, "arlobot_sim: error: invalid plant-stall pin env var "
+                        "(ARLO_SIM_STALL_START_MS wants 0..10000, "
+                        "ARLO_SIM_STALL_DURATION_MS wants 0..5000)\n");
+        return 2;
+    }
+#endif
+
     /* NVRAM policy (nvram §9) before anything else: a wrong-size backing
      * file must refuse startup, never be truncated or recreated. */
     {

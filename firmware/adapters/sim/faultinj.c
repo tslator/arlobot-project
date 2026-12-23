@@ -88,31 +88,96 @@ static int fi_parse_env(const char *name, const char *value, unsigned long lo, u
     return 1;
 }
 
+/* Plant-stall-only env pins (bead arlobot-za9): ARLO_SIM_STALL_START_MS
+ * (0..10000 ms, boot-relative) and ARLO_SIM_STALL_DURATION_MS (0..5000 ms)
+ * override the seed-derived stall window when set, WITHOUT arming the S5
+ * superloop hang (that stays gated solely on ARLO_SIM_STALL_AFTER_MS in
+ * main.c). Unset or empty = no pin, so the seed envelope stays byte-
+ * identical. Returns 0 when both vars are unset or valid; -1 when either
+ * is set but invalid (fi_parse_env already reported the offending value).
+ * A pinned start of 0 is a real pin (stall from boot), unlike the
+ * start_ms_override==0 sentinel on arlo_faultinj_arm(). */
+static int fi_parse_stall_pins(uint32_t *start_out, uint32_t *dur_out, int *pin_start,
+                               int *pin_dur) {
+    const char *start_env = getenv("ARLO_SIM_STALL_START_MS");
+    const char *dur_env = getenv("ARLO_SIM_STALL_DURATION_MS");
+    unsigned long v;
+
+    *pin_start = 0;
+    *pin_dur = 0;
+    *start_out = 0u;
+    *dur_out = 0u;
+    if (start_env != NULL && start_env[0] != '\0') {
+        if (!fi_parse_env("ARLO_SIM_STALL_START_MS", start_env, 0UL, 10000UL, &v)) {
+            return -1;
+        }
+        *pin_start = 1;
+        *start_out = (uint32_t)v;
+    }
+    if (dur_env != NULL && dur_env[0] != '\0') {
+        if (!fi_parse_env("ARLO_SIM_STALL_DURATION_MS", dur_env, 0UL, 5000UL, &v)) {
+            return -1;
+        }
+        *pin_dur = 1;
+        *dur_out = (uint32_t)v;
+    }
+    return 0;
+}
+
+int arlo_faultinj_stall_pin_check(void) {
+    uint32_t start, dur;
+    int pin_start, pin_dur;
+
+    return fi_parse_stall_pins(&start, &dur, &pin_start, &pin_dur);
+}
+
 /* Arm from the environment (S5 precedent in main.c). ARLO_SIM_STALL_SEED
  * arms the plant stall; ARLO_SIM_STALL_AFTER_MS, when set, pins the plant
  * stall start (it still arms the S5 superloop hang independently — see
- * faultinj.h). Unset seed = injection stays off. */
-static void fi_arm_from_env(void) {
+ * faultinj.h). The plant-stall-only pins (ARLO_SIM_STALL_START_MS /
+ * ARLO_SIM_STALL_DURATION_MS, bead arlobot-za9) override the seed/AFTER
+ * window and never arm S5. Unset seed = injection stays off. Returns -1
+ * when a pin var is invalid (startup check already refused boot; stay
+ * disarmed), 0 otherwise. */
+static int fi_arm_from_env(void) {
     const char *seed_env = getenv("ARLO_SIM_STALL_SEED");
     unsigned long seed = 0;
     unsigned long start_override = 0;
     const char *after_env;
+    uint32_t pin_start, pin_dur;
+    int pin_start_set, pin_dur_set;
 
     if (seed_env == NULL || seed_env[0] == '\0') {
-        return;
+        return 0;
     }
     if (!fi_parse_env("ARLO_SIM_STALL_SEED", seed_env, 0UL, 0xFFFFFFFFUL, &seed)) {
-        return;
+        return 0;
+    }
+    if (fi_parse_stall_pins(&pin_start, &pin_dur, &pin_start_set, &pin_dur_set) != 0) {
+        return -1;
     }
     after_env = getenv("ARLO_SIM_STALL_AFTER_MS");
     if (after_env != NULL && after_env[0] != '\0') {
         (void)fi_parse_env("ARLO_SIM_STALL_AFTER_MS", after_env, 1UL, 60000UL, &start_override);
     }
     arlo_faultinj_arm((uint32_t)seed, (uint32_t)start_override);
+    if (pin_start_set) {
+        g_fi.start_ms = pin_start; /* explicit pin beats seed/AFTER start */
+    }
+    if (pin_dur_set) {
+        g_fi.duration_ms = pin_dur;
+    }
     fprintf(stderr,
             "arlobot_sim: fault injection armed — seed %lu: %s wheel stalls at %u ms for %u ms\n",
             seed, g_fi.wheel == 0 ? "left" : "right", (unsigned)g_fi.start_ms,
             (unsigned)g_fi.duration_ms);
+    return 0;
+}
+
+int arlo_faultinj_rearm_from_env(void) {
+    g_env_checked = 1; /* keep the lazy self-arm from re-running later */
+    arlo_faultinj_disarm();
+    return fi_arm_from_env();
 }
 
 void arlo_faultinj_plant_hook(arlo_sim_plant_t *plant, uint32_t uptime_ms) {
@@ -124,7 +189,7 @@ void arlo_faultinj_plant_hook(arlo_sim_plant_t *plant, uint32_t uptime_ms) {
     }
     if (!g_env_checked) {
         g_env_checked = 1;
-        fi_arm_from_env();
+        (void)fi_arm_from_env();
     }
     if (!g_fi.armed) {
         return;

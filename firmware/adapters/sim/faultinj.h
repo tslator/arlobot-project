@@ -14,7 +14,18 @@
  *   - the stall duration, 200..1000 ms.
  * ARLO_SIM_STALL_AFTER_MS=<ms> (the S5 hook) additionally pins the plant
  * stall start to <ms> when set; note that in an fi build it still arms the
- * S5 superloop hang too, so plant-stall-only runs set only the seed.
+ * S5 superloop hang too, so plant-stall-only runs use the dedicated pins
+ * below (or set only the seed).
+ *
+ * Plant-stall-only window pins (bead arlobot-za9): when the seed envelope
+ * cannot reach a target window (e.g. cal-capture §10 mid-ladder stalls),
+ * ARLO_SIM_STALL_START_MS=<ms> (0..10000, boot-relative) and
+ * ARLO_SIM_STALL_DURATION_MS=<ms> (0..5000) pin the stall window directly
+ * WITHOUT arming the S5 hang — the S5 path stays gated solely on
+ * ARLO_SIM_STALL_AFTER_MS. The pins override the seed/AFTER start and the
+ * seed duration when set (a pinned start of 0 is a real pin); unset or
+ * empty keeps the seed envelope byte-identical. main.c validates both at
+ * startup and refuses boot (exit 2) on an invalid value.
  *
  * During the stall window the hook forces the stalled wheel to a dead stop
  * (cps = omega = cps_meas = 0, encoder count frozen at its value at the
@@ -87,6 +98,20 @@ unsigned arlo_faultinj_boot_fault_code(void);
 void arlo_faultinj_arm(uint32_t seed, uint32_t start_ms_override);
 void arlo_faultinj_disarm(void);
 void arlo_faultinj_schedule(int *wheel_out, uint32_t *start_ms_out, uint32_t *duration_ms_out);
+
+/* Startup validation of the plant-stall-only pins (bead arlobot-za9):
+ * returns 0 when ARLO_SIM_STALL_START_MS / ARLO_SIM_STALL_DURATION_MS are
+ * unset or valid, -1 when either is set but invalid (the value has been
+ * reported on stderr). main.c calls this before serving and refuses boot
+ * (exit 2) on -1; the pins themselves are applied by the env arming and
+ * never arm the S5 hang. */
+int arlo_faultinj_stall_pin_check(void);
+
+/* Test seam: run the plant-stall env arming now (the once-per-process
+ * lazy self-arm latch is consumed). Returns 0 when the pins validated
+ * (armed if the seed is set, disarmed otherwise), -1 when a pin var was
+ * invalid (injection stays disarmed). */
+int arlo_faultinj_rearm_from_env(void);
 
 #endif /* ARLO_FAULT_INJECTION */
 

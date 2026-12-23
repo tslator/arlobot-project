@@ -5,6 +5,14 @@
  * same derived schedule and bit-identical plant replay — and the stall
  * window freezes the stalled wheel (omega/enc) while the PWM stays applied.
  * The default-binary symbol check is a separate CTest (faultinj_symbol_check).
+ *
+ * The plant-stall-only env pins (bead arlobot-za9, ARLO_SIM_STALL_START_MS
+ * / ARLO_SIM_STALL_DURATION_MS) are covered here for parsing, precedence
+ * and the unchanged seed envelope. The "pins alone do not arm the S5
+ * superloop hang" leg is not observable from this unit test (the S5 hang
+ * lives in main.c), so test/test_fi_stall_pin.py covers it end-to-end:
+ * the fi build with only the pins set keeps its link up past the pinned
+ * window with no wdt_reset FAULT frame.
  */
 #define _POSIX_C_SOURCE 200809L
 
@@ -26,6 +34,8 @@ void setUp(void) {
     /* Keep the env self-arm from interfering with explicit test arms. */
     unsetenv("ARLO_SIM_STALL_SEED");
     unsetenv("ARLO_SIM_STALL_AFTER_MS");
+    unsetenv("ARLO_SIM_STALL_START_MS");
+    unsetenv("ARLO_SIM_STALL_DURATION_MS");
     arlo_faultinj_disarm();
     arlo_sim_plant_init(&plant, &plant_params);
 }
@@ -160,6 +170,165 @@ void test_disarmed_hook_is_noop(void) {
     TEST_ASSERT_TRUE(reference.right.cps == plant.right.cps);
 }
 
+/* ---- plant-stall-only env pins (bead arlobot-za9) ---------------------
+ * ARLO_SIM_STALL_START_MS (0..10000) / ARLO_SIM_STALL_DURATION_MS
+ * (0..5000) pin the stall window without arming the S5 hang. The S5 leg
+ * itself is covered by test/fi_stall_pin_smoke.py (not observable here). */
+
+/* AC: pinned start and duration override the seed-derived envelope. */
+void test_env_pins_override_seed_envelope(void) {
+    int wheel;
+    uint32_t start, dur;
+
+    setenv("ARLO_SIM_STALL_SEED", "7", 1);
+    setenv("ARLO_SIM_STALL_START_MS", "3000", 1);
+    setenv("ARLO_SIM_STALL_DURATION_MS", "1500", 1);
+    TEST_ASSERT_EQUAL_INT(0, arlo_faultinj_stall_pin_check());
+    TEST_ASSERT_EQUAL_INT(0, arlo_faultinj_rearm_from_env());
+    arlo_faultinj_schedule(&wheel, &start, &dur);
+    TEST_ASSERT_EQUAL_UINT32(3000u, start);
+    TEST_ASSERT_EQUAL_UINT32(1500u, dur);
+}
+
+/* The pinned window reaches the plant: the stalled wheel freezes exactly
+ * at the pinned start for the pinned duration. */
+void test_env_pin_window_freezes_plant(void) {
+    int wheel;
+    uint32_t start, dur;
+    arlo_sim_plant_wheel_t *stalled;
+    int32_t frozen_enc;
+
+    setenv("ARLO_SIM_STALL_SEED", "7", 1);
+    setenv("ARLO_SIM_STALL_START_MS", "100", 1);
+    setenv("ARLO_SIM_STALL_DURATION_MS", "100", 1);
+    TEST_ASSERT_EQUAL_INT(0, arlo_faultinj_rearm_from_env());
+    arlo_faultinj_schedule(&wheel, &start, &dur);
+    TEST_ASSERT_EQUAL_UINT32(100u, start);
+    TEST_ASSERT_EQUAL_UINT32(100u, dur);
+
+    /* Spin both wheels up before the window (uptime 0..80 ms). */
+    for (int i = 0; i < 5; i++) {
+        tick(&plant, (uint32_t)i * 20u, 200);
+    }
+    stalled = wheel == 0 ? &plant.left : &plant.right;
+    frozen_enc = stalled->enc;
+
+    /* Four ticks inside the window (uptime 100..160 ms): frozen stop. */
+    for (int i = 0; i < 4; i++) {
+        tick(&plant, 100u + (uint32_t)i * 20u, 200);
+        TEST_ASSERT_EQUAL_FLOAT(0.0f, stalled->cps);
+        TEST_ASSERT_EQUAL_INT32(frozen_enc, stalled->enc);
+    }
+}
+
+/* A pinned start of 0 is a real pin (unlike the arm() 0 sentinel): the
+ * seed-derived start is 500..2500, so a reported 0 proves the pin took. */
+void test_env_pin_start_zero_is_a_real_pin(void) {
+    int wheel;
+    uint32_t start, dur;
+
+    setenv("ARLO_SIM_STALL_SEED", "7", 1);
+    setenv("ARLO_SIM_STALL_START_MS", "0", 1);
+    setenv("ARLO_SIM_STALL_DURATION_MS", "200", 1);
+    TEST_ASSERT_EQUAL_INT(0, arlo_faultinj_stall_pin_check());
+    TEST_ASSERT_EQUAL_INT(0, arlo_faultinj_rearm_from_env());
+    arlo_faultinj_schedule(&wheel, &start, &dur);
+    TEST_ASSERT_EQUAL_UINT32(0u, start);
+    TEST_ASSERT_EQUAL_UINT32(200u, dur);
+}
+
+/* Range bounds are inclusive: start 10000 / duration 5000 pin cleanly. */
+void test_env_pin_range_bounds(void) {
+    int wheel;
+    uint32_t start, dur;
+
+    setenv("ARLO_SIM_STALL_SEED", "7", 1);
+    setenv("ARLO_SIM_STALL_START_MS", "10000", 1);
+    setenv("ARLO_SIM_STALL_DURATION_MS", "5000", 1);
+    TEST_ASSERT_EQUAL_INT(0, arlo_faultinj_stall_pin_check());
+    TEST_ASSERT_EQUAL_INT(0, arlo_faultinj_rearm_from_env());
+    arlo_faultinj_schedule(&wheel, &start, &dur);
+    TEST_ASSERT_EQUAL_UINT32(10000u, start);
+    TEST_ASSERT_EQUAL_UINT32(5000u, dur);
+}
+
+/* The explicit start pin beats the legacy ARLO_SIM_STALL_AFTER_MS start
+ * pin (which stays the S5-arming path, unchanged). */
+void test_env_pin_beats_stall_after_ms_start(void) {
+    int wheel;
+    uint32_t start, dur;
+
+    setenv("ARLO_SIM_STALL_SEED", "7", 1);
+    setenv("ARLO_SIM_STALL_AFTER_MS", "5000", 1);
+    setenv("ARLO_SIM_STALL_START_MS", "300", 1);
+    TEST_ASSERT_EQUAL_INT(0, arlo_faultinj_rearm_from_env());
+    arlo_faultinj_schedule(&wheel, &start, &dur);
+    TEST_ASSERT_EQUAL_UINT32(300u, start);
+}
+
+/* AC: with the new vars unset (or empty), the seed envelope is unchanged —
+ * identical to the direct arm() derivation. */
+void test_env_pins_unset_keep_seed_envelope(void) {
+    int w_env, w_ref;
+    uint32_t s_env, d_env, s_ref, d_ref;
+
+    setenv("ARLO_SIM_STALL_SEED", "7", 1);
+    TEST_ASSERT_EQUAL_INT(0, arlo_faultinj_stall_pin_check());
+    TEST_ASSERT_EQUAL_INT(0, arlo_faultinj_rearm_from_env());
+    arlo_faultinj_schedule(&w_env, &s_env, &d_env);
+    arlo_faultinj_arm(7u, 0u);
+    arlo_faultinj_schedule(&w_ref, &s_ref, &d_ref);
+    TEST_ASSERT_EQUAL_INT(w_env, w_ref);
+    TEST_ASSERT_EQUAL_UINT32(s_env, s_ref);
+    TEST_ASSERT_EQUAL_UINT32(d_env, d_ref);
+    TEST_ASSERT_TRUE(s_env >= 500u && s_env <= 2500u);
+    TEST_ASSERT_TRUE(d_env >= 200u && d_env <= 1000u);
+
+    /* Empty strings count as unset (the existing env-var convention). */
+    setenv("ARLO_SIM_STALL_START_MS", "", 1);
+    setenv("ARLO_SIM_STALL_DURATION_MS", "", 1);
+    TEST_ASSERT_EQUAL_INT(0, arlo_faultinj_stall_pin_check());
+    TEST_ASSERT_EQUAL_INT(0, arlo_faultinj_rearm_from_env());
+    arlo_faultinj_schedule(&w_env, &s_env, &d_env);
+    TEST_ASSERT_EQUAL_UINT32(s_ref, s_env);
+    TEST_ASSERT_EQUAL_UINT32(d_ref, d_env);
+}
+
+/* Invalid pin values: the startup check and the env arming both refuse
+ * (nonzero), and the injection stays disarmed (plant no-op). */
+void test_invalid_pin_values_rejected(void) {
+    static const char *const bad_start[] = {
+        "abc", "-1", "1.5", "12x", " ", "10001", "99999999999999999999"};
+    static const char *const bad_dur[] = {
+        "abc", "-1", "1.5", "12x", " ", "5001", "99999999999999999999"};
+    arlo_sim_plant_t reference, injected;
+
+    setenv("ARLO_SIM_STALL_SEED", "7", 1);
+    for (size_t i = 0; i < sizeof(bad_start) / sizeof(bad_start[0]); i++) {
+        setenv("ARLO_SIM_STALL_START_MS", bad_start[i], 1);
+        unsetenv("ARLO_SIM_STALL_DURATION_MS");
+        TEST_ASSERT_NOT_EQUAL(0, arlo_faultinj_stall_pin_check());
+        TEST_ASSERT_NOT_EQUAL(0, arlo_faultinj_rearm_from_env());
+    }
+    for (size_t i = 0; i < sizeof(bad_dur) / sizeof(bad_dur[0]); i++) {
+        unsetenv("ARLO_SIM_STALL_START_MS");
+        setenv("ARLO_SIM_STALL_DURATION_MS", bad_dur[i], 1);
+        TEST_ASSERT_NOT_EQUAL(0, arlo_faultinj_stall_pin_check());
+        TEST_ASSERT_NOT_EQUAL(0, arlo_faultinj_rearm_from_env());
+    }
+
+    /* Disarmed posture after the refusals: the hook is a plant no-op. */
+    arlo_sim_plant_init(&reference, &plant_params);
+    arlo_sim_plant_init(&injected, &plant_params);
+    for (int i = 0; i < 25; i++) {
+        arlo_sim_plant_step(&reference, 200, 200);
+        arlo_sim_plant_step(&injected, 200, 200);
+        arlo_faultinj_plant_hook(&injected, (uint32_t)i * 20u);
+    }
+    TEST_ASSERT_EQUAL_INT32(reference.left.enc, injected.left.enc);
+    TEST_ASSERT_EQUAL_INT32(reference.right.enc, injected.right.enc);
+}
+
 /* Unity already defines RUN_TEST; use our own name to avoid the clash. */
 #define RUN_CASE(t) UnityDefaultTestRun(t, #t, __LINE__)
 
@@ -170,5 +339,12 @@ int main(void) {
     RUN_CASE(test_stall_window_freezes_wheel);
     RUN_CASE(test_stall_releases_after_window);
     RUN_CASE(test_disarmed_hook_is_noop);
+    RUN_CASE(test_env_pins_override_seed_envelope);
+    RUN_CASE(test_env_pin_window_freezes_plant);
+    RUN_CASE(test_env_pin_start_zero_is_a_real_pin);
+    RUN_CASE(test_env_pin_range_bounds);
+    RUN_CASE(test_env_pin_beats_stall_after_ms_start);
+    RUN_CASE(test_env_pins_unset_keep_seed_envelope);
+    RUN_CASE(test_invalid_pin_values_rejected);
     return (int)UNITY_END();
 }
