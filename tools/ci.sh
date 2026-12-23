@@ -177,18 +177,19 @@ step_build() {
   ctest_bin=$(prefer_system ctest)
   echo "  cmake: $("$cmake_bin" --version | head -1) ($cmake_bin); build dir: $build_dir"
   cmake_recipe
-  PATH="$repo_root/.venv/bin:$PATH" "$cmake_bin" -B "$build_dir" $cmake_gen -S firmware $cmake_comp
+  PATH="$repo_root/.venv/bin:$PATH" "$cmake_bin" -B "$build_dir" $cmake_gen -S firmware $cmake_comp $cmake_launcher
   "$cmake_bin" --build "$build_dir"
   "$ctest_bin" --test-dir "$build_dir" --output-on-failure
 }
 
 # Resolve the CMake configure recipe for the current environment into
-# $cmake_gen (generator flag) and $cmake_comp (compiler flags), shared by
-# the plain build and the sanitizer tree. System cc when present — keeping
-# the default (Unix Makefiles) generator where make exists so existing
-# caches stay valid, falling back to the pinned Ninja where it doesn't
-# (.venv/bin goes on PATH for the invocation); otherwise the sandbox zig cc
-# stand-in (ADR-0027 design §4).
+# $cmake_gen (generator flag), $cmake_comp (compiler flags), and
+# $cmake_launcher (compiler-launcher flag), shared by the plain build and
+# the sanitizer tree. System cc when present — keeping the default (Unix
+# Makefiles) generator where make exists so existing caches stay valid,
+# falling back to the pinned Ninja where it doesn't (.venv/bin goes on PATH
+# for the invocation); otherwise the sandbox zig cc stand-in (ADR-0027
+# design §4).
 cmake_recipe() {
   if command -v cc >/dev/null 2>&1; then
     echo "  compiler: system cc ($(cc --version 2>/dev/null | head -1))"
@@ -199,6 +200,18 @@ cmake_recipe() {
     echo "  compiler: zig cc (sandbox recipe — no system C compiler)"
     cmake_gen="-G Ninja"
     cmake_comp="-DCMAKE_C_COMPILER=$repo_root/tools/zig-cc -DCMAKE_AR=$repo_root/tools/zig-ar"
+  fi
+  # ccache integration (bead arlobot-q4m, tools-container design §5.5): route
+  # compiles through ccache when the environment ships it — the tools image
+  # does, with CCACHE_DIR=/ccache backed by the arlobot-tools-ccache volume
+  # that tools/run.sh mounts. Kept here (build harness) rather than in
+  # CMakeLists.txt so the launcher stays an environment concern: direct cmake
+  # users of firmware/ are unaffected, and hosts without ccache configure
+  # unchanged. C only: firmware/CMakeLists.txt declares LANGUAGES C.
+  cmake_launcher=""
+  if command -v ccache >/dev/null 2>&1; then
+    cmake_launcher="-DCMAKE_C_COMPILER_LAUNCHER=ccache"
+    echo "  ccache launcher: $cmake_launcher (CCACHE_DIR=${CCACHE_DIR:-unset})"
   fi
 }
 
@@ -357,7 +370,7 @@ step_sanitize() {
   echo "  cmake: $("$cmake_bin" --version | head -1) ($cmake_bin); build dir: $san_dir"
   cmake_recipe
   if [ ! -f "$san_dir/CMakeCache.txt" ]; then
-    PATH="$repo_root/.venv/bin:$PATH" "$cmake_bin" -B "$san_dir" $cmake_gen -S firmware $cmake_comp \
+    PATH="$repo_root/.venv/bin:$PATH" "$cmake_bin" -B "$san_dir" $cmake_gen -S firmware $cmake_comp $cmake_launcher \
       -DCMAKE_C_FLAGS="$san_flags" -DCMAKE_EXE_LINKER_FLAGS="$san_flags"
   fi
   "$cmake_bin" --build "$san_dir"

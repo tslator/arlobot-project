@@ -106,7 +106,17 @@ same host directory. Rules (all implemented by `tools/run.sh`):
    artifacts are writable from both containers and the host. `HOME=/tmp`
    for tools that want a writable home.
 5. **Caches on named volumes** (`ccache`, uv cache) so repeat runs don't
-   re-download or re-compile cold.
+   re-download or re-compile cold. The ccache volume is *wired in* (bead
+   arlobot-q4m): `ci.sh`'s cmake configure passes
+   `-DCMAKE_C_COMPILER_LAUNCHER=ccache` whenever `command -v ccache`
+   succeeds — the image ships ccache with `CCACHE_DIR=/ccache` on the
+   `arlobot-tools-ccache` volume, and hosts without ccache configure
+   unchanged. The launcher lives in `ci.sh` (the build harness), not
+   `firmware/CMakeLists.txt`, so it stays an environment concern and direct
+   cmake users of `firmware/` are unaffected. C only: the project declares
+   `LANGUAGES C`, so no `CMAKE_CXX_COMPILER_LAUNCHER` is needed. The
+   sanitizer tree gets the same launcher (ccache keys on the full command
+   line, so ASan/UBSan objects are separate cache entries).
 6. **SELinux/podman labels.** Bind mount carries `${ARLBOT_MOUNT_LABEL}`
    (default `:z`, accepted-and-ignored by docker on non-SELinux hosts).
 7. **`.beads/` is off-limits** to the tools container (ADR-0027 decision 5).
