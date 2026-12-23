@@ -87,7 +87,11 @@ if [ "${ARLBOT_PTRACE:-}" = "1" ]; then ptraceopt="--cap-add=SYS_PTRACE"; fi
 
 [ $# -gt 0 ] || set -- sh
 
+# --pids-limit=-1: the socket-mode engine (podman docker-compat) inherits a
+# cgroup pids.max=1 from the sandbox, which makes every fork in the container
+# fail. Real docker hosts default to unlimited, so the override is a no-op there.
 exec "$cli" run --rm \
+  --pids-limit=-1 \
   -u "$uid:$gid" \
   -v "$host_path:/work$label" \
   -v arlobot-tools-venv:/work/.venv \
