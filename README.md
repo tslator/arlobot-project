@@ -12,55 +12,67 @@ the hard rules.
 
 ## Quickstart
 
+The tools container is the only sanctioned toolchain ([ADR-0027](docs/adr/0027-tools-container.md),
+[ADR-0028](docs/adr/0028-tool-container-version-source-of-truth.md)): every
+build/test/format command runs inside it via `tools/run.sh`, so host and
+sandbox tool versions never matter. The single definition of every command is
+`tools/make.sh` — call it as `make <cmd>` from a host terminal (the root
+Makefile wraps it) or `./tools/make.sh <cmd>` from anywhere (required inside
+opencode-container, which has no `make` and reaches the daemon via socket
+mode, `OPENCODE_CONTAINER_CONTAINERS=socket`).
+
 ### 0. Prerequisites
 
-* [uv](https://docs.astral.sh/uv/) for the pinned Python toolchain
-  (cmake, ninja, pytest, ruff, black, zig cc).
-* On a real machine: system `cmake`, `gcc`/`clang` (the CI matrix uses both).
-  In the pilot sandbox there is no system C toolchain — the build falls back
-  to the pinned `zig cc` shims in `tools/` (see step 2b).
+* A container engine: `docker` (preferred) or `podman`, with a reachable
+  daemon. From opencode-container this means socket mode
+  (`OPENCODE_CONTAINER_CONTAINERS=socket`).
+* One-time image build:
 
-### 1. Bootstrap the dev toolchain
+  ```bash
+  make image            # or ./tools/make.sh image → arlobot-tools:dev
+  ```
+
+  The image ships the canonical toolchain (gcc, clang, cmake, ninja, doxygen,
+  valgrind, `uv`). Per ADR-0028 the image + `uv.lock` are the source of truth
+  for tool versions; `tools/toolchain.json` is the committed manifest and any
+  drift is a hard gate error.
+
+* Nothing else. The container bootstraps its own pinned `.venv` (pytest,
+  ruff, black, clang-format, the `arlo` CLI) on a named volume — host `uv`
+  is only needed if you additionally want a host-side `.venv`.
+
+### 1. Build and test the sim (tools container)
 
 ```bash
-sh tools/bootstrap.sh          # idempotent: creates/refreshes .venv from uv.lock
-export PATH=$PWD/.venv/bin:$PATH
+make build   # configure + compile only
+make test    # build + ctest (C unit tests) + pytest
 ```
 
-### 2. Build the sim (CMake, from the repo root)
+Artifacts land in `build-tools/` (the container's CMake tree,
+`ARLBOT_BUILD_DIR`): `arlobot_sim` plus the fault-injection twin
+`arlobot_sim_fi`. Never share a CMake cache between the container tree and a
+host tree — one build dir per toolchain (ADR-0027 decision 2); `make
+build-clean` removes stale `build*` trees.
 
-2a. Real machine (system cmake/gcc):
+### 2. Run the sim and drive it with the `arlo` CLI
 
-```bash
-cmake -B build -S firmware
-cmake --build build
-ctest --test-dir build --output-on-failure   # C unit tests + loopback sim smoke
-```
-
-2b. Sandbox (no system C toolchain — venv cmake + zig cc shims):
-
-```bash
-.venv/bin/cmake -B build -G Ninja -S firmware \
-  -DCMAKE_C_COMPILER=$PWD/tools/zig-cc -DCMAKE_AR=$PWD/tools/zig-ar
-.venv/bin/cmake --build build
-.venv/bin/ctest --test-dir build --output-on-failure
-```
-
-This produces `build/arlobot_sim` (plus the fault-injection twin
-`build/arlobot_sim_fi`).
-
-### 3. Run the sim and drive it with the `arlo` CLI
-
-Terminal 1 — start the sim on loopback (the `--nvm-file` is the 2048 B
-file-backed NVRAM twin; a missing file is created 0x00-filled):
+The interactive loop is easiest inside the tools container (`make shell`),
+where the build artifacts are under `build-tools/` and the `arlo` CLI lives
+in the container's `.venv` (seeded by any `make build`/`make ci` run, which
+bootstraps it on the named volume). Terminal 1 — start the sim on loopback
+(the `--nvm-file` is the 2048 B file-backed NVRAM twin; a missing file is
+created 0x00-filled):
 
 ```bash
-build/arlobot_sim --tcp 127.0.0.1:5760 --nvm-file /tmp/arlo-nvm.bin
+make shell
+build-tools/arlobot_sim --tcp 127.0.0.1:5760 --nvm-file /tmp/arlo-nvm.bin
 ```
 
 Terminal 2 — drive it (each verb opens its own HELLO-gated session):
 
 ```bash
+make shell
+export PATH=$PWD/.venv/bin:$PATH
 arlo hello --port 5760                      # handshake; prints board identity
 arlo ping --port 5760                       # PING/PONG round-trip
 arlo status --port 5760 --count 5           # 5 STATUS frames (5 Hz stream)
@@ -71,25 +83,28 @@ arlo mode pid --port 5760; echo "exit=$?"   # exit 4: NACK(ESTOP_ACTIVE) while l
 arlo estop-clear --port 5760                # release the latch (magic-gated)
 ```
 
-### 4. The gate
+### 3. The gate
 
 ```bash
-make ci            # runs entirely inside the tools container (ADR-0027/0028)
+make ci            # the full §3.3 gate, entirely inside the tools container
 ./tools/make.sh ci # same thing without make — required inside opencode-container
 ```
 
-The tools container is the only sanctioned toolchain, so host/sandbox
-tool versions never matter; from opencode-container this needs socket mode
-(`OPENCODE_CONTAINER_CONTAINERS=socket`). `tools/make.sh` lists all commands
-(`test`, `codegen`, `sim`, `sync-check`, `cal`, `format`, `image`, `bridge`,
-`shell`, ...).
+Fail-fast steps (see `tools/ci.sh`): codegen audit + regen-diff → psoc
+sync-check → cmake build → ctest + pytest + vector-corpus self-check → sim
+smoke (the loopback session above, incl. the M1 vertical slice hello →
+status → PID → cmd_vel → estop → estop-clear, driven end-to-end through the
+`arlo` CLI) → cal-capture acceptance → format checks → bridge image build
+(SKIPPED without a daemon) → valgrind memcheck → ASan+UBSan build + ctest;
+`plt-scan` is opt-in (`make plt-scan`). "Green" means this gate is green —
+see [docs/getting-started.md](docs/getting-started.md).
 
-Seven fail-fast steps: codegen regen-diff → psoc sync-check → cmake build +
-ctest → pytest → sim smoke (the loopback session above, incl. the M1
-vertical slice hello → status → PID → cmd_vel → estop → estop-clear, driven
-end-to-end through the `arlo` CLI) → cal-capture acceptance (placeholder
-until Z2) → format checks. "Green" means this gate is green — see
-[docs/getting-started.md](docs/getting-started.md).
+All commands (`tools/make.sh` prints the same list):
+
+```
+ci  build  test  valgrind  plt-scan  sanitize  codegen  sim  sync-check
+cal  format  docs  build-clean  toolchain-manifest  image  bridge  shell
+```
 
 ## Repository layout
 
@@ -98,6 +113,8 @@ firmware/    C core + ports + sim/psoc adapters + tests (incl. test/sim_smoke.py
 protocol/    spec.yaml (source of truth) + codegen + generated outputs + vectors
 host/        Python dist "arlobot" (arlo CLI, link client, cal, bridge)
 docs/        specs, ADRs, guides (start at docs/README.md)
-tools/       ci.sh (the gate), bootstrap.sh, check_codegen.py, zig cc shims
+tools/       make.sh (command definitions), run.sh (container launcher),
+             Dockerfile (tools image), ci.sh (the gate), toolchain.json
+             (version manifest), bootstrap.sh, codegen/sync/format checkers
 docker/      bridge image + dev compose
 ```

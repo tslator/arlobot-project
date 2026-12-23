@@ -44,7 +44,9 @@ firmware/          C core + ports + sim/psoc5 adapters + vendored test deps + te
 protocol/          spec.yaml (source of truth) + codegen + generated outputs
 host/              Python dist "arlobot" (CLI, cal, bridge)
 docker/            bridge image + dev compose (sim + bridge loop)
-tools/             ci.sh (the gate), sync_psoc_sources.py, check_codegen.py, format.sh
+tools/             make.sh (command definitions), run.sh (container launcher),
+                   Dockerfile (tools image), ci.sh (the gate), toolchain.json,
+                   sync_psoc_sources.py, check_codegen.py
 ```
 
 ## Daily commands (target state)
@@ -54,16 +56,18 @@ terminal use `make`; from opencode-container (no make, docker via socket
 mode) use `./tools/make.sh` with the same word:
 
 ```bash
-make ci            # the ONLY authoritative gate (tools/ci.sh, 7 fail-fast steps)
+make ci            # the ONLY authoritative gate (tools/ci.sh, fail-fast steps below)
 make test          # cmake -B build && cmake --build build && ctest --test-dir build
 make codegen       # regenerate codec/vectors/reference from protocol/spec.yaml
 make sim           # build + run the Linux sim binary
 make sync-check    # verify PSoC synced sources match the manifest
 ```
 
-`tools/ci.sh` steps, in order: codegen regen-diff → sync `--check` → CMake+CTest
-(gcc **and** clang) → pytest → sim smoke → cal-capture headless acceptance → format
-checks. See [specs/repo-plan-v0.md §3.3](specs/repo-plan-v0.md).
+`tools/ci.sh` steps, in order: codegen regen-diff → sync `--check` → CMake build →
+CTest + pytest + vector-corpus self-check → sim smoke → cal-capture headless
+acceptance → format checks → bridge image build (SKIPPED without a daemon) →
+valgrind memcheck → ASan+UBSan build + ctest; `plt-scan` is opt-in.
+See [specs/repo-plan-v0.md §3.3](specs/repo-plan-v0.md).
 
 ## Editing the protocol
 
