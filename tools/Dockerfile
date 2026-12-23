@@ -20,7 +20,10 @@
 #   * ziglang wheel                      -> the image is the fix for that
 #                                           sandbox workaround
 
-FROM ubuntu:24.04
+# Base pinned by digest (bead arlobot-ein): the digest is the manifest index
+# of the ubuntu:24.04 image this gate was validated against (docker inspect
+# RepoDigests[0]). The tag stays for readability; the digest is authoritative.
+FROM ubuntu:24.04@sha256:78d4744ead1f5b19b04d0df558ab182a5300903900755e515b2ca4d10eb2044d
 
 # Single layer so a dropped package rebuilds the whole apt step consistently.
 # (BuildKit strips full-line comments inside the continuation.)
