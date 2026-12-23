@@ -22,6 +22,7 @@
 #   sync-check          psoc source sync check only
 #   cal                 cal-capture headless acceptance
 #   format              ruff + black + clang-format only
+#   docs                doxygen API docs from docs/Doxyfile (output: build/doxygen)
 #   build-clean         remove leftover build and build-* directories (host-side)
 #   toolchain-manifest  regenerate tools/toolchain.json from the image
 #   image               build the tools container image
@@ -50,7 +51,7 @@ if [ -z "$cli" ]; then
 fi
 
 usage() {
-  printf 'usage: tools/make.sh [ci|test|valgrind|plt-scan|sanitize|codegen|sim|sync-check|cal|format|build-clean|toolchain-manifest|image|bridge|shell]\n'
+  printf 'usage: tools/make.sh [ci|test|valgrind|plt-scan|sanitize|codegen|sim|sync-check|cal|format|docs|build-clean|toolchain-manifest|image|bridge|shell]\n'
   printf 'All gate commands run inside the tools container via tools/run.sh.\n'
 }
 
@@ -78,6 +79,11 @@ case "$cmd" in
   sync-check)          gate sync-check ;;
   cal)                 gate cal ;;
   format)              gate format ;;
+  docs)
+    # Doxygen runs straight from the image (no .venv needed); the Doxyfile's
+    # OUTPUT_DIRECTORY (build/doxygen) is relative to /work, so output lands
+    # on the host mount owned by the caller's uid.
+    ./tools/run.sh doxygen docs/Doxyfile ;;
   build-clean)
     # Host-side cleanup (no container needed): removes the build/ tree and any
     # build-* variant (e.g. build-sanitize). Safe when none exist; only

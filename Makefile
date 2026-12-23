@@ -5,7 +5,7 @@
 #
 # NOTE: recipe lines below must be indented with TABs, not spaces.
 
-.PHONY: ci container-ci test valgrind plt-scan sanitize codegen sim sync-check cal format build-clean toolchain-manifest image bridge shell help
+.PHONY: ci container-ci test valgrind plt-scan sanitize codegen sim sync-check cal format docs build-clean toolchain-manifest image bridge shell help
 .DEFAULT_GOAL := ci
 
 ## ci: full §3.3 gate in the tools container (tools/make.sh)
@@ -51,6 +51,10 @@ cal:
 ## format: ruff + black + clang-format in the tools container
 format:
 	./tools/make.sh format
+
+## docs: doxygen API docs in the tools container (output: build/doxygen)
+docs:
+	./tools/make.sh docs
 
 ## build-clean: remove leftover build and build-* directories (host-side, no container)
 build-clean:
