@@ -1020,9 +1020,18 @@ static int tx_flush(sim_state_t *s) {
     if (s->tx_len == 0U) {
         return 0;
     }
-    if (s->client_fd < 0 || link_tcp_write_all(s->client_fd, s->tx, s->tx_len) != 0) {
+    if (s->client_fd < 0) {
+        /* No client to write to: drop the buffer silently. Frames can
+         * still land here from the tick that ran between a disconnect
+         * and the session returning to UNSYNC — that is expected
+         * housekeeping, not a link error (bead arlobot-zan). */
+        s->tx_len = 0U;
+        return 0;
+    }
+    if (link_tcp_write_all(s->client_fd, s->tx, s->tx_len) != 0) {
+        int saved = errno; /* capture before fprintf: stdio may clobber errno */
         fprintf(stderr, "arlobot_sim: tx write failed (%s); dropping %zu buffered byte(s)\n",
-                strerror(errno), s->tx_len);
+                strerror(saved), s->tx_len);
         s->tx_len = 0U;
         return -1;
     }
@@ -1030,13 +1039,20 @@ static int tx_flush(sim_state_t *s) {
     return 0;
 }
 
-/* Close the current client and reset per-client link state. */
+/* Close the current client and reset per-client link state. The session
+ * returns to UNSYNC (bead arlobot-zan): the link is gone, so the tick must
+ * stop generating STATUS/telemetry frames for a ghost client, and a
+ * newcomer must HELLO again (§2). Odometer and plant state deliberately
+ * persist across a reconnect — a link drop is not a reboot. */
 static void drop_client(sim_state_t *s, const char *why) {
     if (s->client_fd >= 0) {
         fprintf(stderr, "arlobot_sim: client disconnected (%s)\n", why);
         link_tcp_close(s->client_fd);
         s->client_fd = -1;
     }
+    s->session.state = ARLO_SESSION_UNSYNC;
+    s->session.pending_valid = 0U;
+    s->tx_len = 0U;
     arlo_framing_flush(&s->reader);
 }
 

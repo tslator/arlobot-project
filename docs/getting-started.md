@@ -80,9 +80,9 @@ checks. See [specs/repo-plan-v0.md §3.3](specs/repo-plan-v0.md).
 
 ```bash
 arlobot_sim --tcp 127.0.0.1:PORT --nvm-file PATH   # missing file → 0x00-filled; wrong size → refuses to start
-arlo --tcp 127.0.0.1:PORT hello                    # session open
-arlo --tcp 127.0.0.1:PORT status                   # STATUS stream
-arlo --tcp 127.0.0.1:PORT mode PID && arlo --tcp 127.0.0.1:PORT cmd 0.1 0.0
+arlo hello --tcp 127.0.0.1:PORT                   # session open (flags follow the verb)
+arlo status --tcp 127.0.0.1:PORT                  # STATUS stream
+arlo mode pid --tcp 127.0.0.1:PORT && arlo cmd 0.1 0.0 --tcp 127.0.0.1:PORT
 ```
 
 The sim is a superloop twin: TCP link port, file-backed NVRAM twin (2048 B), first-order
