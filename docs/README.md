@@ -73,6 +73,7 @@ audit trail only).
 | [getting-started.md](getting-started.md) | New contributor: prerequisites, layout, build/test/codegen commands |
 | [contributing.md](contributing.md) | Commit/bead/doc conventions, CI gate expectations |
 | [glossary.md](glossary.md) | Ubiquitous language shared by specs, code, and beads |
+| [design/psoc5-adapter-mapping.md](design/psoc5-adapter-mapping.md) | F2/F4 working analysis: legacy generated-code call sites → new port/adapter seam, open questions |
 
 ## Reference material (read-only)
 
