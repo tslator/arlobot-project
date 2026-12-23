@@ -27,3 +27,7 @@ build-*/
 CMakeCache.txt
 CMakeFiles/
 compile_commands.json
+
+
+output_folder/
+freesoc.cydsn.zip
