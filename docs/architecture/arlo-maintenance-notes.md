@@ -82,11 +82,14 @@ policy ([E133]–[E136]).
   timestamped trip→IDLE→relay chain; F4 closes only when R1–R4 and V1–V6 each
   carry a report entry, and a V6 trip that resets the device is UNSAFE
   [E139], [E140]. → [nvram](arlo-nvram.md), [safety](arlo-safety.md)
-- **Milestone tags are code-complete markers only (C17)** [E139]:
-  `m4-psoc` / `m5-parity` may be cut while F3/F4 beads remain open, and no
-  status surface may report PSoC parity or on-target behavior as complete
-  from CI evidence alone ([ADR-0023](../adr/0023-milestone-status-and-f4-report-requirements.md),
-  plan §6).
+- **Milestone tags are waived (C19, 2026-12-23)** [E143] — the project works
+  directly out of `main` and no tag is cut. The C17 rule survives unchanged as
+  a **bead-close and status-surface rule** [E139]: F3/F4 beads stay open until
+  their session reports are attached, and no status surface may report PSoC
+  parity or on-target behavior as complete from CI evidence alone
+  ([ADR-0012 addendum](../adr/0012-trunk-milestone-tags-commits.md),
+  [ADR-0023](../adr/0023-milestone-status-and-f4-report-requirements.md),
+  plan §6 C17/C19).
 - **Physical e-stop and motor-driver cutoff remain hardware-gated until F4**
   [E101], [E102] — they are **F4 hardware requirements** (R1/R2, C12), not
   optional enhancements: F4 must classify each result VERIFIED or DOCUMENTED
@@ -122,9 +125,10 @@ policy ([E133]–[E136]).
       failure prohibits crewed use, and no silent re-deferral is allowed [E132].**
 - [ ] The CRC-16/CCITT-FALSE known-answer test (`"123456789"` → 0x29B1)
       passes in every C, Python, and PSoC codec [E10].
-- [ ] When `m4-psoc` / `m5-parity` tags are cut, the tag message and any
-      status report state **code-complete** explicitly, and the F3/F4 beads
-      remain open until their session reports are attached (C17) [E139].
+- [ ] Milestone tags are waived (C19) — no tag checklist applies; instead, no
+      status report or tracker surface may present PSoC parity or on-target
+      behavior as complete, and the F3/F4 beads remain open until their
+      session reports are attached (C17/C19) [E139], [E143].
 
 ## 6. History note — contamination repair (2026-12-20)
 

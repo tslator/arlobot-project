@@ -57,6 +57,16 @@ adapter review checks the frozen DLVI code. Additive; no build, gate, or
 firmware-behavior change.
 Driven by independent architecture review follow-up of 2026-12-20; see
 [ADR-0022](../adr/0022-telemetry-flood-test.md).
+**Amendment C19 (2026-12-23):** milestone tags **waived** by owner decision —
+the project works directly out of `main` and no milestone tag is cut (§6,
+[ADR-0012 addendum](../adr/0012-trunk-milestone-tags-commits.md)). The C17
+milestone status rule survives unchanged as a **bead-close and status-surface
+rule**: F3/F4 stay open until their session reports are attached, and no
+status surface may present PSoC parity or on-target behavior as complete on
+CI evidence alone. Recurring gates that keyed off tag cuts (the §9 design-doc
+review) now fire at natural gates instead: F3/F4 session reports landing, the
+ADR-0025 A-vs-B adjudication, and M5 promotion decisions. Additive; no build,
+gate, or firmware-behavior change.
 **Scope:** repository layout, build topology, codegen pipeline, Python packaging,
 versioning/branching, CI gate, and the beads-ready milestone→issue breakdown for the
 clean-slate ArloBot core reimplementation in `/workspace`.
@@ -84,7 +94,7 @@ explicit user go-ahead.
 | D9 | Design docs home | Copied into repo `plan/`; code stamps resolve inside the repo |
 | D10 | Generated files | Committed; CI gate = regenerate + `git diff --exit-code` |
 | D11 | Environment for acceptance | No physical hardware, no native ROS: M3 tested against `ros:humble` Docker image; M4 accepts at build/sync/unit level; on-target checks deferred to bead F4 |
-| D12 | Branching/commits | Trunk `main` + milestone tags; Conventional Commits with scopes `firmware: protocol: host: tools: plan:` |
+| D12 | Branching/commits | Trunk `main` + milestone tags (C19: tags waived); Conventional Commits with scopes `firmware: protocol: host: tools: plan:` |
 
 ---
 
@@ -295,7 +305,10 @@ protocol/spec.yaml ──(python -m arlobot_codegen)──►
 ## 6. Versioning, branching, doc references
 
 - Single trunk `main`; milestone tags `m1-sim-e2e`, `m2-cal-config`, `m3-bridge`,
-  `m4-psoc`, `m5-parity`.
+  `m4-psoc`, `m5-parity`. **C19 (2026-12-23):** tags **waived** by owner
+  decision — the project works directly out of `main` and no milestone tag is
+  cut; the tag vocabulary is retained only so historical rulings (C17) remain
+  readable.
 - **Milestone status rule (C17):** a milestone tag marks **code-complete** work
   on green trunk only — it is not a hardware-verification claim. The `m4-psoc`
   and `m5-parity` tags may be cut while beads F3/F4 remain open, and F3/F4 stay
@@ -303,7 +316,10 @@ protocol/spec.yaml ──(python -m arlobot_codegen)──►
   report; F4: hardware session report covering safety §8.1 R1–R4 and §8.2
   V1–V6). No status surface (tag message, tracker status, release note, or
   report) may present PSoC parity or on-target behavior as complete on CI
-  evidence alone (ADR-0011, ADR-0023).
+  evidence alone (ADR-0011, ADR-0023). **C19 (2026-12-23):** with tags waived
+  this rule applies in full as a bead-close and status-surface rule — the
+  F3/F4 session-report close requirements and the CI-evidence prohibition are
+  unchanged.
 - Conventional Commits with scopes: `firmware:` `protocol:` `host:` `tools:` `plan:`.
 - Design stamps: every generated file and every core module header carries
   `/* design: <doc-id> §N */` (e.g. `design: arlobot-protocol-v0.md §5.2`),

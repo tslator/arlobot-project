@@ -73,3 +73,14 @@ therefore covers all seven hardware-evidence items the review that produced
 this ADR named; V1–V5 alone left LVD covered only indirectly. A V6 trip that
 resets the device is additionally UNSAFE / CREWED USE PROHIBITED. See
 [ADR-0024](0024-lvd-on-target-report-item.md) and safety §8.2 (C18).
+
+## Addendum (2026-12-23, plan amendment C19)
+
+Milestone tags were waived by owner decision — no tag is cut
+([ADR-0012 addendum](0012-trunk-milestone-tags-commits.md)). Decision 1's
+tag-caveat vector is therefore moot, and decision 3's "before the `m4-psoc`
+tag can be cut" reads as "before the F3 work is presented as done". All other
+rules of this ADR — the F3/F4 session-report close requirements, the frozen
+F4 report content (V1–V6), and the prohibition on presenting PSoC parity or
+on-target behavior as complete on CI evidence alone — are unchanged and bind
+tracker status and every status surface exactly as before.

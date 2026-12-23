@@ -120,9 +120,11 @@ verification · unresolved decisions):
   [ADR-0010](../adr/0010-committed-generated-files.md)).
 - **`tools/ci.sh`** — the single authoritative quality gate, 7 steps (plan D6,
   [ADR-0006](../adr/0006-ci-substrate-tools-ci-sh.md)).
-- **Milestone tags** — `m1-sim-e2e` … `m5-parity` on trunk commits; **code-complete
-  markers only** — F3/F4 beads stay open until their session reports exist
-  (plan D12, §6 C17, [ADR-0012](../adr/0012-trunk-milestone-tags-commits.md),
+- **Milestone tags** — `m1-sim-e2e` … `m5-parity` — **waived** (plan C19,
+  2026-12-23): the project works directly out of `main` and no tag is cut. The
+  C17 rule survives as a bead-close/status-surface rule — F3/F4 beads stay
+  open until their session reports exist
+  (plan D12, §6 C17/C19, [ADR-0012](../adr/0012-trunk-milestone-tags-commits.md),
   [ADR-0023](../adr/0023-milestone-status-and-f4-report-requirements.md)).
 - **Beads** — project tasks tracked with `bd` per [`AGENTS.md`](../../AGENTS.md);
   F3 = human-gated PSoC Creator build, F4 = deferred on-target hardware work

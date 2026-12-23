@@ -11,8 +11,8 @@ and gated — build topology, codegen, the CI gate, versioning and milestones?
 ![ArloBot Core build graph and CI gate — protocol YAML codegen emitting
 committed generated C and Python, arlobot_core static lib built into the sim
 executable and per-suite CTest binaries, manifest-synced PSoC Creator project
-checked (never built) by the gate, the tools/ci.sh seven-step gate cutting
-milestone tags on green trunk, docker compose dev loop driving sim + bridge](arlo-build.svg)
+checked (never built) by the gate, milestone tags waived (C19) with status
+carried by green trunk plus bead state, docker compose dev loop driving sim + bridge](arlo-build.svg)
 Source: [`src/arlo-build.puml`](src/arlo-build.puml)
 
 ## Build topology (host, CMake)
@@ -101,14 +101,16 @@ through the shared vectors (plan §4–§5).
 - **Local dev loop:** `docker/compose.dev.yaml` runs the Sim board + Bridge;
   the compose smoke proves ROS `cmd_vel` → sim odom moves (plan §7 B3)
   [E124].
-- **Branching:** single trunk `main` with Milestone tags `m1-sim-e2e`,
-  `m2-cal-config`, `m3-bridge`, `m4-psoc`, `m5-parity` cut on trunk commits;
+- **Branching:** single trunk `main`; milestone tags `m1-sim-e2e`,
+  `m2-cal-config`, `m3-bridge`, `m4-psoc`, `m5-parity` are **waived**
+  (plan C19, 2026-12-23) — the project works directly out of `main`;
   Conventional Commits with scopes `firmware:` `protocol:` `host:` `tools:`
-  `plan:` (plan D12, §6, [ADR-0012]) [E123].
-- **Milestone status rule (C17):** tags mark **code-complete** work only.
-  `m4-psoc` / `m5-parity` may be cut while F3/F4 stay open; no status surface
-  may report PSoC parity or on-target behavior as complete from CI alone
-  (plan §6, [ADR-0023]) [E139].
+  `plan:` (plan D12, §6, [ADR-0012]) [E123], [E143].
+- **Milestone status rule (C17):** with tags waived, this survives as a
+  bead-close and status-surface rule: F3/F4 stay open until their session
+  reports exist, and no status surface may report PSoC parity or on-target
+  behavior as complete from CI alone (plan §6 C19,
+  [ADR-0023]) [E139].
 - **Design stamps:** every generated file and core module header carries
   `/* design: <doc-id> §N */` resolving to the frozen specs (plan §6).
 

@@ -19,7 +19,7 @@ rectangle "tools/ci.sh — THE gate (7 steps) [E120]" as CI {
 
 artifact "PSoC Creator project\nmanifest copy (bead F4) [E119,E126]" as PSOC
 rectangle "docker compose dev loop\nsim + bridge [E124]" as DEV
-rectangle "trunk milestone tags\nm1-sim-e2e .. m5-parity [E123]" as TAGS
+rectangle "milestone tags WAIVED (C19)\nproject works out of main [E123,E143]" as TAGS
 
 YAML --> GEN : codegen (PyYAML)
 GEN --> CORE
@@ -28,7 +28,7 @@ CORE --> UT
 SIM --> UT : integration
 UT --> CI
 SIM --> CI
-CI --> TAGS : milestones cut on green trunk [E123]
+CI ..> TAGS : status = green trunk + bead state\n(no tags cut) [E123,E143]
 CI ..> PSOC : sync check only\n(no on-target build) [E126]
 DEV --> SIM
 

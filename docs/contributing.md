@@ -16,8 +16,9 @@ and [AGENTS.md](../AGENTS.md). All rules below trace to a locked decision (ADR c
 
 ## Commits and branching
 
-- Trunk `main` only; milestones are tags: `m1-sim-e2e`, `m2-cal-config`, `m3-bridge`,
-  `m4-psoc`, `m5-parity` ([ADR-0012](adr/0012-trunk-milestone-tags-commits.md)).
+- Trunk `main` only; milestone tags are **waived** (owner decision 2026-12-23,
+  plan C19) — the project works directly out of `main` and no tag is cut
+  ([ADR-0012](adr/0012-trunk-milestone-tags-commits.md)).
 - Conventional Commits with the fixed scope set:
   `firmware:` `protocol:` `host:` `tools:` `plan:`
   (`plan:` covers frozen docs, ADRs, and this documentation set).
