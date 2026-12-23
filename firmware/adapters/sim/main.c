@@ -716,6 +716,13 @@ static void decoder_flush_hook(void *user) {
     arlo_framing_flush((arlo_framing_t *)user);
 }
 
+/* §2.2 repeated-HELLO handover hook: force IDLE (zero PWM, relay off)
+ * through the mode controller — the same forced-IDLE path as the RAW
+ * watchdog (§3.2, safety-v0 §4). */
+static void handover_force_idle_hook(void *user) {
+    arlo_modectl_force_idle((arlo_modectl_t *)user);
+}
+
 /* Emit one STATUS telemetry frame (protocol §5.1) through the shared tx
  * sink. The sim streams STATUS at 5 Hz while READY (no CMD_TELEMETRY_SET
  * scheduling yet — later bead). */
@@ -975,7 +982,8 @@ static void sim_boot_reset(void) {
     nvm_boot_sync();
     (void)arlo_nvm_cfg_load(&g_nvm_core, &g_cfg);
     arlo_session_init(&sim.session, &g_session_id, session_tx_sink, &sim);
-    arlo_session_set_handover_hooks(&sim.session, decoder_flush_hook, &sim.reader, NULL, NULL);
+    arlo_session_set_handover_hooks(&sim.session, decoder_flush_hook, &sim.reader,
+                                    handover_force_idle_hook, &modectl);
     /* Plant + telemetry state back to the boot standstill (§3). */
     arlo_sim_plant_init(&plant, &sim_plant_params);
     meas_l = 0.0f;
@@ -1170,7 +1178,8 @@ int main(int argc, char **argv) {
     sim.client_fd = -1;
     arlo_framing_init(&sim.reader, framing_frame_sink, &sim);
     arlo_session_init(&sim.session, &g_session_id, session_tx_sink, &sim);
-    arlo_session_set_handover_hooks(&sim.session, decoder_flush_hook, &sim.reader, NULL, NULL);
+    arlo_session_set_handover_hooks(&sim.session, decoder_flush_hook, &sim.reader,
+                                    handover_force_idle_hook, &modectl);
 
     /* Control pipeline (S1-iii): mode FSM + watchdogs, PID + accel limiter
      * with the modectl ramp seam bound to the real limiter (E4-iii

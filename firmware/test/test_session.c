@@ -25,6 +25,11 @@
  * survive), the failed-HELLO complete no-op, and the controlling-client
  * rule — NACK(BUSY err 7) for non-controlling clients until they re-HELLO
  * and transfer control.
+ * §2.2 conformance (arlobot-aqw, §8 v0.4): case (c) live-config survival and
+ * case (d) in-flight CFG_SAVE ACK ordering are dedicated cases below;
+ * (a)/(b) ride on test_handover_ack_then_act plus the E3 modectl suite
+ * (test_force_idle, test_latch_blocks_entry), and (e) is
+ * test_failed_hello_is_complete_noop.
  * One end-to-end case drives the session through the framing reader.
  */
 #include <stdint.h>
@@ -32,6 +37,7 @@
 #include <string.h>
 
 #include "arlobot_codec.h"
+#include "config.h"
 #include "framing.h"
 #include "session.h"
 #include "unity.h"
@@ -765,6 +771,78 @@ static void test_failed_hello_is_complete_noop(void) {
     TEST_ASSERT_EQUAL_INT_MESSAGE(ARLO_SESSION_READY, session.state, "stays READY");
 }
 
+/* §2.2(c) conformance (§8 v0.4): live config is board state, not session
+ * state. Drive a repeated HELLO (handover hooks armed) over a config store
+ * whose values were applied as a dispatcher would after CFG_SET, and prove
+ * every key — telem.* included — survives the handover unchanged. */
+static void test_handover_leaves_live_config_untouched(void) {
+    static const struct {
+        uint16_t key;
+        float value;
+    } touched[] = {
+        {0x0100U, 3.25f}, /* pid.kp_l */
+        {0x0300U, 1.5f},  /* lim.v_max */
+        {0x0500U, 3.0f},  /* telem.status_hz */
+    };
+    arlo_config_t cfg;
+    float before[ARLO_CFG_KEY_COUNT];
+    arlo_config_init(&cfg);
+    for (size_t i = 0; i < sizeof touched / sizeof touched[0]; i++) {
+        TEST_ASSERT_EQUAL_INT_MESSAGE(ARLO_CFG_OK,
+                                      arlo_config_set(&cfg, touched[i].key, touched[i].value),
+                                      "apply live value");
+    }
+    for (size_t i = 0; i < (size_t)ARLO_CFG_KEY_COUNT; i++) {
+        TEST_ASSERT_EQUAL_INT(ARLO_CFG_OK,
+                              arlo_config_get(&cfg, arlo_config_keys[i].key, &before[i]));
+    }
+    arlo_session_set_handover_hooks(&session, stub_decoder_flush, NULL, stub_force_idle, NULL);
+    handle_hello(TEST_FW_MAJOR, 0U, 1);
+    handle_hello(TEST_FW_MAJOR, 1U, 2); /* repeated HELLO: handover */
+    TEST_ASSERT_EQUAL_UINT_MESSAGE(2, cap.count, "two HELLO_ACKs, nothing else");
+    for (size_t i = 0; i < (size_t)ARLO_CFG_KEY_COUNT; i++) {
+        char where[48];
+        float now = -1.0f;
+        snprintf(where, sizeof where, "key 0x%04X unchanged", arlo_config_keys[i].key);
+        TEST_ASSERT_EQUAL_INT(ARLO_CFG_OK, arlo_config_get(&cfg, arlo_config_keys[i].key, &now));
+        TEST_ASSERT_EQUAL_FLOAT_MESSAGE(before[i], now, where);
+    }
+    TEST_ASSERT_EQUAL_INT_MESSAGE(ARLO_SESSION_READY, session.state, "stays READY");
+}
+
+/* §2.2(d) conformance (§8 v0.4): a CFG_SAVE in flight when a repeated HELLO
+ * arrives completes normally and its ACK precedes HELLO_ACK. The 'K' event
+ * stands in for the dispatcher finishing the commit and emitting its ACK —
+ * dispatcher replies never pass through the session sink — so the log must
+ * read "KAFI": commit ACK first, then HELLO_ACK, flush, force-IDLE. That
+ * the commit itself is never interrupted mid-write is proven in test_nvram.c
+ * (T10-w re-entry during a commit completes with read-back verify). */
+static void test_handover_queues_behind_inflight_cfg_save(void) {
+    arlo_cfg_save_fields_t save;
+    uint8_t body[ARLO_CFG_SAVE_BODY_BYTES];
+    size_t n = 0;
+    memset(&save, 0, sizeof save);
+    save.magic = ARLO_CFG_SAVE_MAGIC;
+    TEST_ASSERT_EQUAL_INT(ARLO_OK, arlo_cfg_save_encode(&save, body, sizeof body, &n));
+    arlo_session_set_handover_hooks(&session, stub_decoder_flush, NULL, stub_force_idle, NULL);
+    handle_hello(TEST_FW_MAJOR, 0U, 1);
+    TEST_ASSERT_EQUAL_INT_MESSAGE(ARLO_SESSION_UNHANDLED,
+                                  arlo_session_handle(&session, ARLO_MSG_CFG_SAVE, 2, body, n),
+                                  "CFG_SAVE handed to dispatcher");
+    expect_pending(ARLO_MSG_CFG_SAVE, 2);
+    evt_n = 0;
+    memset(evt, 0, sizeof evt);
+    memset(&cap, 0, sizeof cap);
+    evt_push('K'); /* dispatcher: commit + read-back verify done, ACK emitted */
+    handle_hello(TEST_FW_MAJOR, 1U, 3);
+    TEST_ASSERT_EQUAL_STRING_MESSAGE("KAFI", evt, "CFG_SAVE ACK precedes HELLO_ACK and the acts");
+    TEST_ASSERT_EQUAL_UINT_MESSAGE(1, cap.count, "only HELLO_ACK from the session");
+    expect_hello_ack(0, TEST_FW_MAJOR, 1U);
+    expect_no_pending();
+    TEST_ASSERT_EQUAL_UINT_MESSAGE(1, stub_hooks.flush_calls, "decoder flush fired once");
+    TEST_ASSERT_EQUAL_UINT_MESSAGE(1, stub_hooks.force_idle_calls, "force-IDLE fired once");
+}
+
 /* E2d (C7): once a client controls, commands from any other client are
  * NACK(BUSY) (err 7) — exactly one response, slot untouched — while the
  * pre-HELLO gate still precedes BUSY in UNSYNC, PING stays answered, a late
@@ -948,6 +1026,8 @@ int main(void) {
     RUN_CASE(test_nack_single_response_err_codes);
     RUN_CASE(test_handover_ack_then_act);
     RUN_CASE(test_failed_hello_is_complete_noop);
+    RUN_CASE(test_handover_leaves_live_config_untouched);
+    RUN_CASE(test_handover_queues_behind_inflight_cfg_save);
     RUN_CASE(test_non_controlling_client_busy);
     RUN_CASE(test_rehello_transfers_control);
     RUN_CASE(test_end_to_end_via_framing);
