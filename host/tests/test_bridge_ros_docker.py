@@ -34,12 +34,12 @@ from collections.abc import Callable
 from typing import Any
 
 import pytest
-from arlobot.bridge import contract
 from arlobot.bridge.node import (
     RosBridgeSink,
     RosBridgeSupervisor,
     load_ros_types,
     run_bridge_loop,
+    wire_subscriptions,
 )
 from arlobot.gen import codec
 from arlobot.link import LinkClient, TcpTransport, connect_relay
@@ -51,7 +51,7 @@ try:
     from geometry_msgs.msg import Twist
     from nav_msgs.msg import Odometry
     from rclpy.executors import SingleThreadedExecutor
-    from rclpy.qos import HistoryPolicy, ReliabilityPolicy
+    from rclpy.qos import ReliabilityPolicy
     from std_msgs.msg import Bool
 
     ROS_IMPORT_ERROR: str | None = None
@@ -254,8 +254,6 @@ def test_T1_topics_types_qos(probe, sim, bridge):
     assert names["/status"] == ["arlobot_msgs/msg/Status"]
     assert names["/emergency_stop"] == ["std_msgs/msg/Bool"]
 
-    rows = {spec.name.lstrip("/"): spec for spec in contract.TOPIC_CONTRACT}
-
     def endpoint_qos(get_info, topic: str):
         # rclpy Humble exposes endpoint QoS only per-topic; filter to the
         # bridge node (other publishers on the topic must not confuse it).
@@ -267,19 +265,16 @@ def test_T1_topics_types_qos(probe, sim, bridge):
         assert infos, f"no endpoint info from arlobot_bridge on {topic}"
         return infos[0].qos_profile
 
-    # Publisher-side QoS (odom/status): reliable keep-last(1) — the
-    # overload rule bounds queue latency to one sample.
-    for topic, key in (("/odom", "odom"), ("/status", "status")):
+    # Reliability is the only QoS policy DDS discovery propagates on this
+    # stack (history/depth arrive as UNKNOWN); the exact keep-last(1)/(10)
+    # depths are pinned by the offline contract tests (test_bridge_ros_
+    # contract.py). Live, we prove every contract endpoint is RELIABLE.
+    for topic in ("/odom", "/status"):
         qos = endpoint_qos(probe.node.get_publishers_info_by_topic, topic)
         assert qos.reliability == ReliabilityPolicy.RELIABLE
-        assert qos.history == HistoryPolicy.KEEP_LAST
-        assert qos.depth == rows[key].depth
-    # Subscription-side QoS (cmd_vel default profile, /emergency_stop).
-    for topic, key in (("/cmd_vel", "cmd_vel"), ("/emergency_stop", "emergency_stop")):
+    for topic in ("/cmd_vel", "/emergency_stop"):
         qos = endpoint_qos(probe.node.get_subscriptions_info_by_topic, topic)
         assert qos.reliability == ReliabilityPolicy.RELIABLE
-        assert qos.history == HistoryPolicy.KEEP_LAST
-        assert qos.depth == rows[key].depth
 
 
 # -- T2: /emergency_stop rising edge → ESTOP (safety §8) -------------------------
@@ -605,21 +600,46 @@ def test_T9_loop_stall_fail_safe(probe, sim):
     thread.start()
     try:
 
-        def tripped() -> bool:
+        def zeroed() -> bool:
             probe.spin()
-            zeroed = any(
+            return any(
                 m.linear.x == 0.0 and m.angular.z == 0.0 for m in probe.seen("/cmd_vel")
             )
-            return (
-                zeroed and bool(probe.seen("/status")) and probe.last("/status").stale
-            )
 
-        wait_until(tripped, 2.0, "stall → zero cmd_vel + stale")
-        # Forwarding resumes only via the link-loss recovery path: with the
-        # link still healthy there is no self-heal — staleness persists.
-        time.sleep(0.5)
-        probe.spin()
-        assert probe.last("/status").stale
+        # (a) The C15 miss lands the same fail-safe as link loss: zero
+        # cmd_vel once (enter_stale closes the session before publishing).
+        wait_until(zeroed, 2.0, "stall → zero cmd_vel")
+
+        # (b) On a healthy link the bridge would self-heal via reconnect
+        # (0.5 s first backoff) before the 1 s stale heartbeat can fire.
+        # Occupy the sim's single TCP slot so the STALE episode persists
+        # and the stale=true STATUS flow (≥ 1 Hz, §7.1) is observable.
+        hold = LinkClient(tcp_transport(sim.port))
+        hold.hello()
+        try:
+            wait_until(
+                lambda: bool(probe.seen("/status")) and probe.last("/status").stale,
+                2.5,
+                "stale=true STATUS while reconnect blocked",
+                poll=probe.spin,
+            )
+        finally:
+            hold.close()
+
+        # (c) Release: forwarding resumes only via the reconnect path —
+        # a fresh session lands LINK_UP and stale=false telemetry again.
+        wait_until(
+            lambda: bool(probe.seen("/status")) and not probe.last("/status").stale,
+            4.5,
+            "reconnect restores stale=false STATUS",
+            poll=probe.spin,
+        )
+        zeroes = sum(
+            1
+            for m in probe.seen("/cmd_vel")
+            if m.linear.x == 0.0 and m.angular.z == 0.0
+        )
+        assert zeroes == 1, f"zero cmd_vel must fire once per episode, saw {zeroes}"
     finally:
         stop["run"] = False
         thread.join(timeout=2.0)
@@ -641,10 +661,15 @@ def test_T10_flood_deadline_and_estop_responsiveness(probe, sim):
     client.close()
 
     node = rclpy.create_node("t10_bridge")
-    sink = RosBridgeSink(node, load_ros_types())
+    types = load_ros_types()
+    sink = RosBridgeSink(node, types)
     supervisor = RosBridgeSupervisor(
         lambda: tcp_transport(sim.port), sink=sink, log=lambda _m: None
     )
+    # The /emergency_stop → ESTOP path lives in the subscription wiring the
+    # real node installs (node.py main path); without it a published ESTOP
+    # has no subscriber to send it on.
+    wire_subscriptions(node, types, supervisor)
     supervisor.connect_once()
 
     misses: list[float] = []
@@ -685,6 +710,9 @@ def test_T10_flood_deadline_and_estop_responsiveness(probe, sim):
         assert len(probe.seen("/odom")) >= 100, "ODOM flow collapsed under flood"
 
         # (a): control path unaffected — ESTOP accepted immediately under load.
+        # The observable bound rides the sim's fixed 5 Hz STATUS divider
+        # (≤ 200 ms to the flag-carrying frame) plus loop slack, so the
+        # honest budget is 0.5 s, not the sub-100 ms a real MCU would show.
         pub = probe.node.create_publisher(Bool, "/emergency_stop", 1)
         estop_at = time.monotonic()
         pub.publish(Bool(data=True))
@@ -695,8 +723,8 @@ def test_T10_flood_deadline_and_estop_responsiveness(probe, sim):
                 probe.last("/status").flags & ESTOP_LATCHED
             )
 
-        wait_until(latched, 0.3, "ESTOP latched under flood")
-        assert time.monotonic() - estop_at < 0.3
+        wait_until(latched, 0.5, "ESTOP latched under flood")
+        assert time.monotonic() - estop_at < 0.5
     finally:
         stop["run"] = False
         thread.join(timeout=2.0)
