@@ -22,6 +22,7 @@
 #   sync-check          psoc source sync check only
 #   cal                 cal-capture headless acceptance
 #   format              ruff + black + clang-format only
+#   build-clean         remove leftover build and build-* directories (host-side)
 #   toolchain-manifest  regenerate tools/toolchain.json from the image
 #   image               build the tools container image
 #   bridge              build the ROS bridge image (daemon required here)
@@ -49,7 +50,7 @@ if [ -z "$cli" ]; then
 fi
 
 usage() {
-  printf 'usage: tools/make.sh [ci|test|valgrind|plt-scan|sanitize|codegen|sim|sync-check|cal|format|toolchain-manifest|image|bridge|shell]\n'
+  printf 'usage: tools/make.sh [ci|test|valgrind|plt-scan|sanitize|codegen|sim|sync-check|cal|format|build-clean|toolchain-manifest|image|bridge|shell]\n'
   printf 'All gate commands run inside the tools container via tools/run.sh.\n'
 }
 
@@ -77,6 +78,18 @@ case "$cmd" in
   sync-check)          gate sync-check ;;
   cal)                 gate cal ;;
   format)              gate format ;;
+  build-clean)
+    # Host-side cleanup (no container needed): removes the build/ tree and any
+    # build-* variant (e.g. build-sanitize). Safe when none exist; only
+    # directories matching the exact patterns are removed.
+    for d in build build-*; do
+      case "$d" in
+        build|build-*)
+          if [ -d "$d" ]; then
+            rm -rf -- "$d"
+          fi ;;
+      esac
+    done ;;
   toolchain-manifest)  ./tools/run.sh python3 tools/gen_toolchain_manifest.py ;;
   image)
     need_cli

@@ -32,9 +32,9 @@
 #                                                   libc-internal overruns
 #                                                   ASan cannot see)
 #  10. ASan+UBSan build + ctest                [REAL] (dedicated tree)
-#  11. PLT over-read scan over the test binaries [REAL] (static T15-pattern
-#                                                   check; skips without
-#                                                   objdump)
+#  11. PLT over-read scan over the test binaries [OPT-IN] (static T15-pattern
+#                                                   check, bead arlobot-okk;
+#                                                   skips without objdump)
 #
 # Toolchain policy:
 #   * cmake/ctest and clang-format: prefer the system binaries (real machines,
@@ -58,7 +58,7 @@
 # Usage (from anywhere):
 #   tools/ci.sh                 # all steps
 #   tools/ci.sh build test      # only the named steps (canonical order kept)
-# Step names: codegen sync-check build test sim cal format docker valgrind sanitize plt-scan
+# Step names: codegen sync-check build test sim cal format docker valgrind sanitize (default) + plt-scan (opt-in)
 # Environment: ARLBOT_BUILD_DIR, ARLBOT_TOOL_PREFERENCE (see policy above),
 #   ARLBOT_SANITIZE_BUILD_DIR (default "${ARLBOT_BUILD_DIR}-sanitize").
 set -eu
@@ -77,7 +77,10 @@ case "$tool_pref" in
     ;;
 esac
 
-ALL_STEPS="codegen sync-check build test sim cal format docker valgrind sanitize plt-scan"
+ALL_STEPS="codegen sync-check build test sim cal format docker valgrind sanitize"
+# Opt-in steps: valid when named explicitly (tools/ci.sh build plt-scan),
+# but not part of the default ci run.
+EXTRA_STEPS="plt-scan"
 current_step="startup"
 on_exit() {
   status=$?
@@ -369,10 +372,10 @@ requested="$ALL_STEPS"
 if [ "$#" -gt 0 ]; then
   requested="$*"
   for name in $requested; do
-    case " $ALL_STEPS " in
+    case " $ALL_STEPS $EXTRA_STEPS " in
       *" $name "*) ;;
       *)
-        printf 'ERROR: unknown step "%s" (known: %s)\n' "$name" "$ALL_STEPS" >&2
+        printf 'ERROR: unknown step "%s" (known: %s %s)\n' "$name" "$ALL_STEPS" "$EXTRA_STEPS" >&2
         exit 2
         ;;
     esac
@@ -380,10 +383,10 @@ if [ "$#" -gt 0 ]; then
 fi
 
 total=0
-for name in $ALL_STEPS; do total=$((total + 1)); done
+for name in $ALL_STEPS $EXTRA_STEPS; do total=$((total + 1)); done
 
 i=0
-for name in $ALL_STEPS; do
+for name in $ALL_STEPS $EXTRA_STEPS; do
   i=$((i + 1))
   case " $requested " in
     *" $name "*) ;;

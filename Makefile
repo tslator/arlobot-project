@@ -5,7 +5,7 @@
 #
 # NOTE: recipe lines below must be indented with TABs, not spaces.
 
-.PHONY: ci container-ci test valgrind plt-scan sanitize codegen sim sync-check cal format toolchain-manifest image bridge shell
+.PHONY: ci container-ci test valgrind plt-scan sanitize codegen sim sync-check cal format build-clean toolchain-manifest image bridge shell help
 .DEFAULT_GOAL := ci
 
 ## ci: full §3.3 gate in the tools container (tools/make.sh)
@@ -52,6 +52,10 @@ cal:
 format:
 	./tools/make.sh format
 
+## build-clean: remove leftover build and build-* directories (host-side, no container)
+build-clean:
+	./tools/make.sh build-clean
+
 ## toolchain-manifest: regenerate tools/toolchain.json from the tools image
 toolchain-manifest:
 	./tools/make.sh toolchain-manifest
@@ -67,3 +71,7 @@ bridge:
 ## shell: interactive shell inside the tools container
 shell:
 	./tools/make.sh shell
+
+## help: list the available targets (from the ## doc-comments below)
+help:
+	@grep -E '^## ' '$(firstword $(MAKEFILE_LIST))' | sed 's/^## //'
