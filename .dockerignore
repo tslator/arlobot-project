@@ -1,0 +1,26 @@
+# Build-context exclusions for docker/Dockerfile.bridge (context = repo root).
+# The image needs only firmware/, host/, ros/, protocol/, docker/ — everything
+# else is repo machinery or reference material that never ships.
+.git
+.gitignore
+.agents
+.beads
+.beads.gate.lock
+.claude
+.codex
+.cursor
+.pytest_cache
+.ruff_cache
+.vscode
+.venv
+build
+build-*
+**/__pycache__
+*.pyc
+AGENTS.md
+CLAUDE.md
+README.md
+opencode.json
+uv.lock
+arlobot_freesoc
+docs

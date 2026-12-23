@@ -8,7 +8,7 @@
 .PHONY: test codegen sim ci sync-check
 .DEFAULT_GOAL := ci
 
-## ci: run the full seven-step §3.3 gate (tools/ci.sh)
+## ci: run the full gate — §3.3 steps 1–7 + the B3 image build (tools/ci.sh)
 ci:
 	./tools/ci.sh
 

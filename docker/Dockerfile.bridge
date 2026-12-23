@@ -1,0 +1,59 @@
+# syntax=docker/dockerfile:1
+# docker/Dockerfile.bridge — the arlobot bridge image (bead arlobot-mb9.3;
+# repo-plan-v0 §7 B3, D11; design ros-bridge-deployment §7).
+#
+# Build context is the repo root:
+#
+#     docker build -f docker/Dockerfile.bridge -t arlobot-bridge:dev .
+#
+# The image carries everything the dev compose loop needs, built from this
+# repo at build time (no fabricated artifacts):
+#
+#   * `arlobot_sim`            — the committed Linux sim, built with CMake
+#   * the `arlobot` dist       — pip-installed on Humble's own Python 3.10
+#                                (the A7 runtime floor: the bridge smoke runs
+#                                under the image Python against the installed
+#                                dist)
+#   * `ros/arlobot_msgs`       — built with colcon into an overlay at
+#                                /opt/arlobot/install; the msgs live in the
+#                                image ONLY — the Python dist stays ROS-free
+#                                (plan §7.1, C14, D5/D11)
+#
+# Services source /opt/arlobot/install/setup.bash (which overlays
+# /opt/ros/humble) before running the bridge node or the smoke script;
+# see docker/compose.dev.yaml and docker/README.md.
+
+FROM ros:humble
+
+# build-essential: the sim build (gcc/make). python3-pip: the dist install
+# and the CMake uplift below. Humble's apt CMake is 3.22, but
+# firmware/CMakeLists.txt requires >= 3.28, so CMake comes from the pip
+# wheel instead (static binary, no apt pinning games).
+RUN apt-get update \
+ && apt-get install -y --no-install-recommends build-essential python3-pip \
+ && rm -rf /var/lib/apt/lists/* \
+ && python3 -m pip --no-cache-dir install "cmake>=3.28,<4"
+
+WORKDIR /opt/arlobot
+COPY . /opt/arlobot/repo
+
+# 1. The sim binary (only the arlobot_sim target — the CTest suite has no
+#    business inside a deployment image).
+RUN cmake -S repo/firmware -B firmware-build \
+ && cmake --build firmware-build --target arlobot_sim -j"$(nproc)"
+
+# 2. The arlobot dist (bridge node, link client, `arlo` console).
+RUN python3 -m pip --no-cache-dir install ./repo/host
+
+# 3. arlobot_msgs (ament_cmake + rosidl) into the /opt/arlobot/install
+#    overlay, so `from arlobot_msgs.msg import Status` resolves after
+#    sourcing ARLBOT_SETUP.
+RUN . /opt/ros/humble/setup.sh \
+ && colcon build --packages-select arlobot_msgs --paths repo/ros \
+      --build-base /opt/arlobot/msgs-build --install-base /opt/arlobot/install
+
+# Path to the ROS overlay to source before bridge/msgs work, e.g.
+#   bash -lc '. $ARLBOT_SETUP && python3 -m arlobot.bridge.node --tcp sim:7000'
+ENV ARLBOT_SETUP=/opt/arlobot/install/setup.bash
+
+CMD ["bash"]

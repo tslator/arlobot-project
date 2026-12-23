@@ -10,7 +10,7 @@
 # bash. `set -o pipefail` is enabled where the shell supports it (bash/zsh)
 # and ignored on dash.
 #
-# Gate order (§3.3):
+# Gate order (§3.3 steps 1–7, plus the B3 image-build addition):
 #   1. spec.yaml audit + codegen regen-diff check  [REAL]
 #   2. psoc sync-check                               [REAL]
 #   3. cmake configure + build + ctest          [REAL]
@@ -18,6 +18,12 @@
 #   5. sim smoke                                [REAL]
 #   6. cal-capture headless acceptance          — SKIPPED (lands later)
 #   7. ruff + black --check + clang-format      [REAL]
+#   8. bridge image build (B3)                — SKIPPED without a Docker
+#                                                   daemon (design
+#                                                   ros-bridge-deployment §8:
+#                                                   the image build is part
+#                                                   of the gate; the pilot
+#                                                   sandbox has the CLI only)
 #
 # Toolchain policy:
 #   * cmake/ctest and clang-format: prefer the system binaries (real machines,
@@ -28,16 +34,16 @@
 #     back to system copies if no .venv exists.
 #
 # Usage (from anywhere):
-#   tools/ci.sh                 # all seven steps
+#   tools/ci.sh                 # all steps
 #   tools/ci.sh build test      # only the named steps (canonical order kept)
-# Step names: codegen sync-check build test sim cal format
+# Step names: codegen sync-check build test sim cal format docker
 set -eu
 set -o pipefail 2>/dev/null || :  # bash/zsh get pipefail; dash ignores it
 
 repo_root=$(cd "$(dirname "$0")/.." && pwd)
 cd "$repo_root"
 
-ALL_STEPS="codegen sync-check build test sim cal format"
+ALL_STEPS="codegen sync-check build test sim cal format docker"
 current_step="startup"
 on_exit() {
   status=$?
@@ -162,6 +168,20 @@ step_format() {
     -exec "$clang_format" --dry-run -Werror {} +
 }
 
+step_docker() {
+  # Step 8 — bridge image build (bead arlobot-mb9.3; design
+  # ros-bridge-deployment §8: the image build is part of the gate). Needs a
+  # reachable Docker daemon; environments with the CLI only (this sandbox,
+  # D11) print an explicit SKIP. The compose smoke
+  # (docker compose -f docker/compose.dev.yaml run --rm smoke) is the B3
+  # acceptance run on a daemon host — see docker/README.md.
+  if ! command -v docker >/dev/null 2>&1 || ! docker info >/dev/null 2>&1; then
+    skip docker "no Docker daemon reachable (CLI-only environment; see docker/README.md)"
+    return
+  fi
+  docker build -f docker/Dockerfile.bridge -t arlobot-bridge:dev .
+}
+
 # ---- runner ------------------------------------------------------------------
 
 requested="$ALL_STEPS"
@@ -198,6 +218,7 @@ for name in $ALL_STEPS; do
     sim)        step_sim ;;
     cal)        step_cal ;;
     format)     step_format ;;
+    docker)     step_docker ;;
   esac
 done
 

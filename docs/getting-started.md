@@ -2,8 +2,8 @@
 
 **Kind:** `derived-guide` · Derived from [specs/repo-plan-v0.md](specs/repo-plan-v0.md).
 **Status note:** the implementation tree (`firmware/`, `protocol/`, `host/`, `tools/`,
-`docker/`) is **planned, not yet created** — work starts at beads P0/V0. This guide
-describes the target workflow; commands become live as milestones land.
+`docker/`) lands milestone by milestone — M1–M3 (sim, cal/config, bridge + Docker) are
+in-tree; the PSoC adapter arrives with M4. Commands below go live as milestones land.
 
 ## What this project is
 
@@ -84,11 +84,13 @@ arlo --tcp 127.0.0.1:PORT mode PID && arlo --tcp 127.0.0.1:PORT cmd 0.1 0.0
 The sim is a superloop twin: TCP link port, file-backed NVRAM twin (2048 B), first-order
 plant with encoder quantization, watchdog thread with the same gating rule as PSoC.
 
-## ROS2 bridge (once M3 lands)
+## ROS2 bridge (M3)
 
-No native ROS needed: bridge tests run inside the `ros:humble` Docker image, and the
-dev compose (`docker/compose.dev.yaml`) runs sim + bridge together. The base `arlobot`
-install never requires `rclpy`.
+No native ROS needed: the bridge image and dev compose live in
+[`docker/`](../docker/README.md) — `docker compose -f docker/compose.dev.yaml up --build`
+runs sim + bridge together, and `... run --rm smoke` executes the B3 acceptance
+smoke (ROS `cmd_vel` → sim odom moves). Bridge contract tests T1–T10 run in-image
+(see `docker/README.md`). The base `arlobot` install never requires `rclpy`.
 
 ## Hard rules (learned the expensive way)
 
