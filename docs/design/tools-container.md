@@ -147,6 +147,15 @@ Two extra gate steps exist because the flaky `test_nvram` segfault (T15
   shared cache — ADR-0027 d.2) and runs ctest in it with
   `ASAN_OPTIONS=detect_leaks=0` and `UBSAN_OPTIONS=halt_on_error=1`.
   Leak gating belongs to the valgrind leg's scope split, not here.
+- **`make plt-scan`** (`tools/ci.sh build plt-scan`) — disassembles every
+  Unity test binary and recovers the constant byte count of each
+  `memcpy`/`memset`/`fread`/`fwrite` PLT call site (`tools/plt_scan.py`).
+  A stack-slot source whose constant length exceeds the slot's distance
+  below `%rbp` cannot fit — the T15 pattern (`buf[300]` handed to
+  `fwrite(buf, 1, NVM_SIZE)`). This is the static complement to the
+  valgrind leg: it flags definite over-reads at build time without
+  running the binaries. Skips with an explicit line where objdump is
+  absent.
 
 Unity test mains call `setvbuf(stdout, NULL, _IONBF, 0)` so a segfault no
 longer discards the whole buffered run log through the ctest pipe (the

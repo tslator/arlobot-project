@@ -5,7 +5,7 @@
 #
 # NOTE: recipe lines below must be indented with TABs, not spaces.
 
-.PHONY: ci container-ci test valgrind sanitize codegen sim sync-check cal format toolchain-manifest image bridge shell
+.PHONY: ci container-ci test valgrind plt-scan sanitize codegen sim sync-check cal format toolchain-manifest image bridge shell
 .DEFAULT_GOAL := ci
 
 ## ci: full §3.3 gate in the tools container (tools/make.sh)
@@ -23,6 +23,10 @@ test:
 ## valgrind: build + memcheck leg over the Unity test binaries
 valgrind:
 	./tools/make.sh valgrind
+
+## plt-scan: build + PLT over-read scan (T15 pattern) over the test binaries
+plt-scan:
+	./tools/make.sh plt-scan
 
 ## sanitize: ASan+UBSan tree build + ctest in the tools container
 sanitize:

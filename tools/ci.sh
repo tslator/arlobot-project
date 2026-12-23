@@ -32,6 +32,9 @@
 #                                                   libc-internal overruns
 #                                                   ASan cannot see)
 #  10. ASan+UBSan build + ctest                [REAL] (dedicated tree)
+#  11. PLT over-read scan over the test binaries [REAL] (static T15-pattern
+#                                                   check; skips without
+#                                                   objdump)
 #
 # Toolchain policy:
 #   * cmake/ctest and clang-format: prefer the system binaries (real machines,
@@ -55,7 +58,7 @@
 # Usage (from anywhere):
 #   tools/ci.sh                 # all steps
 #   tools/ci.sh build test      # only the named steps (canonical order kept)
-# Step names: codegen sync-check build test sim cal format docker valgrind sanitize
+# Step names: codegen sync-check build test sim cal format docker valgrind sanitize plt-scan
 # Environment: ARLBOT_BUILD_DIR, ARLBOT_TOOL_PREFERENCE (see policy above),
 #   ARLBOT_SANITIZE_BUILD_DIR (default "${ARLBOT_BUILD_DIR}-sanitize").
 set -eu
@@ -74,7 +77,7 @@ case "$tool_pref" in
     ;;
 esac
 
-ALL_STEPS="codegen sync-check build test sim cal format docker valgrind sanitize"
+ALL_STEPS="codegen sync-check build test sim cal format docker valgrind sanitize plt-scan"
 current_step="startup"
 on_exit() {
   status=$?
@@ -301,6 +304,40 @@ step_valgrind() {
   fi
 }
 
+step_plt_scan() {
+  # Step 11 — PLT over-read scan (bead arlobot-okk): disassemble every Unity
+  # test binary from the step-3 build and recover the constant byte-count of
+  # each memcpy/memset/fread/fwrite@plt call site. A stack-slot source whose
+  # constant length exceeds the slot's distance below %rbp cannot fit — the
+  # T15 pattern (buf[300] handed to fwrite(buf, 1, NVM_SIZE)). This is a
+  # static complement to the valgrind leg: it flags definite over-reads at
+  # build time without running the binaries. Needs objdump + the step-3
+  # build (tools/ci.sh build plt-scan).
+  if ! command -v objdump >/dev/null 2>&1; then
+    skip plt-scan "objdump not installed"
+    return
+  fi
+  python_bin=$(prefer_venv python)
+  found=0
+  listings=""
+  for exe in "$build_dir"/test_*; do
+    [ -f "$exe" ] && [ -x "$exe" ] || continue
+    found=1
+    name=$(basename "$exe")
+    objdump -d "$exe" > "/tmp/plt_$name.s"
+    listings="$listings /tmp/plt_$name.s"
+  done
+  if [ "$found" -eq 0 ]; then
+    echo "ERROR: no test binaries in $build_dir — run the build step first (tools/ci.sh build)" >&2
+    exit 1
+  fi
+  rc=0
+  # shellcheck disable=SC2086  # intentional word-split of the listing list
+  "$python_bin" tools/plt_scan.py $listings || rc=$?
+  rm -f /tmp/plt_test_*.s
+  return $rc
+}
+
 step_sanitize() {
   # Step 10 — ASan+UBSan leg (bead arlobot-n2x): a dedicated sanitizer
   # build tree; never shares a CMake cache with the plain build (ADR-0027
@@ -365,6 +402,7 @@ for name in $ALL_STEPS; do
     docker)     step_docker ;;
     valgrind)   step_valgrind ;;
     sanitize)   step_sanitize ;;
+    plt-scan)   step_plt_scan ;;
   esac
 done
 
