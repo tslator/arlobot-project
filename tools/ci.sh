@@ -12,7 +12,7 @@
 #
 # Gate order (§3.3):
 #   1. spec.yaml audit + codegen regen-diff check  [REAL]
-#   2. psoc sync-check            — SKIPPED (sync_psoc_sources.py lands in B1/D2)
+#   2. psoc sync-check                               [REAL]
 #   3. cmake configure + build + ctest          [REAL]
 #   4. pytest host/ + vector corpus self-check      [REAL]
 #   5. sim smoke                                [REAL]
@@ -80,7 +80,10 @@ step_codegen() {
 }
 
 step_sync_check() {
-  skip "psoc sync-check" "arrives in bead B1/D2: sync_psoc_sources.py --check"
+  # Manifest-driven PSoC source sync (repo-plan-v0 §3.2 / D2, bead
+  # arlobot-v1o.1): fail if the synced src/ tree drifted from the manifest.
+  python_bin=$(prefer_venv python)
+  "$python_bin" "$repo_root/tools/sync_psoc_sources.py" --check
 }
 
 step_build() {
