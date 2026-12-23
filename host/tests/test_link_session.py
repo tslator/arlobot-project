@@ -248,6 +248,38 @@ class TestCommand:
         assert transport.closed
 
 
+class TestPoll:
+    def test_poll_never_reads_with_a_zero_budget(self) -> None:
+        # Regression (arlobot-7gi): when the wall clock crossed the poll
+        # deadline between iterations, poll handed read(0.0) to the
+        # transport — a TCP socket then goes non-blocking and the
+        # resulting EAGAIN surfaced as spurious link loss under load.
+        status = codec.frame_encode(int(codec.MsgId.STATUS), 0, b"\x00" * 29)
+        budgets: list[float] = []
+
+        class DriftTransport:
+            """Every read returns one STATUS frame and records its budget."""
+
+            def read(self, timeout: float) -> bytes:
+                budgets.append(timeout)
+                return status
+
+            def write(self, data: bytes) -> None:
+                pass
+
+            def close(self) -> None:
+                pass
+
+        # Scripted clock (deadline base, flush, budget, feed, check …):
+        # the 0.05 deadline is reached exactly when the second read's
+        # budget is computed — the old race window that produced 0.0.
+        ticks = iter([0.0, 0.0, 0.0, 0.04, 0.049, 0.049, 0.05, 0.06, 0.06])
+        client = LinkClient(DriftTransport(), clock=lambda: next(ticks))
+        frames = client.poll(0.05)
+        assert [f.msg_id for f in frames] == [int(codec.MsgId.STATUS)] * 2
+        assert budgets and all(b > 0.0 for b in budgets)
+
+
 class TestReconnect:
     def test_backoff_schedule(self) -> None:
         delays = backoff_delays()

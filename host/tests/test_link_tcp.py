@@ -84,6 +84,23 @@ def test_read_timeout_is_not_link_loss(loopback_server) -> None:
     conn.close()
 
 
+def test_nonblocking_eagain_is_read_timeout(loopback_server) -> None:
+    # Regression (arlobot-7gi): a 0.0 read timeout puts the socket in
+    # non-blocking mode; the resulting EAGAIN means "no bytes yet" and
+    # must stay a ReadTimeout, never a spurious LinkLost.
+    port, srv = loopback_server
+    client = connect_client(port)
+    conn, _ = srv.accept()
+    with pytest.raises(ReadTimeout):
+        client.read(0.0)
+    # The link survives the would-block: data after it still reads.
+    wire = codec.frame_encode(int(codec.MsgId.PONG), 1, b"")
+    conn.sendall(wire)
+    assert client.read(2.0) == wire
+    client.close()
+    conn.close()
+
+
 def test_peer_close_is_link_lost(loopback_server) -> None:
     port, srv = loopback_server
     client = connect_client(port)

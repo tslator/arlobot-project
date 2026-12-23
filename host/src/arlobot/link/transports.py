@@ -138,6 +138,13 @@ class TcpTransport(Transport):
             data = self._sock.recv(4096)
         except TimeoutError as exc:
             raise ReadTimeout("tcp read timeout") from exc
+        except BlockingIOError as exc:
+            # EAGAIN: the socket is non-blocking (``settimeout(0.0)``) or
+            # reported readability spuriously, so there are simply no
+            # bytes yet — timeout semantics, not link loss. The session
+            # layer's frozen ACK budgets (protocol §3.2: 100 ms, 500 ms
+            # for the NVRAM-commit pair, ≤ 3 retries) govern the retry.
+            raise ReadTimeout("tcp read would block") from exc
         except OSError as exc:
             raise LinkLost(f"tcp read failed: {exc}") from exc
         if not data:

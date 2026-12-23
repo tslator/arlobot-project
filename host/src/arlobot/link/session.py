@@ -46,6 +46,10 @@ DEFAULT_HOST_ID = "arlobot-host-001"
 # §3.2: 500 ms ACK budget covers exactly these two NVRAM-commit commands.
 _SLOW_ACK_MSG_IDS = frozenset({codec.MsgId.CFG_SAVE, codec.MsgId.CAL_WRITE_TABLE})
 
+# Minimum per-read budget handed to the transport in ``poll`` (see the
+# floor comment there): keeps TCP sockets out of non-blocking mode.
+_MIN_READ_S = 0.001
+
 # ADR-0020 reconnect backoff: 0.5 s → 1 s → 2 s, capped at 5 s.
 BACKOFF_FIRST_S = 0.5
 BACKOFF_CAP_S = 5.0
@@ -172,8 +176,13 @@ class LinkClient:
         deadline = self._clock() + timeout
         while True:
             self._framer.flush_if_gap(self._clock())
+            # Floor the per-read budget: a 0.0 timeout would put a TCP
+            # socket in non-blocking mode, where a deadline crossed
+            # between iterations surfaces EAGAIN as spurious link loss
+            # under load (arlobot-7gi). 1 ms drains whatever is already
+            # buffered, which is all a past-deadline read can yield.
             try:
-                data = self._transport.read(max(0.0, deadline - self._clock()))
+                data = self._transport.read(max(_MIN_READ_S, deadline - self._clock()))
             except ReadTimeout:
                 break
             self._dispatch(self._framer.feed(data, self._clock()))
