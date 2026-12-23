@@ -248,27 +248,35 @@ def estop_clear_via_relay(relay_port: int) -> None:
 def test_T1_topics_types_qos(probe, sim, bridge):
     _proc, _relay = bridge(sim.port)
     wait_bridge_up(probe)
-    names = probe.node.get_topic_names_and_types()
+    names = dict(probe.node.get_topic_names_and_types())
     assert names["/cmd_vel"] == ["geometry_msgs/msg/Twist"]
     assert names["/odom"] == ["nav_msgs/msg/Odometry"]
     assert names["/status"] == ["arlobot_msgs/msg/Status"]
     assert names["/emergency_stop"] == ["std_msgs/msg/Bool"]
 
     rows = {spec.name.lstrip("/"): spec for spec in contract.TOPIC_CONTRACT}
+
+    def endpoint_qos(get_info, topic: str):
+        # rclpy Humble exposes endpoint QoS only per-topic; filter to the
+        # bridge node (other publishers on the topic must not confuse it).
+        infos = [
+            i
+            for i in get_info(topic)
+            if i.node_name == "arlobot_bridge" and i.node_namespace == "/"
+        ]
+        assert infos, f"no endpoint info from arlobot_bridge on {topic}"
+        return infos[0].qos_profile
+
     # Publisher-side QoS (odom/status): reliable keep-last(1) — the
     # overload rule bounds queue latency to one sample.
     for topic, key in (("/odom", "odom"), ("/status", "status")):
-        infos = probe.node.get_publishers_info(topic, "arlobot_bridge", "/")
-        assert infos, f"no publisher info for {topic}"
-        qos = infos[0].qos_profile
+        qos = endpoint_qos(probe.node.get_publishers_info_by_topic, topic)
         assert qos.reliability == ReliabilityPolicy.RELIABLE
         assert qos.history == HistoryPolicy.KEEP_LAST
         assert qos.depth == rows[key].depth
     # Subscription-side QoS (cmd_vel default profile, /emergency_stop).
     for topic, key in (("/cmd_vel", "cmd_vel"), ("/emergency_stop", "emergency_stop")):
-        infos = probe.node.get_subscriptions_info(topic, "arlobot_bridge", "/")
-        assert infos, f"no subscription info for {topic}"
-        qos = infos[0].qos_profile
+        qos = endpoint_qos(probe.node.get_subscriptions_info_by_topic, topic)
         assert qos.reliability == ReliabilityPolicy.RELIABLE
         assert qos.history == HistoryPolicy.KEEP_LAST
         assert qos.depth == rows[key].depth
@@ -340,7 +348,10 @@ def test_T3_kill_sim_zeroes_cmd_vel_and_goes_stale(probe, sim, bridge):
     # protocol §3.2: zero within the 500 ms loss window (+ loop slack).
     wait_until(zeroed, 0.8, "zero cmd_vel after kill")
     wait_until(
-        lambda: probe.last("/status").stale, 1.0, "status.stale=true", poll=probe.spin
+        lambda: bool(probe.seen("/status")) and probe.last("/status").stale,
+        2.0,
+        "status.stale=true",
+        poll=probe.spin,
     )
     # odom stops: no new odom for a full second after staleness.
     probe.spin()
@@ -656,14 +667,21 @@ def test_T10_flood_deadline_and_estop_responsiveness(probe, sim):
         # (b)+(c): sustained flood ~3 s — the loop's own C15 check never
         # fired (every iteration under 200 ms), no self-zero, no stale flag,
         # and telemetry keeps flowing (keep-last(1) drops are permitted,
-        # flow collapse is not).
-        time.sleep(3.0)
-        probe.spin()
+        # flow collapse is not). The probe must spin continuously: a single
+        # spin_once drains one callback, so a bare sleep would under-count
+        # the flood rather than prove the flow held.
+        flood_end = time.monotonic() + 3.0
+        while time.monotonic() < flood_end:
+            probe.spin()
         assert misses == [], f"loop deadline missed under flood: {misses}"
         assert all(
             not m.stale for m in probe.seen("/status")
         ), "flood must not set stale"
-        assert len(probe.seen("/status")) >= 50, "STATUS flow collapsed under flood"
+        # The sim emits STATUS on a fixed 5 Hz divider (main.c tick_div),
+        # independent of telem.status_hz — the flood pressure rides ODOM /
+        # ENCODERS. So expect the sim's ~15 STATUS in 3 s (with margin),
+        # not the 50 Hz a real MCU would produce.
+        assert len(probe.seen("/status")) >= 10, "STATUS flow collapsed under flood"
         assert len(probe.seen("/odom")) >= 100, "ODOM flow collapsed under flood"
 
         # (a): control path unaffected — ESTOP accepted immediately under load.

@@ -1026,7 +1026,7 @@ void test_t15_file_policy(void) {
     const char *err = NULL;
     struct stat st;
     char path[TEST_PATH_LEN];
-    uint8_t buf[300];
+    uint8_t buf[NVM_SIZE];
     unsigned i;
     snprintf(path, sizeof path, "/tmp/arlobot_nvram_policy_%u.bin", g_seq_no);
     unlink(path);
@@ -1051,7 +1051,7 @@ void test_t15_file_policy(void) {
     /* exact size: used as-is, planted bytes survive */
     unlink(path);
     fp = fopen(path, "wb");
-    for (i = 0; i < 300; i++) {
+    for (i = 0; i < NVM_SIZE; i++) {
         buf[i] = (uint8_t)(i ^ 0x5A);
     }
     fwrite(buf, 1, NVM_SIZE, fp);
