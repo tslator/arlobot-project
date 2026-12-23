@@ -1,0 +1,13 @@
+{
+  "version": 1,
+  "description": "PSoC source sync manifest (repo-plan-v0 §3.2, D2). tools/sync_psoc_sources.py copies each 'from' directory (repo-root-relative) into its 'to' directory (also repo-root-relative, always under this directory's src/). Hidden files (e.g. .gitkeep) are never synced. src/ is generated: edit sources at their 'from' locations, never in src/.",
+  "copies": [
+    { "from": "firmware/core", "to": "firmware/adapters/psoc5/src/core" },
+    { "from": "firmware/ports", "to": "firmware/adapters/psoc5/src/ports" },
+    { "from": "firmware/gen", "to": "firmware/adapters/psoc5/src/gen" },
+    {
+      "from": "firmware/adapters/psoc5/adapters",
+      "to": "firmware/adapters/psoc5/src/adapters"
+    }
+  ]
+}

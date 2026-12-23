@@ -1,0 +1,41 @@
+/* ports/nvm.h — minimal NVRAM port interface (nvram-blob-v0 §9).
+ *
+ * Header-only port (repo-plan §3.1: ports/ holds headers, adapters hold the
+ * implementations). All blob logic (header, CRC, state machines, commit
+ * algorithm) lives in the pure-C core (nvmcore, D epic) on top of exactly
+ * these three operations; adapters provide them per target:
+ *   - PSoC 5LP: EEPROM component (adapters/psoc5/adapters/nvm_eeprom.c)
+ *   - Linux sim: 2048 B backing file (adapters/sim/nvm_file.c)
+ * Identical format, identical tests on both.
+ *
+ * Geometry (nvram §2, datasheet A1): total size 2048 B, organized as 128
+ * rows of 16 B; the row is the write/erase granularity, and the erased
+ * state is 0x00 (PSoC 5LP factory/erased state).
+ */
+#ifndef ARLO_PORTS_NVM_H
+#define ARLO_PORTS_NVM_H
+
+#include <stdbool.h>
+#include <stdint.h>
+
+#define NVM_SIZE 2048U    /* total backing-store size in bytes */
+#define NVM_ROW_SIZE 16U  /* write/erase granularity in bytes */
+#define NVM_NUM_ROWS 128U /* NVM_SIZE / NVM_ROW_SIZE */
+
+/* Read len bytes at byte offset off (off + len <= NVM_SIZE). Returns false
+ * on out-of-bounds requests or an underlying I/O failure. */
+bool nvm_read(uint16_t off, uint8_t *buf, uint16_t len);
+
+/* Write full rows starting at row-aligned byte offset off (off %
+ * NVM_ROW_SIZE == 0, off + n_rows*NVM_ROW_SIZE <= NVM_SIZE). buf holds
+ * n_rows*NVM_ROW_SIZE bytes. Returns false on out-of-bounds/unaligned
+ * requests or an underlying I/O failure. */
+bool nvm_write_rows(uint16_t off, const uint8_t *buf, uint16_t n_rows);
+
+/* Erase full rows starting at row-aligned byte offset off: fills each row
+ * with 0x00 (the PSoC 5LP erased state). Same bounds rules as
+ * nvm_write_rows. Returns false on out-of-bounds/unaligned requests or an
+ * underlying I/O failure. */
+bool nvm_erase_rows(uint16_t off, uint16_t n_rows);
+
+#endif /* ARLO_PORTS_NVM_H */
