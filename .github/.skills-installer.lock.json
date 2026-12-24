@@ -1,0 +1,2275 @@
+{
+  "arch-acceptance-criteria": {
+    "files": {
+      "SKILL.md": "ed08f2c4b1f116e3918c7b806a171358fb892f3f1378fb98a0a2367feb142419"
+    },
+    "installed_at": "2026-12-24T15:46:12+00:00",
+    "source": "arch-skills/arch-acceptance-criteria"
+  },
+  "arch-accessible-diagrams": {
+    "files": {
+      "SKILL.md": "3d4fc2ec034ec2ed2de03bb6ccbba21538f9e7df1cd98c13eb276fdeabc220e0"
+    },
+    "installed_at": "2026-12-24T15:46:12+00:00",
+    "source": "arch-skills/arch-accessible-diagrams"
+  },
+  "arch-activity-diagrams": {
+    "files": {
+      "SKILL.md": "94c33a93ca4d22095e4fc7cfa62664e3d91e1129f4bb088a5e26e13a26857428"
+    },
+    "installed_at": "2026-12-24T15:46:12+00:00",
+    "source": "arch-skills/arch-activity-diagrams"
+  },
+  "arch-archimate-archi": {
+    "files": {
+      "SKILL.md": "abe4a6202f34956e81b4e41499ecb1cd8801ebcf95a85896974f0b80014cc286"
+    },
+    "installed_at": "2026-12-24T15:46:12+00:00",
+    "source": "arch-skills/arch-archimate-archi"
+  },
+  "arch-asset-licensing": {
+    "files": {
+      "SKILL.md": "5cae43340fd0f3d198ce28002d688a4d997a8f20bd65f22df6d6ad982fc099d7"
+    },
+    "installed_at": "2026-12-24T15:46:12+00:00",
+    "source": "arch-skills/arch-asset-licensing"
+  },
+  "arch-availability-recovery-views": {
+    "files": {
+      "SKILL.md": "eb2d9692e97612963f50242d169c7a23402b77c3bac7a862f355382492e651ce"
+    },
+    "installed_at": "2026-12-24T15:46:12+00:00",
+    "source": "arch-skills/arch-availability-recovery-views"
+  },
+  "arch-c4-component-views": {
+    "files": {
+      "SKILL.md": "21f8fa50f1a5c1783939e384875341f36ab5ce06cc6501330bb918fe1325af66"
+    },
+    "installed_at": "2026-12-24T15:46:12+00:00",
+    "source": "arch-skills/arch-c4-component-views"
+  },
+  "arch-c4-container-views": {
+    "files": {
+      "SKILL.md": "676a97d8780c26ed0b97ebce3f85359525db58ffac0fa3b74192b795c44a4ba9"
+    },
+    "installed_at": "2026-12-24T15:46:12+00:00",
+    "source": "arch-skills/arch-c4-container-views"
+  },
+  "arch-c4-landscape-context": {
+    "files": {
+      "SKILL.md": "47f5cb130b76c5dcb1db33e2d39eadd161be713ae2a6721ffc70d87fefb1d113"
+    },
+    "installed_at": "2026-12-24T15:46:12+00:00",
+    "source": "arch-skills/arch-c4-landscape-context"
+  },
+  "arch-c4-plantuml": {
+    "files": {
+      "SKILL.md": "8a40b492d8782c26a5f7b5788cf1e99d9abe3f1fe4d6a439d535655e4284862f"
+    },
+    "installed_at": "2026-12-24T15:46:12+00:00",
+    "source": "arch-skills/arch-c4-plantuml"
+  },
+  "arch-class-diagrams": {
+    "files": {
+      "SKILL.md": "b1f438785e5643f6518ed125dc58e37d6bd2abe5ccefe0dd539c3f84d0909394"
+    },
+    "installed_at": "2026-12-24T15:46:12+00:00",
+    "source": "arch-skills/arch-class-diagrams"
+  },
+  "arch-cloud-topology-views": {
+    "files": {
+      "SKILL.md": "98e9f424dd8b20c92aa207e0248226fa46cbb8dc4ef0226f0cab8e7701e83fc4"
+    },
+    "installed_at": "2026-12-24T15:46:12+00:00",
+    "source": "arch-skills/arch-cloud-topology-views"
+  },
+  "arch-component-interface-diagrams": {
+    "files": {
+      "SKILL.md": "3ed8fb96d417840cf0769adaa876b14d65e13b5d02c6348bc6e39bdd3344869c"
+    },
+    "installed_at": "2026-12-24T15:46:12+00:00",
+    "source": "arch-skills/arch-component-interface-diagrams"
+  },
+  "arch-composite-and-object-diagrams": {
+    "files": {
+      "SKILL.md": "8e369d9107a86fe29aeae9740d20c15293ba9f15a6d14ed868173a2736dd0381"
+    },
+    "installed_at": "2026-12-24T15:46:12+00:00",
+    "source": "arch-skills/arch-composite-and-object-diagrams"
+  },
+  "arch-concurrency-views": {
+    "files": {
+      "SKILL.md": "e420d155a8033c28dcedfc789940ef952b49c9a88901e2605cf36d356def974e"
+    },
+    "installed_at": "2026-12-24T15:46:12+00:00",
+    "source": "arch-skills/arch-concurrency-views"
+  },
+  "arch-current-future-state": {
+    "files": {
+      "SKILL.md": "8e77fd7a3db312d8be094159714751f95dfa65987d659295c667f3fb588abde3"
+    },
+    "installed_at": "2026-12-24T15:46:12+00:00",
+    "source": "arch-skills/arch-current-future-state"
+  },
+  "arch-d2": {
+    "files": {
+      "SKILL.md": "919617e43680f815b3c3691eb9d3e1a4e11a1ca8f6fee5f264483644a4e764f7"
+    },
+    "installed_at": "2026-12-24T15:46:12+00:00",
+    "source": "arch-skills/arch-d2"
+  },
+  "arch-data-flow-diagrams": {
+    "files": {
+      "SKILL.md": "906e058c2d6a945302c5d3fb1f05996c2a41a17f6f0d32a8576dbe0de58a9d0c"
+    },
+    "installed_at": "2026-12-24T15:46:12+00:00",
+    "source": "arch-skills/arch-data-flow-diagrams"
+  },
+  "arch-data-lineage-views": {
+    "files": {
+      "SKILL.md": "f31d6688345351d79621165d28e44abf54a7169456b0941fa89be0343cb8d0a5"
+    },
+    "installed_at": "2026-12-24T15:46:12+00:00",
+    "source": "arch-skills/arch-data-lineage-views"
+  },
+  "arch-diagram-docs-integration": {
+    "files": {
+      "SKILL.md": "9f59c17869f58d60a50046c8db66e12e4d064757c14f2d6a96c5e83efada5f0c"
+    },
+    "installed_at": "2026-12-24T15:46:12+00:00",
+    "source": "arch-skills/arch-diagram-docs-integration"
+  },
+  "arch-diagram-purpose": {
+    "files": {
+      "SKILL.md": "0d53176f8c63f591b597fe3c2a627f0c87ee0ace2cf290b026d84436fb3bb81f"
+    },
+    "installed_at": "2026-12-24T15:46:12+00:00",
+    "source": "arch-skills/arch-diagram-purpose"
+  },
+  "arch-diagram-source-control": {
+    "files": {
+      "SKILL.md": "3588bbc59b467231ee893133b35ca529b2c76de688a1f139dbd35714a346a4f4"
+    },
+    "installed_at": "2026-12-24T15:46:12+00:00",
+    "source": "arch-skills/arch-diagram-source-control"
+  },
+  "arch-diagram-workflow": {
+    "files": {
+      "SKILL.md": "9a9eda35e7f4fab10d885a48e27f7adb082a34c324b8f00a1dd8573d5702d784"
+    },
+    "installed_at": "2026-12-24T15:46:12+00:00",
+    "source": "arch-skills/arch-diagram-workflow"
+  },
+  "arch-diagrams-net": {
+    "files": {
+      "SKILL.md": "c4c1c97666d5e34be2cc6e8549fea2e07d809b132c8f239f0d333cf034581db7"
+    },
+    "installed_at": "2026-12-24T15:46:12+00:00",
+    "source": "arch-skills/arch-diagrams-net"
+  },
+  "arch-domain-context-maps": {
+    "files": {
+      "SKILL.md": "bd52b3d8aaa66433fe922a539f37f65754b4a6da437914875240b58c20c7cc31"
+    },
+    "installed_at": "2026-12-24T15:46:12+00:00",
+    "source": "arch-skills/arch-domain-context-maps"
+  },
+  "arch-domain-driven-design": {
+    "files": {
+      "SKILL.md": "53062ed4a36f58908875826a55cb863bec8044592a36cc09c0ba880aaa0d9a90"
+    },
+    "installed_at": "2026-12-24T15:46:12+00:00",
+    "source": "arch-skills/arch-domain-driven-design"
+  },
+  "arch-er-diagrams": {
+    "files": {
+      "SKILL.md": "805cc587a89510b978ea5c3a4ee7e399eec05ff52047892c72cbb884bb734c3c"
+    },
+    "installed_at": "2026-12-24T15:46:12+00:00",
+    "source": "arch-skills/arch-er-diagrams"
+  },
+  "arch-event-driven-views": {
+    "files": {
+      "SKILL.md": "311fe22b777252fda593187649fa87950f5e544855eecf4c7c190b47c4fd6fd4"
+    },
+    "installed_at": "2026-12-24T15:46:12+00:00",
+    "source": "arch-skills/arch-event-driven-views"
+  },
+  "arch-evidence-model": {
+    "files": {
+      "SKILL.md": "6b50e0809d088ead45f6e063129b7629e1741991bb9a40cdb9421ebbb923d89a"
+    },
+    "installed_at": "2026-12-24T15:46:12+00:00",
+    "source": "arch-skills/arch-evidence-model"
+  },
+  "arch-excalidraw": {
+    "files": {
+      "SKILL.md": "7ff1dcfd9202f1e943a2736f8025556806d0bbede5ca73bfe45a470f0256eb22"
+    },
+    "installed_at": "2026-12-24T15:46:12+00:00",
+    "source": "arch-skills/arch-excalidraw"
+  },
+  "arch-export-formats": {
+    "files": {
+      "SKILL.md": "c3fe83c2800f9448bff2fba552898b6758668c53345f3f51f5a3930b39735fa6"
+    },
+    "installed_at": "2026-12-24T15:46:12+00:00",
+    "source": "arch-skills/arch-export-formats"
+  },
+  "arch-generate-from-inputs": {
+    "files": {
+      "SKILL.md": "5db6f10f6b3e81bfa097c2ef0f48154f25c439d3a8d7dab513f0b233ef048531"
+    },
+    "installed_at": "2026-12-24T15:46:12+00:00",
+    "source": "arch-skills/arch-generate-from-inputs"
+  },
+  "arch-graphviz": {
+    "files": {
+      "SKILL.md": "926c45bf35218eacc53219ef3fc8a26e3b39e926846716c8b4073ed6b5b5f075"
+    },
+    "installed_at": "2026-12-24T15:46:12+00:00",
+    "source": "arch-skills/arch-graphviz"
+  },
+  "arch-hw-sw-allocation-views": {
+    "files": {
+      "SKILL.md": "38d41462539f7f54bb1559d607ab4ff11f76d71ae4650781b1db33e4badf971f"
+    },
+    "installed_at": "2026-12-24T15:46:12+00:00",
+    "source": "arch-skills/arch-hw-sw-allocation-views"
+  },
+  "arch-identity-flows": {
+    "files": {
+      "SKILL.md": "e426e72d3ea728e3cbb394e751fe569a875926e1c9b7c9fa06ee0883770a4828"
+    },
+    "installed_at": "2026-12-24T15:46:12+00:00",
+    "source": "arch-skills/arch-identity-flows"
+  },
+  "arch-kroki-renderer": {
+    "files": {
+      "SKILL.md": "1384743f8661f54a46d9350d5d2686fb90086d7ef4a70b685880aa678a96e37a"
+    },
+    "installed_at": "2026-12-24T15:46:12+00:00",
+    "source": "arch-skills/arch-kroki-renderer"
+  },
+  "arch-kubernetes-views": {
+    "files": {
+      "SKILL.md": "51d62c022bbc69ba490bb6bde07e4ed11cc738f3d3a80899de23885550cd4220"
+    },
+    "installed_at": "2026-12-24T15:46:12+00:00",
+    "source": "arch-skills/arch-kubernetes-views"
+  },
+  "arch-large-diagrams": {
+    "files": {
+      "SKILL.md": "f974d058c6c8a7f1421ac554aa5dd212b037bca92318c43576a6095bcc7d2dee"
+    },
+    "installed_at": "2026-12-24T15:46:12+00:00",
+    "source": "arch-skills/arch-large-diagrams"
+  },
+  "arch-layered-ports-adapters": {
+    "files": {
+      "SKILL.md": "16cc5fdd8f0afb7edbd4629b77989e62d8198b9e3d9626d37c906bd796769a53"
+    },
+    "installed_at": "2026-12-24T15:46:12+00:00",
+    "source": "arch-skills/arch-layered-ports-adapters"
+  },
+  "arch-layout-routing": {
+    "files": {
+      "SKILL.md": "551e56f1d1f8a091cd3a06d0493cc749aff52a25c1fd1c1978aca803b8a723db"
+    },
+    "installed_at": "2026-12-24T15:46:12+00:00",
+    "source": "arch-skills/arch-layout-routing"
+  },
+  "arch-mermaid-architecture": {
+    "files": {
+      "SKILL.md": "7aa7fcca02da0b1fe34acccb9ca1efe2cddd2ed12be10def9536d0817f29a643"
+    },
+    "installed_at": "2026-12-24T15:46:12+00:00",
+    "source": "arch-skills/arch-mermaid-architecture"
+  },
+  "arch-mermaid-design-diagrams": {
+    "files": {
+      "SKILL.md": "11aaae97093ed5c3a691892fa274af4e74e9b4b42bbb53c365bfa458ed8341dc"
+    },
+    "installed_at": "2026-12-24T15:46:12+00:00",
+    "source": "arch-skills/arch-mermaid-design-diagrams"
+  },
+  "arch-mermaid-flowcharts": {
+    "files": {
+      "SKILL.md": "9617cf1e25c31257379fea72c3bf63f66757450ac74f82d0e59b47930f990341"
+    },
+    "installed_at": "2026-12-24T15:46:12+00:00",
+    "source": "arch-skills/arch-mermaid-flowcharts"
+  },
+  "arch-mermaid-host-compatibility": {
+    "files": {
+      "SKILL.md": "ac459a616a03cfaecfff05ef08a63d78485976155540b760182e1b10261d5e61"
+    },
+    "installed_at": "2026-12-24T15:46:12+00:00",
+    "source": "arch-skills/arch-mermaid-host-compatibility"
+  },
+  "arch-mermaid-rendering": {
+    "files": {
+      "SKILL.md": "457b9de3e5af017d920a3a5b1bb472a8a05176f4cf20234de61438dc9ce9ce39"
+    },
+    "installed_at": "2026-12-24T15:46:12+00:00",
+    "source": "arch-skills/arch-mermaid-rendering"
+  },
+  "arch-network-trust-zones": {
+    "files": {
+      "SKILL.md": "ec3b056b856e18080d7998b4c298eed79aacb400c2cd46f7c732095d07dfd22a"
+    },
+    "installed_at": "2026-12-24T15:46:12+00:00",
+    "source": "arch-skills/arch-network-trust-zones"
+  },
+  "arch-offline-rendering": {
+    "files": {
+      "SKILL.md": "5d68039741736129da47b3f66476c17de9bfe2053e79d730139de43c37b182d2"
+    },
+    "installed_at": "2026-12-24T15:46:12+00:00",
+    "source": "arch-skills/arch-offline-rendering"
+  },
+  "arch-package-diagrams": {
+    "files": {
+      "SKILL.md": "cc1d1781db5c7d27a4d4f00faa36c0a030d4c9130ee01f37a575a35d97a868a7"
+    },
+    "installed_at": "2026-12-24T15:46:12+00:00",
+    "source": "arch-skills/arch-package-diagrams"
+  },
+  "arch-persistence-replication-views": {
+    "files": {
+      "SKILL.md": "9a61a499593d219dc24e3fb13bb9bdea7ed64bf816eb59f105822be7af2eb414"
+    },
+    "installed_at": "2026-12-24T15:46:12+00:00",
+    "source": "arch-skills/arch-persistence-replication-views"
+  },
+  "arch-physical-schema-diagrams": {
+    "files": {
+      "SKILL.md": "7b64cf44e675da7fcc64ed0d8193a06071fbbfc147cdc45f75886c71b826e00e"
+    },
+    "installed_at": "2026-12-24T15:46:12+00:00",
+    "source": "arch-skills/arch-physical-schema-diagrams"
+  },
+  "arch-plantuml": {
+    "files": {
+      "SKILL.md": "881f9636357a2cb9a0b0775352ab851a2805eb7b7fa7e18fa6c9f9b2957da9ab"
+    },
+    "installed_at": "2026-12-24T15:46:12+00:00",
+    "source": "arch-skills/arch-plantuml"
+  },
+  "arch-ports-adapters": {
+    "files": {
+      "SKILL.md": "f0105deaca3d37ccd7eaa776efbb3e6a3cafe6bf7f5e1c99f35ec793911c0c94"
+    },
+    "installed_at": "2026-12-24T15:46:12+00:00",
+    "source": "arch-skills/arch-ports-adapters"
+  },
+  "arch-protocol-views": {
+    "files": {
+      "SKILL.md": "cceb5e12039b739c2e0fdb464fa330ac5862ceba5aa30540ff866e24e31419f6"
+    },
+    "installed_at": "2026-12-24T15:46:12+00:00",
+    "source": "arch-skills/arch-protocol-views"
+  },
+  "arch-render-automation": {
+    "files": {
+      "SKILL.md": "8981f82c7659a19cb8accdab71cb7c38173bf29672ab99717503bff672d6ff21"
+    },
+    "installed_at": "2026-12-24T15:46:12+00:00",
+    "source": "arch-skills/arch-render-automation"
+  },
+  "arch-render-diagnostics": {
+    "files": {
+      "SKILL.md": "3044f628540d00873be94f5a446083941c76006a25056b9eaedb689e7d3b7c01"
+    },
+    "installed_at": "2026-12-24T15:46:12+00:00",
+    "source": "arch-skills/arch-render-diagnostics"
+  },
+  "arch-reproducible-rendering": {
+    "files": {
+      "SKILL.md": "ef3ccff914615a61524d7a96699a9a2a9d5d94433d8bd0507cf6152bcf6d7bba"
+    },
+    "installed_at": "2026-12-24T15:46:12+00:00",
+    "source": "arch-skills/arch-reproducible-rendering"
+  },
+  "arch-resilience-views": {
+    "files": {
+      "SKILL.md": "9b8693754959043f0e094ca75aea887ff561692b4533b71749db99bd7539ede6"
+    },
+    "installed_at": "2026-12-24T15:46:12+00:00",
+    "source": "arch-skills/arch-resilience-views"
+  },
+  "arch-review-assumptions": {
+    "files": {
+      "SKILL.md": "7a783e973d394dddebd32221c5630ade399321b020cc957187f91f2fc31b1345"
+    },
+    "installed_at": "2026-12-24T15:46:12+00:00",
+    "source": "arch-skills/arch-review-assumptions"
+  },
+  "arch-ripple-effects-rollout": {
+    "files": {
+      "SKILL.md": "edc7b8c62fc57a5fcb40b406796f68a58034b931269c0be1f7a766441937cfc2"
+    },
+    "installed_at": "2026-12-24T15:46:12+00:00",
+    "source": "arch-skills/arch-ripple-effects-rollout"
+  },
+  "arch-saga-views": {
+    "files": {
+      "SKILL.md": "b9aeab17c950dc84dc25269bf43483c0dbe097363541c30ab2bc53c0caef07e4"
+    },
+    "installed_at": "2026-12-24T15:46:12+00:00",
+    "source": "arch-skills/arch-saga-views"
+  },
+  "arch-sensitive-data-overlays": {
+    "files": {
+      "SKILL.md": "e8cb7b8812d451426a4138f34a1b645523575ab48f610c1814f0bc3b251eeda5"
+    },
+    "installed_at": "2026-12-24T15:46:12+00:00",
+    "source": "arch-skills/arch-sensitive-data-overlays"
+  },
+  "arch-sequence-diagrams": {
+    "files": {
+      "SKILL.md": "578f311126d7ff768b82bd0c53e8c381e4c70375494e28253f261c21a6c687fc"
+    },
+    "installed_at": "2026-12-24T15:46:12+00:00",
+    "source": "arch-skills/arch-sequence-diagrams"
+  },
+  "arch-service-api-views": {
+    "files": {
+      "SKILL.md": "a65f1b0ffa2142fdad7178a1d7ab262771cb3c1dd7b1aa7232db538bfc02d9df"
+    },
+    "installed_at": "2026-12-24T15:46:12+00:00",
+    "source": "arch-skills/arch-service-api-views"
+  },
+  "arch-software-design-interview": {
+    "files": {
+      "SKILL.md": "6247e5331e57773bfddf9020e4fb1afc7a6b1c22339ce1d01405198964178ddd"
+    },
+    "installed_at": "2026-12-24T15:46:12+00:00",
+    "source": "arch-skills/arch-software-design-interview"
+  },
+  "arch-state-machine-diagrams": {
+    "files": {
+      "SKILL.md": "ea111de8c931815480ed0376694cbc840746e1c87e51123d4cbeb6dfa8dc507b"
+    },
+    "installed_at": "2026-12-24T15:46:12+00:00",
+    "source": "arch-skills/arch-state-machine-diagrams"
+  },
+  "arch-task-interrupt-views": {
+    "files": {
+      "SKILL.md": "adb281e4ec0faa1e39b005351346b3a2334ce2dc54b35a751b11c2b4f8262942"
+    },
+    "installed_at": "2026-12-24T15:46:12+00:00",
+    "source": "arch-skills/arch-task-interrupt-views"
+  },
+  "arch-templates-style-libs": {
+    "files": {
+      "SKILL.md": "703a341d5ba1e9c24573403e0fb6f4d248d40c4f0132f7c8b9f359dc7d21b6dd"
+    },
+    "installed_at": "2026-12-24T15:46:12+00:00",
+    "source": "arch-skills/arch-templates-style-libs"
+  },
+  "arch-threat-model-dfd": {
+    "files": {
+      "SKILL.md": "a1ba6ce374363cb8deb119885c01bb58e4e0ef55e8053ff267045e237432e2cc"
+    },
+    "installed_at": "2026-12-24T15:46:12+00:00",
+    "source": "arch-skills/arch-threat-model-dfd"
+  },
+  "arch-timing-lifecycle-views": {
+    "files": {
+      "SKILL.md": "67430f9480ef8799133b3238b33982b9ab127fd50c6e78cce328caf7a380dd59"
+    },
+    "installed_at": "2026-12-24T15:46:12+00:00",
+    "source": "arch-skills/arch-timing-lifecycle-views"
+  },
+  "arch-tooling-selection": {
+    "files": {
+      "SKILL.md": "02bf0e780d846491b74bd7f02b272e4fc5f62dcb3ca1f2e520971a605e21e51c"
+    },
+    "installed_at": "2026-12-24T15:46:12+00:00",
+    "source": "arch-skills/arch-tooling-selection"
+  },
+  "arch-translate-diagram-tech": {
+    "files": {
+      "SKILL.md": "22b6d66d8fb306fb2b180188661db056c331d9f9bcca4187f5d86e8579372615"
+    },
+    "installed_at": "2026-12-24T15:46:12+00:00",
+    "source": "arch-skills/arch-translate-diagram-tech"
+  },
+  "arch-uml-deployment-views": {
+    "files": {
+      "SKILL.md": "681b1ea4ba21305d3c14071955c34ca41689a7ea2c0c71e5e3bae35fb4bde318"
+    },
+    "installed_at": "2026-12-24T15:46:12+00:00",
+    "source": "arch-skills/arch-uml-deployment-views"
+  },
+  "arch-umlet-authoring": {
+    "files": {
+      "SKILL.md": "07deb47be1622421a688aa09e518a857850ba849c884426229635ed2ef6fe682"
+    },
+    "installed_at": "2026-12-24T15:46:12+00:00",
+    "source": "arch-skills/arch-umlet-authoring"
+  },
+  "arch-umlet-rendering": {
+    "files": {
+      "SKILL.md": "5aa3a4038acc2b22e7ddfe2d6e986bae087f6d3e9228d212d872f7f2ebd326a3"
+    },
+    "installed_at": "2026-12-24T15:46:12+00:00",
+    "source": "arch-skills/arch-umlet-rendering"
+  },
+  "arch-use-case-diagrams": {
+    "files": {
+      "SKILL.md": "60a268ec4711b2838829e94f71687ebe8faddea259337c97c025da163d194030"
+    },
+    "installed_at": "2026-12-24T15:46:12+00:00",
+    "source": "arch-skills/arch-use-case-diagrams"
+  },
+  "arch-validate-cross-view": {
+    "files": {
+      "SKILL.md": "24378318097d29437d0a3b6b00ce23122a45583cbeecb0fd35c58e4693cb1868"
+    },
+    "installed_at": "2026-12-24T15:46:12+00:00",
+    "source": "arch-skills/arch-validate-cross-view"
+  },
+  "arch-validate-implementation-evidence": {
+    "files": {
+      "SKILL.md": "b907a0b98221ef79601ccd31cb0470422759c234728da66ff0463f07eb4545e1"
+    },
+    "installed_at": "2026-12-24T15:46:12+00:00",
+    "source": "arch-skills/arch-validate-implementation-evidence"
+  },
+  "arch-validate-notation-semantics": {
+    "files": {
+      "SKILL.md": "03841357deb47c5636cd0669bf555070ec6fda27b9331bf5ba0df489b712a513"
+    },
+    "installed_at": "2026-12-24T15:46:12+00:00",
+    "source": "arch-skills/arch-validate-notation-semantics"
+  },
+  "arch-validate-syntax-rendering": {
+    "files": {
+      "SKILL.md": "c5b2b672cfdc5be0f2c3e2c30fb00af6cb61362c03ec332aa0c9815db7497e2d"
+    },
+    "installed_at": "2026-12-24T15:46:12+00:00",
+    "source": "arch-skills/arch-validate-syntax-rendering"
+  },
+  "arch-viewpoints": {
+    "files": {
+      "SKILL.md": "719e87cff58d57bbb3d08ff23dac8447254db544215e86c974dce5585e5383a2"
+    },
+    "installed_at": "2026-12-24T15:46:12+00:00",
+    "source": "arch-skills/arch-viewpoints"
+  },
+  "arch-visual-conventions": {
+    "files": {
+      "SKILL.md": "df053e50a1043430f64fadc4c766a936832a9daeb49f3f38ef0bc176e147efc7"
+    },
+    "installed_at": "2026-12-24T15:46:12+00:00",
+    "source": "arch-skills/arch-visual-conventions"
+  },
+  "arch-work-planning-estimation": {
+    "files": {
+      "SKILL.md": "b0d4a2fc3b8026431525ac9e4cc700470e60ee89249f8491e8e7bfae115bda82"
+    },
+    "installed_at": "2026-12-24T15:46:12+00:00",
+    "source": "arch-skills/arch-work-planning-estimation"
+  },
+  "c-api-design": {
+    "files": {
+      "SKILL.md": "a248dee297a2a4094670ea2833cea1e8f8740212e6904e4af92ed6d948bff364"
+    },
+    "installed_at": "2026-12-24T15:46:12+00:00",
+    "source": "c-skills/c-api-design"
+  },
+  "c-autotools-legacy": {
+    "files": {
+      "SKILL.md": "eacb4a975f99f3522637ede41f8f49b5a3846519a7def756b74e40b7c708d978"
+    },
+    "installed_at": "2026-12-24T15:46:12+00:00",
+    "source": "c-skills/c-autotools-legacy"
+  },
+  "c-bare-metal-scheduling": {
+    "files": {
+      "SKILL.md": "e12182986d3bbaa39d5d38d8a89ee9f84a77612ebfb3ffdfa29c721beb404aea"
+    },
+    "installed_at": "2026-12-24T15:46:12+00:00",
+    "source": "c-skills/c-bare-metal-scheduling"
+  },
+  "c-benchmarking": {
+    "files": {
+      "SKILL.md": "a9cd5e339c8cd1e71afb7639a852e513fb00575e621bd3a908d14b22668e5e3f"
+    },
+    "installed_at": "2026-12-24T15:46:12+00:00",
+    "source": "c-skills/c-benchmarking"
+  },
+  "c-binary-hardening": {
+    "files": {
+      "SKILL.md": "623daa21675a78f7f5e5b87fdef262e52ebe1864f961a09f548644668d1ebb6f"
+    },
+    "installed_at": "2026-12-24T15:46:12+00:00",
+    "source": "c-skills/c-binary-hardening"
+  },
+  "c-bootloaders-and-firmware-update": {
+    "files": {
+      "SKILL.md": "c255d822b56715c35521a3dc618a14cd6de31504d168729746b80d14b12d7157"
+    },
+    "installed_at": "2026-12-24T15:46:12+00:00",
+    "source": "c-skills/c-bootloaders-and-firmware-update"
+  },
+  "c-build-system-selection": {
+    "files": {
+      "SKILL.md": "a635ca1c9aa2de8e5080f8a915ed00c481f972e23ef9b51a10574cfe75f2bfa0"
+    },
+    "installed_at": "2026-12-24T15:46:12+00:00",
+    "source": "c-skills/c-build-system-selection"
+  },
+  "c-ci-cd": {
+    "files": {
+      "SKILL.md": "38170de21e219a00f181dd0772a28737e232dab6ecc90a117a9a7a5d2bfc083e"
+    },
+    "installed_at": "2026-12-24T15:46:12+00:00",
+    "source": "c-skills/c-ci-cd"
+  },
+  "c-cmake": {
+    "files": {
+      "SKILL.md": "58026f13e0c7d0279d37aa6703168db8881459f498f6b3f58d9ba3bb05b82fb6"
+    },
+    "installed_at": "2026-12-24T15:46:12+00:00",
+    "source": "c-skills/c-cmake"
+  },
+  "c-code-coverage": {
+    "files": {
+      "SKILL.md": "fe663e9674623861c930116637e9718c2c2cf35900b46c2e1ac67f63daf804ea"
+    },
+    "installed_at": "2026-12-24T15:46:12+00:00",
+    "source": "c-skills/c-code-coverage"
+  },
+  "c-code-organization": {
+    "files": {
+      "SKILL.md": "5b9452e7bd48667e5f8845215991be8e58e7408241d0377edf063c27307fe795"
+    },
+    "installed_at": "2026-12-24T15:46:12+00:00",
+    "source": "c-skills/c-code-organization"
+  },
+  "c-code-review": {
+    "files": {
+      "SKILL.md": "0f98c53b874f4e0581d664fa14e8441432c89ba2e3c4a9752272213b02031223"
+    },
+    "installed_at": "2026-12-24T15:46:12+00:00",
+    "source": "c-skills/c-code-review"
+  },
+  "c-coding-standards": {
+    "files": {
+      "SKILL.md": "5b078fab51f49bd23c37e7c73060c5bbc2c9fe837c9ce77c9e01d3dd3ca9f0b3"
+    },
+    "installed_at": "2026-12-24T15:46:12+00:00",
+    "source": "c-skills/c-coding-standards"
+  },
+  "c-comment-authoring": {
+    "files": {
+      "SKILL.md": "eaa7afa7c5afb50860b888c21eee0403e33fa63db41815b1e17a4d2b38811264"
+    },
+    "installed_at": "2026-12-24T15:46:12+00:00",
+    "source": "c-skills/c-comment-authoring"
+  },
+  "c-comment-cleanup": {
+    "files": {
+      "SKILL.md": "2cc4e37883f713d55042e1f5095af6129e29957d85b7ff7e4ffa42766dcccbf6"
+    },
+    "installed_at": "2026-12-24T15:46:12+00:00",
+    "source": "c-skills/c-comment-cleanup"
+  },
+  "c-compiler-linker-usage": {
+    "files": {
+      "SKILL.md": "394d822232ea2b47f11b1fd17ab5b064edc1fd25a2642504e2fd386636ce25a5"
+    },
+    "installed_at": "2026-12-24T15:46:12+00:00",
+    "source": "c-skills/c-compiler-linker-usage"
+  },
+  "c-concurrency-and-atomics": {
+    "files": {
+      "SKILL.md": "df3ea2e6a17f1182cdf4c84c129fe225b9798b8da074f667359af73fe77d7cc5"
+    },
+    "installed_at": "2026-12-24T15:46:12+00:00",
+    "source": "c-skills/c-concurrency-and-atomics"
+  },
+  "c-constrained-network-protocols": {
+    "files": {
+      "SKILL.md": "7afca64fef682188628e96d0ae40eaa551cc74cd5eee36cb7c60be216a6a2deb"
+    },
+    "installed_at": "2026-12-24T15:46:12+00:00",
+    "source": "c-skills/c-constrained-network-protocols"
+  },
+  "c-cross-compilation": {
+    "files": {
+      "SKILL.md": "ed11e52febdb11dd1cfcc3115808f99dde018cbe9c91aa062ce579d5933b07fc"
+    },
+    "installed_at": "2026-12-24T15:46:12+00:00",
+    "source": "c-skills/c-cross-compilation"
+  },
+  "c-crypto-usage": {
+    "files": {
+      "SKILL.md": "c0921dd89f462e84ea43c041aedc5d96a46c7149aed9d574eb48391bd3497622"
+    },
+    "installed_at": "2026-12-24T15:46:12+00:00",
+    "source": "c-skills/c-crypto-usage"
+  },
+  "c-data-structures": {
+    "files": {
+      "SKILL.md": "d0787ea8e7aeaffc584c25335c6fcd9e0c9162053def7ec47e8a46ae5bd60d9e"
+    },
+    "installed_at": "2026-12-24T15:46:12+00:00",
+    "source": "c-skills/c-data-structures"
+  },
+  "c-debugging": {
+    "files": {
+      "SKILL.md": "6ca2382e747bd2661622e9c38e8d0cfa931acd0f1adfd14b2da188bd70a0027e"
+    },
+    "installed_at": "2026-12-24T15:46:12+00:00",
+    "source": "c-skills/c-debugging"
+  },
+  "c-dependency-management": {
+    "files": {
+      "SKILL.md": "adb13a10b813222b2a3e069a8ffcb83fb47a627833dd6719b1ec7498b4b19522"
+    },
+    "installed_at": "2026-12-24T15:46:12+00:00",
+    "source": "c-skills/c-dependency-management"
+  },
+  "c-design-patterns": {
+    "files": {
+      "SKILL.md": "4c7e8dd62f4642b52bb66aad8a2a58e16f672842d9024c10b9ec3d50d34c54d0"
+    },
+    "installed_at": "2026-12-24T15:46:12+00:00",
+    "source": "c-skills/c-design-patterns"
+  },
+  "c-device-access-userspace": {
+    "files": {
+      "SKILL.md": "af1a128172c6628f2c0457676a5899c01c4a4b8209a4555514a6597bed1b88d7"
+    },
+    "installed_at": "2026-12-24T15:46:12+00:00",
+    "source": "c-skills/c-device-access-userspace"
+  },
+  "c-documentation": {
+    "files": {
+      "SKILL.md": "736d2218628ca4fe73e67c907d649fe51f293718102996ab061e0d32abd80eba"
+    },
+    "installed_at": "2026-12-24T15:46:12+00:00",
+    "source": "c-skills/c-documentation"
+  },
+  "c-dynamic-loading-plugins": {
+    "files": {
+      "SKILL.md": "17474ee04c902cf25c6826a197aac1eccb4168a5586bb69d51127a6faad557ff"
+    },
+    "installed_at": "2026-12-24T15:46:12+00:00",
+    "source": "c-skills/c-dynamic-loading-plugins"
+  },
+  "c-ebpf-programs": {
+    "files": {
+      "SKILL.md": "ca5bd02898743d01ec089e3a2e30c5dd8f8d606e480d95599135eee8a73bb70c"
+    },
+    "installed_at": "2026-12-24T15:46:12+00:00",
+    "source": "c-skills/c-ebpf-programs"
+  },
+  "c-embedded-debugging": {
+    "files": {
+      "SKILL.md": "4a4d25ca5b51ebc302f474ec7856164de051396fb948f6104958cbdfef371696"
+    },
+    "installed_at": "2026-12-24T15:46:12+00:00",
+    "source": "c-skills/c-embedded-debugging"
+  },
+  "c-embedded-fieldbus-serial": {
+    "files": {
+      "SKILL.md": "881b628151a67ebc4069094aa49db54b5580c2525bc51cddac25595e0843d0b8"
+    },
+    "installed_at": "2026-12-24T15:46:12+00:00",
+    "source": "c-skills/c-embedded-fieldbus-serial"
+  },
+  "c-embedded-interrupts-and-dma": {
+    "files": {
+      "SKILL.md": "ad430941e2cdf25122c6dc2d657ceb003a6b0da580722cb88304c52df87d9119"
+    },
+    "installed_at": "2026-12-24T15:46:12+00:00",
+    "source": "c-skills/c-embedded-interrupts-and-dma"
+  },
+  "c-embedded-linux-integration": {
+    "files": {
+      "SKILL.md": "f2ae00acc9e9de3f5f447ea29b90975e9e14af4c084ff7f3712e78334f59fca0"
+    },
+    "installed_at": "2026-12-24T15:46:12+00:00",
+    "source": "c-skills/c-embedded-linux-integration"
+  },
+  "c-embedded-project-setup": {
+    "files": {
+      "SKILL.md": "beb35d5f0f3f193b99247a909c99e564da6d5954852d8a421b50369a27c5d5c2"
+    },
+    "installed_at": "2026-12-24T15:46:12+00:00",
+    "source": "c-skills/c-embedded-project-setup"
+  },
+  "c-embedded-testing": {
+    "files": {
+      "SKILL.md": "d2b4f6f3bf15f087eb22d1341c734f9acf70b85c165a9f754694d4061eb0f6de"
+    },
+    "installed_at": "2026-12-24T15:46:12+00:00",
+    "source": "c-skills/c-embedded-testing"
+  },
+  "c-embedded-usb": {
+    "files": {
+      "SKILL.md": "83b93a2d466fe45d8da0a6993f496ae6d4d31e9e379383d3cc5e57f2165313fb"
+    },
+    "installed_at": "2026-12-24T15:46:12+00:00",
+    "source": "c-skills/c-embedded-usb"
+  },
+  "c-error-handling": {
+    "files": {
+      "SKILL.md": "11800de4814b183c6c1c870c9e437ba954d324527363a95e399605ecf5972cba"
+    },
+    "installed_at": "2026-12-24T15:46:12+00:00",
+    "source": "c-skills/c-error-handling"
+  },
+  "c-event-driven-io": {
+    "files": {
+      "SKILL.md": "b80848d06b57cf18d56d9822d87b9a10930e5efda1a5651189c8f6253cf488cc"
+    },
+    "installed_at": "2026-12-24T15:46:12+00:00",
+    "source": "c-skills/c-event-driven-io"
+  },
+  "c-file-and-stream-io": {
+    "files": {
+      "SKILL.md": "10c5a7d8876d3b053717ca67cc82029c37e45814b580e09d840f061355798fdd"
+    },
+    "installed_at": "2026-12-24T15:46:12+00:00",
+    "source": "c-skills/c-file-and-stream-io"
+  },
+  "c-formatting-and-linting": {
+    "files": {
+      "SKILL.md": "2b70790fd9ad14348b50188ce90f0bfcffb33265807ebcef8e448c1b31a85cf9"
+    },
+    "installed_at": "2026-12-24T15:46:12+00:00",
+    "source": "c-skills/c-formatting-and-linting"
+  },
+  "c-functional-safety": {
+    "files": {
+      "SKILL.md": "a7b8da6358587136e13b6244a1346563690a5831aa062c3e6e9b0b68be2959b8"
+    },
+    "installed_at": "2026-12-24T15:46:12+00:00",
+    "source": "c-skills/c-functional-safety"
+  },
+  "c-fuzz-testing": {
+    "files": {
+      "SKILL.md": "ab9d0c929b4cc906bc8996344ccbcb9ec0c37351b278376bf2dc2656711dcbe8"
+    },
+    "installed_at": "2026-12-24T15:46:12+00:00",
+    "source": "c-skills/c-fuzz-testing"
+  },
+  "c-integration-testing": {
+    "files": {
+      "SKILL.md": "dc32ecfde0f4443067cc75815efcde10d24d622a80f6ebc14fb34a2cbed08201"
+    },
+    "installed_at": "2026-12-24T15:46:12+00:00",
+    "source": "c-skills/c-integration-testing"
+  },
+  "c-inter-process-communication": {
+    "files": {
+      "SKILL.md": "40f4f44f56c8a758f03189d579af35a6666e27f0c5060c519e40432f560f3638"
+    },
+    "installed_at": "2026-12-24T15:46:12+00:00",
+    "source": "c-skills/c-inter-process-communication"
+  },
+  "c-kernel-build-and-configuration": {
+    "files": {
+      "SKILL.md": "2f87328ff4e3de14bd9b70ef726af5ebefbabd2fb32047de4cdc72120fc06d72"
+    },
+    "installed_at": "2026-12-24T15:46:12+00:00",
+    "source": "c-skills/c-kernel-build-and-configuration"
+  },
+  "c-kernel-bus-drivers": {
+    "files": {
+      "SKILL.md": "62520588908185c135e5f2c5fc03db0ce4929071744270c19eed8596ef7bda71"
+    },
+    "installed_at": "2026-12-24T15:46:12+00:00",
+    "source": "c-skills/c-kernel-bus-drivers"
+  },
+  "c-kernel-char-devices": {
+    "files": {
+      "SKILL.md": "6122f695424a1c36fe87e3cc5d6d5d3fe86594aac260fbacc79c966b235b6ced"
+    },
+    "installed_at": "2026-12-24T15:46:12+00:00",
+    "source": "c-skills/c-kernel-char-devices"
+  },
+  "c-kernel-contribution-workflow": {
+    "files": {
+      "SKILL.md": "5ff30f7aca522fed589b42bca532dd5a656d48a42166b44dc9acd1321c77ed2c"
+    },
+    "installed_at": "2026-12-24T15:46:12+00:00",
+    "source": "c-skills/c-kernel-contribution-workflow"
+  },
+  "c-kernel-debugging-tracing": {
+    "files": {
+      "SKILL.md": "d0754f929028ffb677e021971c830868e680796736d51f55b8110b9b45f0c9c2"
+    },
+    "installed_at": "2026-12-24T15:46:12+00:00",
+    "source": "c-skills/c-kernel-debugging-tracing"
+  },
+  "c-kernel-interrupts-and-deferred-work": {
+    "files": {
+      "SKILL.md": "a4a9ee92b84fd70428cac0a4cff897c4471d9ed1a54f1b1e82446b49b831ba5c"
+    },
+    "installed_at": "2026-12-24T15:46:12+00:00",
+    "source": "c-skills/c-kernel-interrupts-and-deferred-work"
+  },
+  "c-kernel-memory-and-dma": {
+    "files": {
+      "SKILL.md": "ec9dbcbb4b3b3234ff3f90b8627fe9d34bb5b48138f607fda766128fb3c80cb2"
+    },
+    "installed_at": "2026-12-24T15:46:12+00:00",
+    "source": "c-skills/c-kernel-memory-and-dma"
+  },
+  "c-kernel-module-basics": {
+    "files": {
+      "SKILL.md": "3f0a1e98d4177eae273b4bb05510000a1d0117742faf64b30b6bc8b9404b1901"
+    },
+    "installed_at": "2026-12-24T15:46:12+00:00",
+    "source": "c-skills/c-kernel-module-basics"
+  },
+  "c-kernel-platform-drivers": {
+    "files": {
+      "SKILL.md": "d807fb9c92d26ec0a8eb1e7b2c559d437922ba6f34e980842d373aa514090d0f"
+    },
+    "installed_at": "2026-12-24T15:46:12+00:00",
+    "source": "c-skills/c-kernel-platform-drivers"
+  },
+  "c-kernel-power-management-clocks": {
+    "files": {
+      "SKILL.md": "a169bb96101bc0b91537aff9e3c6a9f18b5a65f64ee661c4dc48aab4dc16d234"
+    },
+    "installed_at": "2026-12-24T15:46:12+00:00",
+    "source": "c-skills/c-kernel-power-management-clocks"
+  },
+  "c-kernel-subsystem-frameworks": {
+    "files": {
+      "SKILL.md": "048436ccc08bbe8fc6a91884c25ae32e6e433b6a9a1baeb79a37f40b725dae09"
+    },
+    "installed_at": "2026-12-24T15:46:12+00:00",
+    "source": "c-skills/c-kernel-subsystem-frameworks"
+  },
+  "c-kernel-synchronization": {
+    "files": {
+      "SKILL.md": "dfd1b7149be31fe8ae39b06669b4336c295a56a70142eb1601c8bda820770d70"
+    },
+    "installed_at": "2026-12-24T15:46:12+00:00",
+    "source": "c-skills/c-kernel-synchronization"
+  },
+  "c-kernel-testing": {
+    "files": {
+      "SKILL.md": "fb5bd409facc5164c1509cfdd236f81f94040e3b4d2e13ac746c1051a4c5e2a1"
+    },
+    "installed_at": "2026-12-24T15:46:12+00:00",
+    "source": "c-skills/c-kernel-testing"
+  },
+  "c-language-interop": {
+    "files": {
+      "SKILL.md": "8ff48e7cef659e660eb956cce8db4b76571cf9b6cfe7c0c41099913cf15e9f45"
+    },
+    "installed_at": "2026-12-24T15:46:12+00:00",
+    "source": "c-skills/c-language-interop"
+  },
+  "c-language-practices": {
+    "files": {
+      "SKILL.md": "5ee56ec15c814b3ac86c53dbbdd5f81c9b11ab0867c25f86c7e609bad609cc3d"
+    },
+    "installed_at": "2026-12-24T15:46:12+00:00",
+    "source": "c-skills/c-language-practices"
+  },
+  "c-legacy-c-modernization": {
+    "files": {
+      "SKILL.md": "ecb54fc747938ed1c998105fda61e53ff83b4fd6fbef67f79ec1612980129873"
+    },
+    "installed_at": "2026-12-24T15:46:12+00:00",
+    "source": "c-skills/c-legacy-c-modernization"
+  },
+  "c-libraries-and-packaging": {
+    "files": {
+      "SKILL.md": "4df8d3798722888123590938f5a3af0550e1463886082d2290c6720847ecfc0d"
+    },
+    "installed_at": "2026-12-24T15:46:12+00:00",
+    "source": "c-skills/c-libraries-and-packaging"
+  },
+  "c-linux-realtime": {
+    "files": {
+      "SKILL.md": "83470672bc2e0a1faa44cbd7a76b9f7cae2ca7a8cccd8e41398ace4a5ef3bd3d"
+    },
+    "installed_at": "2026-12-24T15:46:12+00:00",
+    "source": "c-skills/c-linux-realtime"
+  },
+  "c-logging-and-diagnostics": {
+    "files": {
+      "SKILL.md": "30b6e5cb559fd9844c6b5aa0f47ad884eb85f8d4b9718d50f482f9a9d76279bf"
+    },
+    "installed_at": "2026-12-24T15:46:12+00:00",
+    "source": "c-skills/c-logging-and-diagnostics"
+  },
+  "c-low-power-design": {
+    "files": {
+      "SKILL.md": "e9c4db79b2dbcbdde207a9ad2bcdb899449f475af3e5a3defb37a7f76c4470ff"
+    },
+    "installed_at": "2026-12-24T15:46:12+00:00",
+    "source": "c-skills/c-low-power-design"
+  },
+  "c-make-builds": {
+    "files": {
+      "SKILL.md": "dfd02c179c806b11df4dd21d46cf7e96667c767dee0d3877c95b31d9298eed98"
+    },
+    "installed_at": "2026-12-24T15:46:12+00:00",
+    "source": "c-skills/c-make-builds"
+  },
+  "c-memory-constrained-programming": {
+    "files": {
+      "SKILL.md": "ef49115e7769bbf46ba40351347ef61a742461479463dd53e234aa2227c2e528"
+    },
+    "installed_at": "2026-12-24T15:46:12+00:00",
+    "source": "c-skills/c-memory-constrained-programming"
+  },
+  "c-meson-ninja": {
+    "files": {
+      "SKILL.md": "7248b1274d05d13579b3d911492f02a202b5c1d5d137594f0a57906cf09b8fb0"
+    },
+    "installed_at": "2026-12-24T15:46:12+00:00",
+    "source": "c-skills/c-meson-ninja"
+  },
+  "c-microcontroller-fundamentals": {
+    "files": {
+      "SKILL.md": "ab02554c817aeb34fc0fe1b38cdc52530ee18101250bb1f4e988511bc52a9e5e"
+    },
+    "installed_at": "2026-12-24T15:46:12+00:00",
+    "source": "c-skills/c-microcontroller-fundamentals"
+  },
+  "c-mocking-and-test-doubles": {
+    "files": {
+      "SKILL.md": "8c97839c15035182a147b0d890670745d0724200fca2d5749addb5240fef3a7e"
+    },
+    "installed_at": "2026-12-24T15:46:12+00:00",
+    "source": "c-skills/c-mocking-and-test-doubles"
+  },
+  "c-network-programming": {
+    "files": {
+      "SKILL.md": "c6a6890da1259c5c360988786f45b4aad8cb13c8b4a0969bb873c54612d8c1b3"
+    },
+    "installed_at": "2026-12-24T15:46:12+00:00",
+    "source": "c-skills/c-network-programming"
+  },
+  "c-new-project": {
+    "files": {
+      "SKILL.md": "5ef3021d29922eda89b93eb07c5e503683471df6530a5dcc6a3ed8dbb666d452"
+    },
+    "installed_at": "2026-12-24T15:46:12+00:00",
+    "source": "c-skills/c-new-project"
+  },
+  "c-numeric-and-floating-point": {
+    "files": {
+      "SKILL.md": "c26b70d9a226f6c3e0429708ecba6d7c04bb1f07d1c0fdfaf6580576b41d3b25"
+    },
+    "installed_at": "2026-12-24T15:46:12+00:00",
+    "source": "c-skills/c-numeric-and-floating-point"
+  },
+  "c-nvm-and-storage-embedded": {
+    "files": {
+      "SKILL.md": "32600f9f7782b29d1d58486085b69681fd6fc58eec6e443bdc3659e16a1ab282"
+    },
+    "installed_at": "2026-12-24T15:46:12+00:00",
+    "source": "c-skills/c-nvm-and-storage-embedded"
+  },
+  "c-performance-optimization": {
+    "files": {
+      "SKILL.md": "3ff039813ba30a30c9396119f8a8b2e807b0df390fdd067d0e6390484ceb4744"
+    },
+    "installed_at": "2026-12-24T15:46:12+00:00",
+    "source": "c-skills/c-performance-optimization"
+  },
+  "c-performance-tracing": {
+    "files": {
+      "SKILL.md": "60eac46b80909afe164e5a455cc2d9f3b339fac38ed76d1f2658fefab4b4b13b"
+    },
+    "installed_at": "2026-12-24T15:46:12+00:00",
+    "source": "c-skills/c-performance-tracing"
+  },
+  "c-peripheral-drivers": {
+    "files": {
+      "SKILL.md": "041177da033aa1e2962166074f827f502c258f48b605dcfc05a194f4f5c328e1"
+    },
+    "installed_at": "2026-12-24T15:46:12+00:00",
+    "source": "c-skills/c-peripheral-drivers"
+  },
+  "c-pointers-and-memory": {
+    "files": {
+      "SKILL.md": "5adef162e92176d03f5b8a260714b6073f2dc518960e54bb8276ef6b331812fa"
+    },
+    "installed_at": "2026-12-24T15:46:12+00:00",
+    "source": "c-skills/c-pointers-and-memory"
+  },
+  "c-posix-and-syscalls": {
+    "files": {
+      "SKILL.md": "c13464c7cdc402318fb469600264c9743da500aed10505e2bdbcb6a793415308"
+    },
+    "installed_at": "2026-12-24T15:46:12+00:00",
+    "source": "c-skills/c-posix-and-syscalls"
+  },
+  "c-preprocessor-and-macros": {
+    "files": {
+      "SKILL.md": "266ef8a02ae067cd45e505e2c2e8e7f837157f140a44bc15c1dcb2bd2e1b39fb"
+    },
+    "installed_at": "2026-12-24T15:46:12+00:00",
+    "source": "c-skills/c-preprocessor-and-macros"
+  },
+  "c-processes-and-signals": {
+    "files": {
+      "SKILL.md": "c7fe137003606062d9573ebff51aadbd67f698373f6526a3f4f9bc101c2ae25f"
+    },
+    "installed_at": "2026-12-24T15:46:12+00:00",
+    "source": "c-skills/c-processes-and-signals"
+  },
+  "c-project-setup": {
+    "files": {
+      "SKILL.md": "c0c4acdd074e8ff535e926d267ac0bc6a435bff13ce758cccc8f580bbaf3b583"
+    },
+    "installed_at": "2026-12-24T15:46:12+00:00",
+    "source": "c-skills/c-project-setup"
+  },
+  "c-release-and-versioning": {
+    "files": {
+      "SKILL.md": "a5cc1f906037d8d5cf7c4d207f167a2142c17aaaf14fcf0dc3f75ad00ea40f3c"
+    },
+    "installed_at": "2026-12-24T15:46:12+00:00",
+    "source": "c-skills/c-release-and-versioning"
+  },
+  "c-rtos-development": {
+    "files": {
+      "SKILL.md": "f3fd82b9af637310c1d4c6dfcf47686bd610618dfa2fb60f095c5b38f5482e86"
+    },
+    "installed_at": "2026-12-24T15:46:12+00:00",
+    "source": "c-skills/c-rtos-development"
+  },
+  "c-rust-for-linux-interop": {
+    "files": {
+      "SKILL.md": "dcfe9247a83417b58fbc6d0206bd59fe35333d9a1c3d1a8cb5881264f3a8cb81"
+    },
+    "installed_at": "2026-12-24T15:46:12+00:00",
+    "source": "c-skills/c-rust-for-linux-interop"
+  },
+  "c-sanitizers-and-runtime-checks": {
+    "files": {
+      "SKILL.md": "42918ba9fd7e9dd8b0990540ea1dff9cf86871bc9d40b3b41a360de170c1d191"
+    },
+    "installed_at": "2026-12-24T15:46:12+00:00",
+    "source": "c-skills/c-sanitizers-and-runtime-checks"
+  },
+  "c-secure-coding": {
+    "files": {
+      "SKILL.md": "19583aaee6b1dab7d2d015fb329c6448eb8c40791dd2ac025ed5f7db8929a650"
+    },
+    "installed_at": "2026-12-24T15:46:12+00:00",
+    "source": "c-skills/c-secure-coding"
+  },
+  "c-static-analysis": {
+    "files": {
+      "SKILL.md": "709e65321021fe426b0ef447b278f81e5fb2a30e245b63b170d7a28620877aee"
+    },
+    "installed_at": "2026-12-24T15:46:12+00:00",
+    "source": "c-skills/c-static-analysis"
+  },
+  "c-strings-and-buffers": {
+    "files": {
+      "SKILL.md": "6bf5f4e16741ed1713443d461439d946aa859ba4b86ee5d4e7f200900b681c6e"
+    },
+    "installed_at": "2026-12-24T15:46:12+00:00",
+    "source": "c-skills/c-strings-and-buffers"
+  },
+  "c-system-services": {
+    "files": {
+      "SKILL.md": "9fda78e4fcba01d58f46ef4c0fa644f9dc88478c0b0b3cda9aeda3024b0e6a21"
+    },
+    "installed_at": "2026-12-24T15:46:12+00:00",
+    "source": "c-skills/c-system-services"
+  },
+  "c-threads-in-linux": {
+    "files": {
+      "SKILL.md": "df469f65fa6f595ef124a7aad649654b1507cf2fd72eeec22d0d297040ce5231"
+    },
+    "installed_at": "2026-12-24T15:46:12+00:00",
+    "source": "c-skills/c-threads-in-linux"
+  },
+  "c-types-and-data-representation": {
+    "files": {
+      "SKILL.md": "b77ddfcc35bf1c03f255ff60d28d13cd8f17b6b35b0ee0455bd9b821ce332e89"
+    },
+    "installed_at": "2026-12-24T15:46:12+00:00",
+    "source": "c-skills/c-types-and-data-representation"
+  },
+  "c-undefined-behavior-and-portability": {
+    "files": {
+      "SKILL.md": "64581da9c7808d78a41f8e403d8fd3479dada8d4dce670e394138757ab188e4e"
+    },
+    "installed_at": "2026-12-24T15:46:12+00:00",
+    "source": "c-skills/c-undefined-behavior-and-portability"
+  },
+  "c-unit-testing": {
+    "files": {
+      "SKILL.md": "256f0a1797e2264d5da07537c5fa4c97311a4b884eab4d3691cdd4ce83b30ef8"
+    },
+    "installed_at": "2026-12-24T15:46:12+00:00",
+    "source": "c-skills/c-unit-testing"
+  },
+  "c-windows-msvc-portability": {
+    "files": {
+      "SKILL.md": "179b182abf7d445ee40df9d2a8cd4878f0f6127978836a6c7129ad1863473ba0"
+    },
+    "installed_at": "2026-12-24T15:46:12+00:00",
+    "source": "c-skills/c-windows-msvc-portability"
+  },
+  "cpp-abi-and-binary-compatibility": {
+    "files": {
+      "SKILL.md": "73022b2c1b364ab13aa55fdd98738c1cbc707bece023dbbe864a26a9f73cc66c"
+    },
+    "installed_at": "2026-12-24T15:46:12+00:00",
+    "source": "cpp-skills/cpp-abi-and-binary-compatibility"
+  },
+  "cpp-api-and-library-design": {
+    "files": {
+      "SKILL.md": "c6535b1d5aa8225e38ecea3db50fbe5bce75f63d6f06f020af1f2efb0b60fbf8"
+    },
+    "installed_at": "2026-12-24T15:46:12+00:00",
+    "source": "cpp-skills/cpp-api-and-library-design"
+  },
+  "cpp-benchmarking": {
+    "files": {
+      "SKILL.md": "685f5610afbd05c8fa11232d314a14012c415eee22b3864928132fe373363a08"
+    },
+    "installed_at": "2026-12-24T15:46:12+00:00",
+    "source": "cpp-skills/cpp-benchmarking"
+  },
+  "cpp-ci-cd": {
+    "files": {
+      "SKILL.md": "3d64c5e5cc73a84892890041423c63777c7ed0a7b045a9758f4d4c5f53086e8d"
+    },
+    "installed_at": "2026-12-24T15:46:12+00:00",
+    "source": "cpp-skills/cpp-ci-cd"
+  },
+  "cpp-cmake": {
+    "files": {
+      "SKILL.md": "0e76ebb0606c6b4d229e92dd09ac3e0f49df86224271b82188f17fc0e583f0da"
+    },
+    "installed_at": "2026-12-24T15:46:12+00:00",
+    "source": "cpp-skills/cpp-cmake"
+  },
+  "cpp-code-coverage": {
+    "files": {
+      "SKILL.md": "348f78178a9e421d1767cc970170114e40358cfb745673e956967caf27c48460"
+    },
+    "installed_at": "2026-12-24T15:46:12+00:00",
+    "source": "cpp-skills/cpp-code-coverage"
+  },
+  "cpp-code-organization": {
+    "files": {
+      "SKILL.md": "00d0fb6be1356b4b52d221e0577c81c2f997c8c191bee3b81e2afd6f3626a8a2"
+    },
+    "installed_at": "2026-12-24T15:46:12+00:00",
+    "source": "cpp-skills/cpp-code-organization"
+  },
+  "cpp-coding-standards-and-safety": {
+    "files": {
+      "SKILL.md": "acdc236974b932e83605aee11309b297a3406eed3d42c3d5f985b9232e81eb77"
+    },
+    "installed_at": "2026-12-24T15:46:12+00:00",
+    "source": "cpp-skills/cpp-coding-standards-and-safety"
+  },
+  "cpp-compile-time-programming": {
+    "files": {
+      "SKILL.md": "3cb3c860e51782bdecc536ef6177d60a7a3f869da7e5caad53985dd33621dac0"
+    },
+    "installed_at": "2026-12-24T15:46:12+00:00",
+    "source": "cpp-skills/cpp-compile-time-programming"
+  },
+  "cpp-compiler-linker-usage": {
+    "files": {
+      "SKILL.md": "0c2ea75502b145c1c055539e66b79105f9d9f359b843fa84b9c0d71f74e043c8"
+    },
+    "installed_at": "2026-12-24T15:46:12+00:00",
+    "source": "cpp-skills/cpp-compiler-linker-usage"
+  },
+  "cpp-concurrency-and-coroutines": {
+    "files": {
+      "SKILL.md": "b49b302ffae0501b355ed06e6c47ed2f1789afc4f81cf7bff7df190c3cdd866b"
+    },
+    "installed_at": "2026-12-24T15:46:12+00:00",
+    "source": "cpp-skills/cpp-concurrency-and-coroutines"
+  },
+  "cpp-configuration-management": {
+    "files": {
+      "SKILL.md": "c2225fd198c0c017577105d87b1ac28a03043331a1e84df5413ff731119f462b"
+    },
+    "installed_at": "2026-12-24T15:46:12+00:00",
+    "source": "cpp-skills/cpp-configuration-management"
+  },
+  "cpp-containers-and-algorithms": {
+    "files": {
+      "SKILL.md": "642532e2652619e9dfeb71a38df095f34886a476ed0ee8dcfb4158bd15818240"
+    },
+    "installed_at": "2026-12-24T15:46:12+00:00",
+    "source": "cpp-skills/cpp-containers-and-algorithms"
+  },
+  "cpp-cross-compilation": {
+    "files": {
+      "SKILL.md": "f85f263c6a8e2c67954b22d179966184f91bf3ad39b3b60231251f55c42ca7d2"
+    },
+    "installed_at": "2026-12-24T15:46:12+00:00",
+    "source": "cpp-skills/cpp-cross-compilation"
+  },
+  "cpp-data-oriented-design": {
+    "files": {
+      "SKILL.md": "16db2203d77285c55acf3f5ace17aa43d7cc2a387a9e6b2017da191a11515316"
+    },
+    "installed_at": "2026-12-24T15:46:12+00:00",
+    "source": "cpp-skills/cpp-data-oriented-design"
+  },
+  "cpp-database-access-and-persistence": {
+    "files": {
+      "SKILL.md": "553e94645eff7bfbfff7513dfbe71a57250251cf780ae887eb8d36098724b67b"
+    },
+    "installed_at": "2026-12-24T15:46:12+00:00",
+    "source": "cpp-skills/cpp-database-access-and-persistence"
+  },
+  "cpp-debugging-and-profiling": {
+    "files": {
+      "SKILL.md": "6cc221507a415b42dec1316b35f5ad8d2611311638a06013ce4b3c277006b9a6"
+    },
+    "installed_at": "2026-12-24T15:46:12+00:00",
+    "source": "cpp-skills/cpp-debugging-and-profiling"
+  },
+  "cpp-dependency-management": {
+    "files": {
+      "SKILL.md": "9746f7bf821fe3d4261902f03881fa999cad496b1635808cf9242f9bb33716c6"
+    },
+    "installed_at": "2026-12-24T15:46:12+00:00",
+    "source": "cpp-skills/cpp-dependency-management"
+  },
+  "cpp-design-patterns": {
+    "files": {
+      "SKILL.md": "1a88821dccec2db8f554b6349938a6ab3b6c1a68b9047474f1c782bc7db726c6"
+    },
+    "installed_at": "2026-12-24T15:46:12+00:00",
+    "source": "cpp-skills/cpp-design-patterns"
+  },
+  "cpp-desktop-and-gui-applications": {
+    "files": {
+      "SKILL.md": "9f6ec0190c4a631a8b17113f6a4bccce4fda509d914dcf6876de057daf52e31c"
+    },
+    "installed_at": "2026-12-24T15:46:12+00:00",
+    "source": "cpp-skills/cpp-desktop-and-gui-applications"
+  },
+  "cpp-development-environment": {
+    "files": {
+      "SKILL.md": "0e88b27ac9f3696ad8cc73dbfe591e0aeccc8941593f4c43f85edd63a06b0453"
+    },
+    "installed_at": "2026-12-24T15:46:12+00:00",
+    "source": "cpp-skills/cpp-development-environment"
+  },
+  "cpp-documentation": {
+    "files": {
+      "SKILL.md": "5fd5c81fd13eda69e456ef94f83faf50940be7f41657d318411143cc1e634ec3"
+    },
+    "installed_at": "2026-12-24T15:46:12+00:00",
+    "source": "cpp-skills/cpp-documentation"
+  },
+  "cpp-embedded-linux-integration": {
+    "files": {
+      "SKILL.md": "504c0a09c28aff3eaf9a45f2c716a09ec9aee2aaaa1104cabce80a0f4accfd39"
+    },
+    "installed_at": "2026-12-24T15:46:12+00:00",
+    "source": "cpp-skills/cpp-embedded-linux-integration"
+  },
+  "cpp-embedded-project-setup": {
+    "files": {
+      "SKILL.md": "a2b69334a654c80e8244d08a125ade3c885073c4ffcc40375783c03bb533e8be"
+    },
+    "installed_at": "2026-12-24T15:46:12+00:00",
+    "source": "cpp-skills/cpp-embedded-project-setup"
+  },
+  "cpp-embedded-verification": {
+    "files": {
+      "SKILL.md": "0de19c3b808ba70ab4e198d6999c90f0f59b15b96380564df2d049b96cdd5852"
+    },
+    "installed_at": "2026-12-24T15:46:12+00:00",
+    "source": "cpp-skills/cpp-embedded-verification"
+  },
+  "cpp-error-handling": {
+    "files": {
+      "SKILL.md": "c96c57fbfac98e9aa22b14607d88b9eaa0b4a03e99a15e9482ae047456186e4d"
+    },
+    "installed_at": "2026-12-24T15:46:12+00:00",
+    "source": "cpp-skills/cpp-error-handling"
+  },
+  "cpp-firmware-lifecycle-and-power": {
+    "files": {
+      "SKILL.md": "f72fbe479ee6dcf320cacfc6d63dcb40325d58d56dcde9286af7179ba3b1a5e6"
+    },
+    "installed_at": "2026-12-24T15:46:12+00:00",
+    "source": "cpp-skills/cpp-firmware-lifecycle-and-power"
+  },
+  "cpp-foreign-function-interfaces": {
+    "files": {
+      "SKILL.md": "7d9079860c98c1d47e79426967d16c77d968771ba80eba8368599241a508fad0"
+    },
+    "installed_at": "2026-12-24T15:46:12+00:00",
+    "source": "cpp-skills/cpp-foreign-function-interfaces"
+  },
+  "cpp-formatting-and-static-analysis": {
+    "files": {
+      "SKILL.md": "7a27daf2c922ce0ad5de798265e5f150e4ed1faa46bc819b23b70a66668be960"
+    },
+    "installed_at": "2026-12-24T15:46:12+00:00",
+    "source": "cpp-skills/cpp-formatting-and-static-analysis"
+  },
+  "cpp-fuzz-and-property-testing": {
+    "files": {
+      "SKILL.md": "a5055a6b10544bbbfad32bd4dc2b4b55b19d0f7059906e49924e0a3aac8f78fb"
+    },
+    "installed_at": "2026-12-24T15:46:12+00:00",
+    "source": "cpp-skills/cpp-fuzz-and-property-testing"
+  },
+  "cpp-hardware-abstraction": {
+    "files": {
+      "SKILL.md": "ee877370fb8dbecbcd2828dc75f45a3b9d9bf569785df4ec846e35fcf307df93"
+    },
+    "installed_at": "2026-12-24T15:46:12+00:00",
+    "source": "cpp-skills/cpp-hardware-abstraction"
+  },
+  "cpp-integration-testing": {
+    "files": {
+      "SKILL.md": "c413f5998b1f427cd7f2b8d4c35026b095ae4ca593667b6f42fe26ccbe2ea694"
+    },
+    "installed_at": "2026-12-24T15:46:12+00:00",
+    "source": "cpp-skills/cpp-integration-testing"
+  },
+  "cpp-interrupts-and-dma": {
+    "files": {
+      "SKILL.md": "e4ab4e8e70a905df14bf6c233e2409b5fc6e3f03449e2ef9b31db1a70d388837"
+    },
+    "installed_at": "2026-12-24T15:46:12+00:00",
+    "source": "cpp-skills/cpp-interrupts-and-dma"
+  },
+  "cpp-kernel-interface-boundaries": {
+    "files": {
+      "SKILL.md": "862ff61fd98808fcd0802112077904dbbe2f638cf77591e3de4714982e87dc53"
+    },
+    "installed_at": "2026-12-24T15:46:12+00:00",
+    "source": "cpp-skills/cpp-kernel-interface-boundaries"
+  },
+  "cpp-legacy-modernization": {
+    "files": {
+      "SKILL.md": "1fb7c3a29ebd666b0259a79547e573defbb8a6363073ad67212e4f908885aabe"
+    },
+    "installed_at": "2026-12-24T15:46:12+00:00",
+    "source": "cpp-skills/cpp-legacy-modernization"
+  },
+  "cpp-libraries-and-packaging": {
+    "files": {
+      "SKILL.md": "54a8109534ecf146c67282d9920547f1598e3078a09ebd3570e34b7c9bd8ba99"
+    },
+    "installed_at": "2026-12-24T15:46:12+00:00",
+    "source": "cpp-skills/cpp-libraries-and-packaging"
+  },
+  "cpp-linux-services-and-diagnostics": {
+    "files": {
+      "SKILL.md": "b6836e1b7f21ca9dd802f3e704bab7938b86093a07f4f187a7cbbed0446b49a4"
+    },
+    "installed_at": "2026-12-24T15:46:12+00:00",
+    "source": "cpp-skills/cpp-linux-services-and-diagnostics"
+  },
+  "cpp-make-and-legacy-builds": {
+    "files": {
+      "SKILL.md": "68119acd6745736585853fd8f42d792ac9d1942c4a933866247a1719ab55589f"
+    },
+    "installed_at": "2026-12-24T15:46:12+00:00",
+    "source": "cpp-skills/cpp-make-and-legacy-builds"
+  },
+  "cpp-memory-and-allocation": {
+    "files": {
+      "SKILL.md": "f0010609b106d4ecb9abd6d0783fcf42caee310fa6587838e74ea41ba62cc9d6"
+    },
+    "installed_at": "2026-12-24T15:46:12+00:00",
+    "source": "cpp-skills/cpp-memory-and-allocation"
+  },
+  "cpp-meson-ninja": {
+    "files": {
+      "SKILL.md": "4a5d9441beddaa0d4006a0726aad836403a554c5527df90473e30c3b8ef3dc53"
+    },
+    "installed_at": "2026-12-24T15:46:12+00:00",
+    "source": "cpp-skills/cpp-meson-ninja"
+  },
+  "cpp-mocking-and-test-doubles": {
+    "files": {
+      "SKILL.md": "c6b741289f2a0db45ba8a901314d25dd050786eb2bacd41443dd3737dea6062f"
+    },
+    "installed_at": "2026-12-24T15:46:12+00:00",
+    "source": "cpp-skills/cpp-mocking-and-test-doubles"
+  },
+  "cpp-modern-practices": {
+    "files": {
+      "SKILL.md": "46c9c92f27a00d3da9256d9f78252e1ba3cb93906808f994029daf4a13f1bff3"
+    },
+    "installed_at": "2026-12-24T15:46:12+00:00",
+    "source": "cpp-skills/cpp-modern-practices"
+  },
+  "cpp-networking-and-async-io": {
+    "files": {
+      "SKILL.md": "615da9fbd5d1f37e0ff274a33593617eafc52b92098aebc4dbeccbdd7f4a5d9e"
+    },
+    "installed_at": "2026-12-24T15:46:12+00:00",
+    "source": "cpp-skills/cpp-networking-and-async-io"
+  },
+  "cpp-new-embedded-project": {
+    "files": {
+      "SKILL.md": "4f54f6154b916744edf1c7cb16fb10597d4435e3a2a43939f70ccfa465f887a7"
+    },
+    "installed_at": "2026-12-24T15:46:12+00:00",
+    "source": "cpp-skills/cpp-new-embedded-project"
+  },
+  "cpp-new-linux-project": {
+    "files": {
+      "SKILL.md": "b6eb41a3dbcf7dee5bf42a7528e4eebde84293e9a7d2d5373047ce95b4ed4615"
+    },
+    "installed_at": "2026-12-24T15:46:12+00:00",
+    "source": "cpp-skills/cpp-new-linux-project"
+  },
+  "cpp-new-project": {
+    "files": {
+      "SKILL.md": "854c2b913aa2701560fa2a0b9344ba06f74db2a76533a52197e9ff3655250165"
+    },
+    "installed_at": "2026-12-24T15:46:12+00:00",
+    "source": "cpp-skills/cpp-new-project"
+  },
+  "cpp-object-oriented-design": {
+    "files": {
+      "SKILL.md": "ecb91319f3c3535b9fe4ce1857a627be75612718096e85b5e367cc730ca72a1e"
+    },
+    "installed_at": "2026-12-24T15:46:12+00:00",
+    "source": "cpp-skills/cpp-object-oriented-design"
+  },
+  "cpp-posix-resource-wrappers": {
+    "files": {
+      "SKILL.md": "0af570b19406f365931865c996ed32635d1ba8812ba352b44505deae97e3a2ee"
+    },
+    "installed_at": "2026-12-24T15:46:12+00:00",
+    "source": "cpp-skills/cpp-posix-resource-wrappers"
+  },
+  "cpp-processes-signals-and-ipc": {
+    "files": {
+      "SKILL.md": "1119259300682ec3ff75a3d6db25865e479d89f148464247e90deaee2974002a"
+    },
+    "installed_at": "2026-12-24T15:46:12+00:00",
+    "source": "cpp-skills/cpp-processes-signals-and-ipc"
+  },
+  "cpp-project-setup": {
+    "files": {
+      "SKILL.md": "e34b473c2085a866734a43f6307968be585f0b82337ec565c9f00c7f4348788d"
+    },
+    "installed_at": "2026-12-24T15:46:12+00:00",
+    "source": "cpp-skills/cpp-project-setup"
+  },
+  "cpp-raii-and-ownership": {
+    "files": {
+      "SKILL.md": "a7627a35beb529c20fb02cfd29be46b507fa601acb02f6916e438d67bc51eb81"
+    },
+    "installed_at": "2026-12-24T15:46:12+00:00",
+    "source": "cpp-skills/cpp-raii-and-ownership"
+  },
+  "cpp-real-time-execution": {
+    "files": {
+      "SKILL.md": "486955054c603f4819e01d08c5a1f1c42866aac11fe8814f93ae0d556db613c6"
+    },
+    "installed_at": "2026-12-24T15:46:12+00:00",
+    "source": "cpp-skills/cpp-real-time-execution"
+  },
+  "cpp-release-and-deployment": {
+    "files": {
+      "SKILL.md": "9e741b6fffaf5e5dc59a7eecef5489501b89bbaa2ad5ae354e4eff2175f7e54c"
+    },
+    "installed_at": "2026-12-24T15:46:12+00:00",
+    "source": "cpp-skills/cpp-release-and-deployment"
+  },
+  "cpp-reproducible-builds-and-supply-chain": {
+    "files": {
+      "SKILL.md": "49cfab35138e516e00cba2fa4d833f5ea83fb0625eb9724e3bc1e3465370af21"
+    },
+    "installed_at": "2026-12-24T15:46:12+00:00",
+    "source": "cpp-skills/cpp-reproducible-builds-and-supply-chain"
+  },
+  "cpp-resource-constrained-programming": {
+    "files": {
+      "SKILL.md": "e28b358ba2f0fda924695eddddc586e425d922f7701a3c405030da4f454d1fe5"
+    },
+    "installed_at": "2026-12-24T15:46:12+00:00",
+    "source": "cpp-skills/cpp-resource-constrained-programming"
+  },
+  "cpp-rtos-integration": {
+    "files": {
+      "SKILL.md": "e1bb9b37128c466e9a33a1915ec65b2e7d86a3417403bad3bd558091e20e5b87"
+    },
+    "installed_at": "2026-12-24T15:46:12+00:00",
+    "source": "cpp-skills/cpp-rtos-integration"
+  },
+  "cpp-sanitizers-and-dynamic-analysis": {
+    "files": {
+      "SKILL.md": "f563b9a68c4a0d38e47368c488ac2d910122d52fb7560a2881eb526d9668cf41"
+    },
+    "installed_at": "2026-12-24T15:46:12+00:00",
+    "source": "cpp-skills/cpp-sanitizers-and-dynamic-analysis"
+  },
+  "cpp-scientific-and-numerical-computing": {
+    "files": {
+      "SKILL.md": "d7d7e10c6e39df2b6dce2b6f897aa9f84a21ae204ba1da63e9b1c7a5db305d2e"
+    },
+    "installed_at": "2026-12-24T15:46:12+00:00",
+    "source": "cpp-skills/cpp-scientific-and-numerical-computing"
+  },
+  "cpp-secure-coding-and-undefined-behavior": {
+    "files": {
+      "SKILL.md": "01feac923050609c2a5082afe49e18ad1df2a4aabf1745fa2217f33a5c14475c"
+    },
+    "installed_at": "2026-12-24T15:46:12+00:00",
+    "source": "cpp-skills/cpp-secure-coding-and-undefined-behavior"
+  },
+  "cpp-serialization-and-protocol-handling": {
+    "files": {
+      "SKILL.md": "809244e79cbed80dc11350850feba5964ab52fe80f1645f3cfd35991fd25f7a3"
+    },
+    "installed_at": "2026-12-24T15:46:12+00:00",
+    "source": "cpp-skills/cpp-serialization-and-protocol-handling"
+  },
+  "cpp-templates-and-concepts": {
+    "files": {
+      "SKILL.md": "e0b6a15ee083678a3a144b7f22c321875d0000ac1e26c60a08792694dd281a02"
+    },
+    "installed_at": "2026-12-24T15:46:12+00:00",
+    "source": "cpp-skills/cpp-templates-and-concepts"
+  },
+  "cpp-test-frameworks": {
+    "files": {
+      "SKILL.md": "a8dc998df54ac6353830a2192c19d1091ad54d58bc741355626d747a55c2cb28"
+    },
+    "installed_at": "2026-12-24T15:46:12+00:00",
+    "source": "cpp-skills/cpp-test-frameworks"
+  },
+  "cpp-toolchain-management": {
+    "files": {
+      "SKILL.md": "f09849a27d13ffa8b6c978825c8e6a3ab6c38e11f43ad84edf61d55161c277b3"
+    },
+    "installed_at": "2026-12-24T15:46:12+00:00",
+    "source": "cpp-skills/cpp-toolchain-management"
+  },
+  "cpp-unit-testing": {
+    "files": {
+      "SKILL.md": "82e272f5307db5c0813670ff8fd29b3a632efe2cf3237c12b96aef0bd4dc1276"
+    },
+    "installed_at": "2026-12-24T15:46:12+00:00",
+    "source": "cpp-skills/cpp-unit-testing"
+  },
+  "cpp-userspace-hardware-access": {
+    "files": {
+      "SKILL.md": "99fcd77d798243c0a0b2a060bf81aa48e53d522b664d68af8dfb25efadd9d49b"
+    },
+    "installed_at": "2026-12-24T15:46:12+00:00",
+    "source": "cpp-skills/cpp-userspace-hardware-access"
+  },
+  "cpp-value-semantics-and-initialization": {
+    "files": {
+      "SKILL.md": "1faa57976d6ab7a4e7d5e8a3b5bba500203ebe5a0997dd9e6e454bdfe60d7982"
+    },
+    "installed_at": "2026-12-24T15:46:12+00:00",
+    "source": "cpp-skills/cpp-value-semantics-and-initialization"
+  },
+  "dotnet-arch-api-design": {
+    "files": {
+      "SKILL.md": "7becf3fdf9ff2bafa33d89ee23c196e00099704ce7c00707516e67b67b230e02"
+    },
+    "installed_at": "2026-12-24T15:46:12+00:00",
+    "source": "dotnet-skills/dotnet-arch-api-design"
+  },
+  "dotnet-csharp-async-await": {
+    "files": {
+      "SKILL.md": "dd87ce9e81d8ea82f9336f87fa54c13ba23bfc1f986ba1d1dd418b927392acc6"
+    },
+    "installed_at": "2026-12-24T15:46:12+00:00",
+    "source": "dotnet-skills/dotnet-csharp-async-await"
+  },
+  "dotnet-csharp-error-handling": {
+    "files": {
+      "SKILL.md": "2163ebba6019b7446fba823712b921478f062c1417026428f584ddbd7a0420ff"
+    },
+    "installed_at": "2026-12-24T15:46:12+00:00",
+    "source": "dotnet-skills/dotnet-csharp-error-handling"
+  },
+  "dotnet-csharp-modern-features": {
+    "files": {
+      "SKILL.md": "5e4ca586c86ee1d2361e708ec1b670f6ee6ef0f6f1e8dcdc307e4bfd49e146f9"
+    },
+    "installed_at": "2026-12-24T15:46:12+00:00",
+    "source": "dotnet-skills/dotnet-csharp-modern-features"
+  },
+  "dotnet-csharp-nullable-reference-types": {
+    "files": {
+      "SKILL.md": "4a78e6c9c7ab0c32108c688a3dcd9e563f912f7c0b4e3bd1a7bc7b2456b58e70"
+    },
+    "installed_at": "2026-12-24T15:46:12+00:00",
+    "source": "dotnet-skills/dotnet-csharp-nullable-reference-types"
+  },
+  "dotnet-data-efcore-fundamentals": {
+    "files": {
+      "SKILL.md": "6728c4c39fb60ea52240f4ab300ad920bc32b5e5f378f9711b6b998aeef56571"
+    },
+    "installed_at": "2026-12-24T15:46:12+00:00",
+    "source": "dotnet-skills/dotnet-data-efcore-fundamentals"
+  },
+  "dotnet-data-efcore-querying": {
+    "files": {
+      "SKILL.md": "30f1f06cbd16ad96d70081f1c98d268d90d59b01f48546fa475c88c45ab10043"
+    },
+    "installed_at": "2026-12-24T15:46:12+00:00",
+    "source": "dotnet-skills/dotnet-data-efcore-querying"
+  },
+  "dotnet-data-migrations": {
+    "files": {
+      "SKILL.md": "3029012169fbcb2aef0f10d0ac720fa76b7e076355e9317483a5043ef0f62e1b"
+    },
+    "installed_at": "2026-12-24T15:46:12+00:00",
+    "source": "dotnet-skills/dotnet-data-migrations"
+  },
+  "dotnet-dependency-injection": {
+    "files": {
+      "SKILL.md": "4e5d84952cce7a0fb3e184754fe6769bdd8015d4f95ca27111d2204e26e8d5cd"
+    },
+    "installed_at": "2026-12-24T15:46:12+00:00",
+    "source": "dotnet-skills/dotnet-dependency-injection"
+  },
+  "dotnet-options-configuration": {
+    "files": {
+      "SKILL.md": "ba6b29f08ad291c1a6d1619cbc487db17b86e94104fd8da453dee7f3608fb6b9"
+    },
+    "installed_at": "2026-12-24T15:46:12+00:00",
+    "source": "dotnet-skills/dotnet-options-configuration"
+  },
+  "dotnet-sdk-cli-and-build": {
+    "files": {
+      "SKILL.md": "3747ca6178f6414a6d2de1b34734c0729cbba4e4f7eba1b8a220a0b910c0de4c"
+    },
+    "installed_at": "2026-12-24T15:46:12+00:00",
+    "source": "dotnet-skills/dotnet-sdk-cli-and-build"
+  },
+  "dotnet-solution-structure-central-packages": {
+    "files": {
+      "SKILL.md": "f728a6f7d97c639425f55978691a539b19e59285efa1c2910c459bb27666da4e"
+    },
+    "installed_at": "2026-12-24T15:46:12+00:00",
+    "source": "dotnet-skills/dotnet-solution-structure-central-packages"
+  },
+  "dotnet-test-integration-webapplicationfactory": {
+    "files": {
+      "SKILL.md": "81bd2374e5929b8703fc15dd4ab085ef1619e1f0b5201909356de253fe19511e"
+    },
+    "installed_at": "2026-12-24T15:46:12+00:00",
+    "source": "dotnet-skills/dotnet-test-integration-webapplicationfactory"
+  },
+  "dotnet-test-strategy": {
+    "files": {
+      "SKILL.md": "6542a074a5ac36721b97379e5cb4260bdb7fa372a4c6b1bf50a06588483e90d5"
+    },
+    "installed_at": "2026-12-24T15:46:12+00:00",
+    "source": "dotnet-skills/dotnet-test-strategy"
+  },
+  "dotnet-web-hosting-and-startup": {
+    "files": {
+      "SKILL.md": "ee97c2258e24d7b3359a0a5319c87a150327f90c7155d2dac3e961fa24d206e4"
+    },
+    "installed_at": "2026-12-24T15:46:12+00:00",
+    "source": "dotnet-skills/dotnet-web-hosting-and-startup"
+  },
+  "dotnet-web-pipeline-middleware-routing": {
+    "files": {
+      "SKILL.md": "aa78dc1dd4ad05c1e119c74045b5c81803fd47d19aa3e2e77cd5587b67dd105f"
+    },
+    "installed_at": "2026-12-24T15:46:12+00:00",
+    "source": "dotnet-skills/dotnet-web-pipeline-middleware-routing"
+  },
+  "fleet-bead-pilot": {
+    "files": {
+      "SKILL.md": "deea74d5ada602cb5ee69ded4adf4cae10c5239368d96556340c376b04973220",
+      "references/gate-templates.md": "74bd66afdd36f7eb86ff6b41b5e2ba07d539cbb940a876b3d38d47246a6d5bd5",
+      "references/worker-prompt.md": "636c18ebe7267135c45934539cbd26040e3e5d5544e4cd6de311b585e37fb932"
+    },
+    "installed_at": "2026-12-24T15:46:12+00:00",
+    "source": "fleet-skills/fleet-bead-pilot"
+  },
+  "fleet-orchestrator": {
+    "files": {
+      "SKILL.md": "bc9898994bb5bca4f4ed3c49022275a8682b03b3d99f0c9db3602fd71251da1c",
+      "references/worker-prompt.md": "15196b0fb308ab7821c9e15fc6a3d0846679bb66f52be11245ef37cd2ad9b815"
+    },
+    "installed_at": "2026-12-24T15:46:12+00:00",
+    "source": "fleet-skills/fleet-orchestrator"
+  },
+  "meta-skill-eng-brief": {
+    "files": {
+      "SKILL.md": "662c2c2f33100cbd7b2a42eaaaac66a0f25fc6d689bc9cd049f66e81ca4d30c6",
+      "eng-brief-template.md": "f8c3a44bed12758e1c464603fbc1569f9ce14e391d5af1897f05c987efdc618d"
+    },
+    "installed_at": "2026-12-24T15:46:12+00:00",
+    "source": "meta-skills/meta-skill-eng-brief"
+  },
+  "meta-skill-eng-review": {
+    "files": {
+      "SKILL.md": "0d2fa4826311a652f0dbd8728f0d172eee0c8559fdd70726f50184ee55793be0",
+      "audit-checklist.md": "de8c63b8f40cd8d9d98e0984edfb0254d4bce313136085b08af70cadea5d918e"
+    },
+    "installed_at": "2026-12-24T15:46:12+00:00",
+    "source": "meta-skills/meta-skill-eng-review"
+  },
+  "meta-skill-library-admin": {
+    "files": {
+      "SKILL.md": "e1922d81792c199d37dbc299adee2335e16eddc114e19977b4477a8182a42b59"
+    },
+    "installed_at": "2026-12-24T15:46:12+00:00",
+    "source": "meta-skills/meta-skill-library-admin"
+  },
+  "python-api-development": {
+    "files": {
+      "SKILL.md": "fb6fa7f7ac6e9fea25fdf282c40407445ea6619cf1408375003337e60ed073be"
+    },
+    "installed_at": "2026-12-24T15:46:12+00:00",
+    "source": "python-skills/python-api-development"
+  },
+  "python-api-integration": {
+    "files": {
+      "SKILL.md": "77faa6176682975f56b5966f333d9887952db78e906a3e75b6130db26456b2e3"
+    },
+    "installed_at": "2026-12-24T15:46:12+00:00",
+    "source": "python-skills/python-api-integration"
+  },
+  "python-application-security": {
+    "files": {
+      "SKILL.md": "4db221f12276bc6919b86db585b6b9db94081ab05f6ba0eb18d7ebc5f42b9dce"
+    },
+    "installed_at": "2026-12-24T15:46:12+00:00",
+    "source": "python-skills/python-application-security"
+  },
+  "python-async-programming": {
+    "files": {
+      "SKILL.md": "168b2f21ea1b3dc54707d38edd77d4f2d5c3f555f26da26afd65f37cc8a2979c"
+    },
+    "installed_at": "2026-12-24T15:46:12+00:00",
+    "source": "python-skills/python-async-programming"
+  },
+  "python-background-jobs": {
+    "files": {
+      "SKILL.md": "65c45dbbe4b85894475b916de7b75dc47bc730e9b2f5964015f3a72f66d98b0a"
+    },
+    "installed_at": "2026-12-24T15:46:12+00:00",
+    "source": "python-skills/python-background-jobs"
+  },
+  "python-behavior-driven-development": {
+    "files": {
+      "SKILL.md": "4c351ed8b5eb663bcaf490c727725de9019233099389678250f123fb9725ca81"
+    },
+    "installed_at": "2026-12-24T15:46:12+00:00",
+    "source": "python-skills/python-behavior-driven-development"
+  },
+  "python-ci-cd": {
+    "files": {
+      "SKILL.md": "64c56a94160615d8acdbc615703205016724f56749ded2601bd5547d8d8f397d"
+    },
+    "installed_at": "2026-12-24T15:46:12+00:00",
+    "source": "python-skills/python-ci-cd"
+  },
+  "python-code-organization": {
+    "files": {
+      "SKILL.md": "68a48a700394e3e45f87a016f040a6b677e2903b2af867f87ba77554bb5c90cc"
+    },
+    "installed_at": "2026-12-24T15:46:12+00:00",
+    "source": "python-skills/python-code-organization"
+  },
+  "python-code-quality": {
+    "files": {
+      "SKILL.md": "db9b785c17b4116e13cbd10b2e3ac43f8e5e0d9d699bea8d713569b849c1b03e"
+    },
+    "installed_at": "2026-12-24T15:46:12+00:00",
+    "source": "python-skills/python-code-quality"
+  },
+  "python-command-line-applications": {
+    "files": {
+      "SKILL.md": "d13b4646ec1fccd95c1e30e6eed4bd0c5443f0b51f58d906b4ae8445b9c1ba7f"
+    },
+    "installed_at": "2026-12-24T15:46:12+00:00",
+    "source": "python-skills/python-command-line-applications"
+  },
+  "python-configuration-management": {
+    "files": {
+      "SKILL.md": "bb1c2d4d50f2346df4042b44f9563aa285f5f1a91f2b553f7a50040bcfe1b68b"
+    },
+    "installed_at": "2026-12-24T15:46:12+00:00",
+    "source": "python-skills/python-configuration-management"
+  },
+  "python-data-processing": {
+    "files": {
+      "SKILL.md": "b369a3b7eb3a6e96a8ba84e9d659f51a594445131f6e25d65ebb39a2f5b6bc4c"
+    },
+    "installed_at": "2026-12-24T15:46:12+00:00",
+    "source": "python-skills/python-data-processing"
+  },
+  "python-data-serialization": {
+    "files": {
+      "SKILL.md": "10a33f6a26d12e0eac6c8e8505de74f09282ba74ec9466bdc2308564d46162a1"
+    },
+    "installed_at": "2026-12-24T15:46:12+00:00",
+    "source": "python-skills/python-data-serialization"
+  },
+  "python-debugging": {
+    "files": {
+      "SKILL.md": "e2c2eac27286247c25f1e2192ad7c9582f550aa24a46945629ad920b190e5a60"
+    },
+    "installed_at": "2026-12-24T15:46:12+00:00",
+    "source": "python-skills/python-debugging"
+  },
+  "python-dependency-management": {
+    "files": {
+      "SKILL.md": "ca7e2f10a10ac682428a9cdbe94bcee92fbc2c43f105e389aa78f1110e9ca476"
+    },
+    "installed_at": "2026-12-24T15:46:12+00:00",
+    "source": "python-skills/python-dependency-management"
+  },
+  "python-deployment": {
+    "files": {
+      "SKILL.md": "3fc48f680c932cb8961361a860338c1a84252c93cc0bce3b9143b8f6705514a1"
+    },
+    "installed_at": "2026-12-24T15:46:12+00:00",
+    "source": "python-skills/python-deployment"
+  },
+  "python-design-patterns": {
+    "files": {
+      "SKILL.md": "e70bfbbadc68ad94af911000158d5f05f2e4f7054af5ba6ed2d1e6e897355ee6"
+    },
+    "installed_at": "2026-12-24T15:46:12+00:00",
+    "source": "python-skills/python-design-patterns"
+  },
+  "python-desktop-applications": {
+    "files": {
+      "SKILL.md": "01a98749fcb36889ea79c8ca3fe6c7c78d5600b9e7f646d40161e3478f0c2696"
+    },
+    "installed_at": "2026-12-24T15:46:12+00:00",
+    "source": "python-skills/python-desktop-applications"
+  },
+  "python-document-processing": {
+    "files": {
+      "SKILL.md": "399ea13607380a6f3199693544d17bcaab85dd63745e81e898c3f491288364c0"
+    },
+    "installed_at": "2026-12-24T15:46:12+00:00",
+    "source": "python-skills/python-document-processing"
+  },
+  "python-documentation": {
+    "files": {
+      "SKILL.md": "ac2292c557fb97987cbb34b45e39c19a9a567853d999373eabea2872faf46b3a"
+    },
+    "installed_at": "2026-12-24T15:46:12+00:00",
+    "source": "python-skills/python-documentation"
+  },
+  "python-error-handling": {
+    "files": {
+      "SKILL.md": "241363b010ccb01ec244b807a40958272c3c8019c9b8b4fa89049b8d4eaf0f77"
+    },
+    "installed_at": "2026-12-24T15:46:12+00:00",
+    "source": "python-skills/python-error-handling"
+  },
+  "python-file-and-object-storage": {
+    "files": {
+      "SKILL.md": "49cf8012ff153b12cfba1de57f4d25f8cce1204ff8cf6303c59e13eabb6be846"
+    },
+    "installed_at": "2026-12-24T15:46:12+00:00",
+    "source": "python-skills/python-file-and-object-storage"
+  },
+  "python-integration-testing": {
+    "files": {
+      "SKILL.md": "3fdd2686b1ab0fad45288248a1df25953445ae7e32c04b64516e98f2b4e0518e"
+    },
+    "installed_at": "2026-12-24T15:46:12+00:00",
+    "source": "python-skills/python-integration-testing"
+  },
+  "python-language-practices": {
+    "files": {
+      "SKILL.md": "f71284a714f2f6d680501633922b9aff10c9460e821bc91f2752d8bc1cf80603"
+    },
+    "installed_at": "2026-12-24T15:46:12+00:00",
+    "source": "python-skills/python-language-practices"
+  },
+  "python-logging-and-observability": {
+    "files": {
+      "SKILL.md": "5263738afeb18e7afb4b7f98f5357cb915931b88597bc45bb9ee1a2465f35863"
+    },
+    "installed_at": "2026-12-24T15:46:12+00:00",
+    "source": "python-skills/python-logging-and-observability"
+  },
+  "python-machine-learning-integration": {
+    "files": {
+      "SKILL.md": "3347a63b11e9a10eab6530a32c93bc93d985407a4c908dbc02a70cd1e0fee8cc"
+    },
+    "installed_at": "2026-12-24T15:46:12+00:00",
+    "source": "python-skills/python-machine-learning-integration"
+  },
+  "python-messaging-and-events": {
+    "files": {
+      "SKILL.md": "a61e9fd4289e2675460d9d0c3f595829e7447c120fb3e096bf0c55a3a4f0da69"
+    },
+    "installed_at": "2026-12-24T15:46:12+00:00",
+    "source": "python-skills/python-messaging-and-events"
+  },
+  "python-micropython": {
+    "files": {
+      "SKILL.md": "6f0262ea3b699c33c2447500d3850b0c4c86fb0ea07bd956a789cb835b329206"
+    },
+    "installed_at": "2026-12-24T15:46:12+00:00",
+    "source": "python-skills/python-micropython"
+  },
+  "python-micropython-concurrency": {
+    "files": {
+      "SKILL.md": "327824f9e6cf85a7bc968a253fc54d762692de56deee0780e7f6d255d0b9aafa"
+    },
+    "installed_at": "2026-12-24T15:46:12+00:00",
+    "source": "python-skills/python-micropython-concurrency"
+  },
+  "python-micropython-device-workflow": {
+    "files": {
+      "SKILL.md": "8693b0c1e3c82f20e05ff987f945339e8bd63a955a1121588cec436f3b77f86f"
+    },
+    "installed_at": "2026-12-24T15:46:12+00:00",
+    "source": "python-skills/python-micropython-device-workflow"
+  },
+  "python-micropython-networking": {
+    "files": {
+      "SKILL.md": "f688e3037d3580ea23fdb8e1e949112591c55f9d19e9e43d468a32ad643a6dd3"
+    },
+    "installed_at": "2026-12-24T15:46:12+00:00",
+    "source": "python-skills/python-micropython-networking"
+  },
+  "python-micropython-peripherals": {
+    "files": {
+      "SKILL.md": "5ef8b0b0aad33c14e72c598aec3127f78ac2221a1d9e39eb2bf8989eefbcfc4e"
+    },
+    "installed_at": "2026-12-24T15:46:12+00:00",
+    "source": "python-skills/python-micropython-peripherals"
+  },
+  "python-micropython-testing": {
+    "files": {
+      "SKILL.md": "74dbdc0074e2d072c5f026247be6f37ec59ee363a14fdf98e65dab72481e417b"
+    },
+    "installed_at": "2026-12-24T15:46:12+00:00",
+    "source": "python-skills/python-micropython-testing"
+  },
+  "python-new-project": {
+    "files": {
+      "SKILL.md": "eed977929623c0fd44fb742377b73f146aa6facb7e9d9732bd564d13eda7c77e"
+    },
+    "installed_at": "2026-12-24T15:46:12+00:00",
+    "source": "python-skills/python-new-project"
+  },
+  "python-nosql-and-caching": {
+    "files": {
+      "SKILL.md": "bd41e996fc5982152cb81874e83348057b8095630c616cd38822ed38138fc5fc"
+    },
+    "installed_at": "2026-12-24T15:46:12+00:00",
+    "source": "python-skills/python-nosql-and-caching"
+  },
+  "python-orm-and-migrations": {
+    "files": {
+      "SKILL.md": "6c5b0b3d42558569bca80a67306ab14ef9a49cdc14e6e94f644b67071ec9d9e2"
+    },
+    "installed_at": "2026-12-24T15:46:12+00:00",
+    "source": "python-skills/python-orm-and-migrations"
+  },
+  "python-packaging-and-distribution": {
+    "files": {
+      "SKILL.md": "a831bad511bef8923b5373ba2b3d128452f4f59dfece883459ed7d7fa9de4a64"
+    },
+    "installed_at": "2026-12-24T15:46:12+00:00",
+    "source": "python-skills/python-packaging-and-distribution"
+  },
+  "python-parallel-processing": {
+    "files": {
+      "SKILL.md": "a2f7b4532d0e796aab584f152f86758edef0194523f4afeb42f2a602651f8cee"
+    },
+    "installed_at": "2026-12-24T15:46:12+00:00",
+    "source": "python-skills/python-parallel-processing"
+  },
+  "python-performance-optimization": {
+    "files": {
+      "SKILL.md": "5d377841099e1bbca558973ea1694fda64f67362bedb8ccb9cc96c70ebf404b7"
+    },
+    "installed_at": "2026-12-24T15:46:12+00:00",
+    "source": "python-skills/python-performance-optimization"
+  },
+  "python-project-setup": {
+    "files": {
+      "SKILL.md": "a09264334af0359c5e31e069a8bd6fc0e90f2d80ed6dd1271859f766efa6ce7e"
+    },
+    "installed_at": "2026-12-24T15:46:12+00:00",
+    "source": "python-skills/python-project-setup"
+  },
+  "python-real-time-communication": {
+    "files": {
+      "SKILL.md": "56d65ace5db60b5e7b78132565188e075c9c89723c90cdab93c0f31b9db1967e"
+    },
+    "installed_at": "2026-12-24T15:46:12+00:00",
+    "source": "python-skills/python-real-time-communication"
+  },
+  "python-relational-database-access": {
+    "files": {
+      "SKILL.md": "c77725c1912b146c5941c4f1079e863bf23d78a4ef0ff6a3c46f88c736f27650"
+    },
+    "installed_at": "2026-12-24T15:46:12+00:00",
+    "source": "python-skills/python-relational-database-access"
+  },
+  "python-resource-management": {
+    "files": {
+      "SKILL.md": "1ccd734ff1e03654869652978aa293f3dffb574b94dc2500467b83185b658198"
+    },
+    "installed_at": "2026-12-24T15:46:12+00:00",
+    "source": "python-skills/python-resource-management"
+  },
+  "python-scientific-computing": {
+    "files": {
+      "SKILL.md": "5cf97fde97260726706d551809488be10cc97a9d110d587874d2466aa51a10ff"
+    },
+    "installed_at": "2026-12-24T15:46:12+00:00",
+    "source": "python-skills/python-scientific-computing"
+  },
+  "python-system-automation": {
+    "files": {
+      "SKILL.md": "ea63c8d982adaf5f9e95290f14f23cc5f9178c6f9927e5e2f0822610f373d9f6"
+    },
+    "installed_at": "2026-12-24T15:46:12+00:00",
+    "source": "python-skills/python-system-automation"
+  },
+  "python-test-fixtures-and-mocking": {
+    "files": {
+      "SKILL.md": "c4f47355f98bfdfb52752aa7aa975b6ae6ce632cdf6eb989ef500c94a44201a2"
+    },
+    "installed_at": "2026-12-24T15:46:12+00:00",
+    "source": "python-skills/python-test-fixtures-and-mocking"
+  },
+  "python-type-annotations": {
+    "files": {
+      "SKILL.md": "031269b27f6ed0352e65a142c58213d3a685546046151a753a460c0fc64ec113"
+    },
+    "installed_at": "2026-12-24T15:46:12+00:00",
+    "source": "python-skills/python-type-annotations"
+  },
+  "python-unit-testing": {
+    "files": {
+      "SKILL.md": "a2be05bf9f033327c6219ece1d4087dc93008b49e202f8988f1af784f18a607e"
+    },
+    "installed_at": "2026-12-24T15:46:12+00:00",
+    "source": "python-skills/python-unit-testing"
+  },
+  "python-web-applications": {
+    "files": {
+      "SKILL.md": "6b1991a5cbb88aa0354134b12dc3f4e18347ffb02078e471e0382c2d4474691a"
+    },
+    "installed_at": "2026-12-24T15:46:12+00:00",
+    "source": "python-skills/python-web-applications"
+  },
+  "python-web-scraping": {
+    "files": {
+      "SKILL.md": "dc43a633218c736b18694b7a6ed4aa4b285702d8272138a554be10ee13fb73f6"
+    },
+    "installed_at": "2026-12-24T15:46:12+00:00",
+    "source": "python-skills/python-web-scraping"
+  },
+  "web-alpine-js": {
+    "files": {
+      "SKILL.md": "68fada3ab5db2f803291e1abaf52f45e513b498e75669cfd2548264a014bcfba"
+    },
+    "installed_at": "2026-12-24T15:46:12+00:00",
+    "source": "web-skills/web-alpine-js"
+  },
+  "web-build-and-delivery": {
+    "files": {
+      "SKILL.md": "4ff534c8ecdf981538e682573e5e097c632fbd76710b4e86bcd9bac4549e0d49"
+    },
+    "installed_at": "2026-12-24T15:46:12+00:00",
+    "source": "web-skills/web-build-and-delivery"
+  },
+  "web-frontend-practices": {
+    "files": {
+      "SKILL.md": "f7d40919f13156ab0925d80cad6b2dad6702eade2995a24aaff962bfa407d66c"
+    },
+    "installed_at": "2026-12-24T15:46:12+00:00",
+    "source": "web-skills/web-frontend-practices"
+  },
+  "web-frontend-security": {
+    "files": {
+      "SKILL.md": "601900610db5f628e9bfc003c2dacb40ce8937eceaa706e8bec8647adc576718"
+    },
+    "installed_at": "2026-12-24T15:46:12+00:00",
+    "source": "web-skills/web-frontend-security"
+  },
+  "web-frontend-testing": {
+    "files": {
+      "SKILL.md": "755ab34a009b11bf7bf2e45d6e92da1b194ad0bbd9a1988cb49a7a4449fff5f2"
+    },
+    "installed_at": "2026-12-24T15:46:12+00:00",
+    "source": "web-skills/web-frontend-testing"
+  },
+  "web-htmx": {
+    "files": {
+      "SKILL.md": "a8b66dc33725e2b8c8ff6f90c49db256c545d6f21535bcfbeff65a54546f4dfb"
+    },
+    "installed_at": "2026-12-24T15:46:12+00:00",
+    "source": "web-skills/web-htmx"
+  },
+  "web-new-project": {
+    "files": {
+      "SKILL.md": "fa3789b36d4b5f9a1d89720a29fb1da0e80631e79eedea62199979d8c80a8b2e"
+    },
+    "installed_at": "2026-12-24T15:46:12+00:00",
+    "source": "web-skills/web-new-project"
+  },
+  "web-project-setup": {
+    "files": {
+      "SKILL.md": "ca035121d00fca836b7c638cc2761254a4f885ecd9c0330b348a4d8cdbc3fc83"
+    },
+    "installed_at": "2026-12-24T15:46:12+00:00",
+    "source": "web-skills/web-project-setup"
+  },
+  "web-realtime-updates": {
+    "files": {
+      "SKILL.md": "d08aee2803af712deb39e5b3ed9768e7b71139709abc68775912baafc150dbf3"
+    },
+    "installed_at": "2026-12-24T15:46:12+00:00",
+    "source": "web-skills/web-realtime-updates"
+  },
+  "web-styling": {
+    "files": {
+      "SKILL.md": "3f4f0f127180d385e39ecb3c5dcdf289f0a1d51aff316e3274e28013824463eb"
+    },
+    "installed_at": "2026-12-24T15:46:12+00:00",
+    "source": "web-skills/web-styling"
+  },
+  "web-tailwind": {
+    "files": {
+      "SKILL.md": "4e1e73406d4db731d0240bb4201e170ad782cf53efbfc3787dd27e9b272cd282"
+    },
+    "installed_at": "2026-12-24T15:46:12+00:00",
+    "source": "web-skills/web-tailwind"
+  },
+  "web-templating": {
+    "files": {
+      "SKILL.md": "545b21e39b1ade5f0a44f46332452d64044961406e5fba47e2420982520cfb41"
+    },
+    "installed_at": "2026-12-24T15:46:12+00:00",
+    "source": "web-skills/web-templating"
+  }
+}
