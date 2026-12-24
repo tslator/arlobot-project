@@ -1,19 +1,26 @@
 # docker/compose.dev.yaml — local dev loop: sim + bridge (bead arlobot-mb9.3;
 # repo-plan-v0 §7 B3, D11).
 #
-# Both services share one image (docker/Dockerfile.bridge, built from the
-# repo root). The bridge owns the sim's TCP link (flock-equivalent session
+# Both core services share one image (docker/Dockerfile.bridge, built from
+# the repo root); an optional profile-gated `gui` service (Dockerfile.gui)
+# layers rviz2 on top for manual evaluation. The bridge owns the sim's TCP
+# link (flock-equivalent session
 # ownership per protocol §2); ROS discovery rides the compose network with
 # FastDDS (Humble default) multicast between the two containers.
 #
 #   docker compose -f docker/compose.dev.yaml up --build      # dev loop
 #   docker compose -f docker/compose.dev.yaml run --rm smoke  # B3 smoke
+#   docker compose -f docker/compose.dev.yaml --profile gui up gui  # rviz2
 #
 # With the stack up, the `arlo` console can share the busy link through the
 # bridge relay from the host:  arlo --tcp 127.0.0.1:7777 status
 name: arlobot-dev
 
 x-bridge-image: &bridge-image
+  # Explicit tag so the gui overlay's `FROM arlobot-bridge:dev` resolves
+  # from the local store (compose's default project-service naming would
+  # otherwise leave BuildKit to pull the tag from the registry).
+  image: arlobot-bridge:dev
   build:
     context: ..
     dockerfile: docker/Dockerfile.bridge
@@ -54,6 +61,38 @@ services:
         condition: service_healthy
     ports:
       - "127.0.0.1:7777:7777"
+
+  # GUI overlay (manual evaluation only, profile-gated): rviz2 watching the
+  # sim's odom over the compose network. The bridge image stays headless
+  # (D11); this builds a throwaway overlay instead. Display rides
+  # X11-over-XWayland — works from Wayland desktops (GNOME/KDE serve X11
+  # clients via XWayland). One-time host setup: `xhost +local:` (or an
+  # xauth cookie). Run:
+  #   docker compose -f docker/compose.dev.yaml --profile gui up gui
+  gui:
+    image: arlobot-bridge:gui
+    build:
+      context: ..
+      dockerfile: docker/Dockerfile.gui
+      # Build the overlay directly on the bridge *build result* (named
+      # context), not on a local tag that may not exist yet when Compose
+      # dispatches both builds in parallel. Requires Compose >= 2.24; on
+      # older versions build the base first:
+      #   docker compose -f docker/compose.dev.yaml build bridge
+      args:
+        BASE_IMAGE: basectx
+      additional_contexts:
+        basectx: service:bridge
+    environment:
+      DISPLAY: ${DISPLAY:-:0}
+    volumes:
+      - /tmp/.X11-unix:/tmp/.X11-unix
+    depends_on:
+      bridge:
+        condition: service_started
+    profiles: ["gui"]
+    stdin_open: true
+    tty: true
 
   # B3 acceptance smoke: ROS cmd_vel → sim odom moves. Profile-gated so
   # `up` stays the long-running dev loop; run it explicitly:

@@ -9,7 +9,8 @@ in the image, and the `arlobot` Python dist stays ROS-free (plan D5/D11).
 | File | Role |
 |---|---|
 | `Dockerfile.bridge` | `ros:humble`-based image: builds `arlobot_sim` (CMake), pip-installs the `arlobot` dist on Humble's Python 3.10 (A7), and colcon-builds `ros/arlobot_msgs` into the `/opt/arlobot/install` overlay (§7.1, C14). Build context is the **repo root**. |
-| `compose.dev.yaml` | `sim` (the committed `arlobot_sim` over TCP) + `bridge` (the ROS 2 node) + a profile-gated `smoke` service. |
+| `Dockerfile.gui` | Throwaway **overlay** on `arlobot-bridge:dev` adding `ros-humble-rviz2` + `xauth` for manual evaluation. Never shipped; the bridge image stays headless (D11). See the GUI section below. |
+| `compose.dev.yaml` | `sim` (the committed `arlobot_sim` over TCP) + `bridge` (the ROS 2 node) + profile-gated `smoke` and `gui` services. |
 | `smoke_compose.py` | B3 acceptance smoke: ROS `cmd_vel` → sim `odom` moves, across the two containers. |
 
 ## Dev loop
@@ -44,6 +45,58 @@ PASS line: `PASS: compose smoke — cmd_vel 0.2 m/s → sim odom v=… x=…`.
 The smoke opens a console session over the bridge relay, sets PID mode,
 publishes `cmd_vel`, and requires the sim's ODOM telemetry to come back as
 real motion (`v ≥ 0.05 m/s`, `x > 0`) before handing the board back to IDLE.
+
+## GUI overlay (rviz2, manual evaluation)
+
+The shipped bridge image is headless by design (D11): `ros:humble` is the
+ros-core variant and carries no GUI stack. For a visual check of the bridge
+(sim odom moving while `cmd_vel` is published), build the throwaway overlay
+and run the profile-gated `gui` service:
+
+```bash
+xhost +local:            # once per host session (or use an xauth cookie)
+docker compose -f docker/compose.dev.yaml --profile gui up gui
+```
+
+The `gui` build layers on the bridge build result via a named build
+context (`additional_contexts: basectx: service:bridge`), so one command
+builds bridge → gui in order and BuildKit never resolves
+`arlobot-bridge:dev` against the registry. This needs Compose >= 2.24; on
+older versions build the base once up front:
+`docker compose -f docker/compose.dev.yaml build bridge` (or
+`docker build -f docker/Dockerfile.bridge -t arlobot-bridge:dev .`).
+
+The container joins the compose network, so FastDDS discovery finds the
+bridge node and the preconfigured view (`docker/rviz_odom.rviz`: Grid +
+`/odom` trail, fixed frame `odom`) shows the robot moving. Drive it from
+another shell:
+
+```bash
+docker compose -f docker/compose.dev.yaml exec bridge bash -lc \
+  '. /opt/arlobot/install/setup.bash && ros2 topic pub --rate 10 cmd_vel \
+   geometry_msgs/msg/Twist "{linear: {x: 0.2}, angular: {z: 0.3}}"'
+```
+
+Display plumbing is **X11-over-XWayland**: the `gui` service mounts
+`/tmp/.X11-unix` and passes `$DISPLAY` (default `:0`). This works from
+Wayland desktops too — GNOME/KDE serve X11 clients via XWayland, and the
+Qt5 in the image ships the `xcb` platform plugin. Native Wayland instead
+would need `qtwayland5`, a `$XDG_RUNTIME_DIR` socket mount, matching the
+host uid (`--user`), and `/dev/dri` for GL — deliberately not taken on here.
+
+If rviz opens but shows nothing, check DDS first: from the gui container,
+`ros2 topic hz /odom` must report the bridge's rate (same compose network,
+default `ROS_DOMAIN_ID`).
+
+Expected startup noise on a host with a direct-rendering GPU: `libGL error:
+... failed to load driver: radeonsi/amdgpu` lines — the container has no
+`/dev/dri`, so libGL's direct-render attempt fails and falls back to GLX
+through the X server (hardware-accelerated on XWayland; rviz then reports
+its OpenGL version normally). For direct rendering instead, add
+`devices: ["/dev/dri"]` and `group_add: ["render"]` to the `gui` service
+and run with a matching `--user` so render-group permissions apply.
+`QStandardPaths: XDG_RUNTIME_DIR not set` is likewise harmless for a
+single-user root container.
 
 ## Live bridge contract tests (T1–T10) in-image
 

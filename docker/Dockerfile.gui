@@ -1,0 +1,44 @@
+# syntax=docker/dockerfile:1
+# docker/Dockerfile.gui — throwaway GUI overlay for the dev loop (rviz2).
+#
+# NOT part of the shipped deployment image: Dockerfile.bridge stays headless
+# by design (plan D11). This overlay layers rviz2 + X11 plumbing on top of
+# arlobot-bridge:dev for *manual* evaluation of the bridge — watching the
+# sim's odom move while cmd_vel is published.
+#
+# Build context is the repo root (the bridge image must exist first; the
+# compose `gui` profile handles the ordering):
+#
+#     docker build -f docker/Dockerfile.bridge -t arlobot-bridge:dev .
+#     docker build -f docker/Dockerfile.gui    -t arlobot-bridge:gui  .
+#
+# Display rides X11-over-XWayland: the host must expose an X socket at
+# $DISPLAY — GNOME/KDE Wayland sessions do this via XWayland by default —
+# and allow local connections (`xhost +local:`, or an xauth cookie). The
+# base Qt5 ships the xcb platform plugin, so no Wayland packages are
+# needed for this route (native Wayland would additionally need qtwayland5,
+# the $XDG_RUNTIME_DIR socket mount, uid matching, and /dev/dri).
+
+# Base image. Standalone builds use the locally tagged bridge image
+# (build Dockerfile.bridge first). The compose `gui` service instead
+# overrides BASE_IMAGE with a named build context wired to the bridge
+# service build (`additional_contexts: basectx: service:bridge`), so a
+# single `compose up gui` builds bridge → gui in dependency order without
+# BuildKit ever resolving arlobot-bridge:dev against the registry.
+
+ARG BASE_IMAGE=arlobot-bridge:dev
+FROM ${BASE_IMAGE}
+
+# ros-humble-rviz2: rviz2 with the default displays (Odometry, TF, Grid) —
+# smaller than the full ros-humble-desktop and everything this view needs.
+# xauth/x11-utils: X cookie handling and xdpyinfo for display checks.
+RUN apt-get update \
+ && apt-get install -y --no-install-recommends ros-humble-rviz2 xauth x11-utils \
+ && rm -rf /var/lib/apt/lists/*
+
+# Preconfigured view: Grid + /odom odometry trail (frames odom → base_link
+# per the bridge node's frozen ids; no TF display — the bridge publishes
+# odom messages, not a tf stream).
+COPY docker/rviz_odom.rviz /opt/arlobot/rviz_odom.rviz
+
+CMD ["bash", "-lc", ". /opt/arlobot/install/setup.bash && exec rviz2 -d /opt/arlobot/rviz_odom.rviz"]
