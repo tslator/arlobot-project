@@ -1,0 +1,307 @@
+"""session.py — the console session core (framework-agnostic, no Textual).
+
+``ConsoleSession`` owns a transport plus a :class:`~arlobot.link.LinkClient`
+and presents the three things a console UI needs:
+
+* **one reader thread** that exclusively owns the ``LinkClient`` (the
+  client is documented single-threaded, so no other thread may touch it):
+  each iteration drains the command paths first, else runs
+  ``client.poll()`` and feeds decoded STATUS/PONG/telemetry into the
+  shared :class:`~arlobot.console.telemetry.TelemetryStore`;
+* **command paths** serialized through the reader (window-1 is then
+  structural): ordinary commands ride a FIFO; ``ESTOP`` uses a
+  single priority slot checked *before* the FIFO every iteration, so it
+  preemns queued work; ``CMD_VEL`` uses a single latest-value slot
+  overwritten in place — teleop is state, not a stream of events, so
+  intermediates are dropped rather than replayed;
+* **a ConsoleEvent stream** via callbacks (see
+  :mod:`arlobot.console.events`): connected / disconnected / link-lost /
+  status-updated / command-result.
+
+``clock`` is injected per the existing link convention (design §3
+testability rule); tests drive a fake clock and the fake transport's
+scripted-peer replies with no sleeps. ``connect()`` runs the HELLO
+gate before the reader starts; ``shutdown()`` sets the stop event,
+joins the thread, and closes the transport cleanly even if the reader
+is parked inside a ``poll`` (the poll timeout bounds the wait, and the
+reader's teardown closes the transport on every exit path).
+"""
+
+from __future__ import annotations
+
+import queue
+import threading
+import time
+from collections.abc import Callable
+from dataclasses import dataclass
+
+from arlobot.gen import codec
+from arlobot.gen.codec import Frame
+from arlobot.link import (
+    CommandResult,
+    LinkClient,
+    LinkFaultError,
+    LinkLost,
+    Transport,
+    TransportError,
+)
+
+from .events import ConsoleEvent, ConsoleEventKind, EventRegistry
+from .telemetry import TelemetryStore, is_telemetry
+
+# Per-poll budget for the reader thread: bounds shutdown latency and the
+# staleness of the store without busy-spinning a real transport.
+DEFAULT_POLL_TIMEOUT_S = 0.02
+
+
+@dataclass(frozen=True)
+class _Command:
+    """One queued request as the reader thread sees it."""
+
+    msg_id: int
+    body: bytes
+    is_ping: bool = False
+
+
+class ConsoleSession:
+    """Transport + LinkClient owner with a single reader thread.
+
+    ``transport_factory`` opens the link (same contract as the bridge's
+    ``link_factory``); ``clock`` is injected for deterministic tests.
+    All public methods are thread-safe.
+    """
+
+    def __init__(
+        self,
+        transport_factory: Callable[[], Transport],
+        *,
+        clock: Callable[[], float] = time.monotonic,
+        poll_timeout: float = DEFAULT_POLL_TIMEOUT_S,
+        host_id: str | None = None,
+        store: TelemetryStore | None = None,
+        join_timeout: float = 5.0,
+        on_error: Callable[[BaseException], None] = lambda exc: None,
+    ) -> None:
+        self._transport_factory = transport_factory
+        self._clock = clock
+        self._poll_timeout = poll_timeout
+        self._host_id = host_id
+        self._join_timeout = join_timeout
+        self.store = store if store is not None else TelemetryStore()
+        self.events = EventRegistry(on_error=on_error)
+        self._client: LinkClient | None = None
+        self._transport: Transport | None = None
+        self._thread: threading.Thread | None = None
+        self._stop = threading.Event()
+        self._fifo: queue.Queue[_Command] = queue.Queue()
+        self._slot_lock = threading.Lock()
+        self._priority: _Command | None = None  # ESTOP: one slot, latest wins
+        self._cmd_vel: _Command | None = None  # teleop: latest value only
+        self._ping_sent_at: float | None = None
+        self._close_lock = threading.Lock()
+        self._transport_closed = True
+        self._link_died = False
+
+    # -- public surface ------------------------------------------------------
+
+    @property
+    def hello_ack(self) -> codec.HelloAckFields | None:
+        return self._client.hello_ack if self._client is not None else None
+
+    @property
+    def connected(self) -> bool:
+        return self._thread is not None and self._thread.is_alive()
+
+    def subscribe(
+        self, callback: Callable[[ConsoleEvent], None]
+    ) -> Callable[[ConsoleEvent], None]:
+        """Register an event callback (runs on the reader thread)."""
+        return self.events.subscribe(callback)
+
+    def unsubscribe(self, callback: Callable[[ConsoleEvent], None]) -> None:
+        self.events.unsubscribe(callback)
+
+    def connect(self) -> codec.HelloAckFields:
+        """Open the transport, run the HELLO gate, start the reader.
+
+        Raises whatever ``transport_factory`` / ``hello()`` raise
+        (:class:`PortBusyError`, :class:`VersionMismatchError`, …); on
+        any failure nothing is left open and no thread is started.
+        """
+        if self._client is not None:
+            raise RuntimeError("ConsoleSession already connected")
+        transport = self._transport_factory()
+        try:
+            kwargs: dict = {"clock": self._clock}
+            if self._host_id is not None:
+                kwargs["host_id"] = self._host_id
+            client = LinkClient(transport, **kwargs)
+            ack = client.hello()
+        except Exception:
+            try:
+                transport.close()
+            except Exception:  # noqa: BLE001, S110 — best-effort cleanup
+                pass
+            raise
+        self._transport = transport
+        self._client = client
+        self._transport_closed = False
+        self._link_died = False
+        self._stop.clear()
+        self.store.note_link_up(self._clock())
+        self._thread = threading.Thread(
+            target=self._run, name="console-reader", daemon=True
+        )
+        self._thread.start()
+        self.events.publish(ConsoleEvent(ConsoleEventKind.CONNECTED, ack))
+        return ack
+
+    def submit(self, msg_id: int, body: bytes = b"") -> None:
+        """Queue an ordinary ACKed command on the FIFO (window-1 order)."""
+        self._require_client()
+        self._fifo.put(_Command(int(msg_id), bytes(body)))
+
+    def send_estop(self) -> None:
+        """Put ESTOP in the priority slot (checked before the FIFO).
+
+        One slot, latest wins: a second ESTOP before the first is sent
+        is a no-op in effect, so the slot can never grow.
+        """
+        self._require_client()
+        with self._slot_lock:
+            self._priority = _Command(int(codec.MsgId.ESTOP), b"")
+
+    def send_cmd_vel(self, v_m_s: float, w_rad_s: float) -> None:
+        """Overwrite the latest-value ``CMD_VEL`` slot (teleop is state).
+
+        Intermediates are dropped by design: the reader always sends the
+        freshest velocity, never a replayed queue.
+        """
+        self._require_client()
+        body = codec.cmd_vel_encode(
+            codec.CmdVelFields(v_m_s=float(v_m_s), w_rad_s=float(w_rad_s))
+        )
+        with self._slot_lock:
+            self._cmd_vel = _Command(int(codec.MsgId.CMD_VEL), body)
+
+    def ping(self) -> None:
+        """Queue a fire-and-forget PING; the reader records the PONG RTT
+        in the store when the echo arrives (mirrors ``arlo ping``)."""
+        self._require_client()
+        self._fifo.put(_Command(int(codec.MsgId.PING), b"", is_ping=True))
+
+    def shutdown(self) -> None:
+        """Stop the reader, join it, close the transport. Idempotent."""
+        self._stop.set()
+        thread = self._thread
+        if thread is not None:
+            thread.join(self._join_timeout)
+            self._thread = None
+        self._close_transport()
+        if self._client is not None and not self._link_died:
+            self._client = None
+            self.events.publish(ConsoleEvent(ConsoleEventKind.DISCONNECTED, "shutdown"))
+        else:
+            self._client = None
+
+    # -- reader thread ---------------------------------------------------------
+
+    def _run(self) -> None:
+        """The one reader loop: commands first, else poll + ingest."""
+        assert self._client is not None
+        try:
+            while not self._stop.is_set():
+                command = self._take_command()
+                if command is not None:
+                    if not self._execute(command):
+                        return  # link died; disconnected already published
+                    continue
+                try:
+                    frames = self._client.poll(self._poll_timeout)
+                except (LinkLost, LinkFaultError, TransportError) as exc:
+                    self._die(f"link fault: {exc}")
+                    return
+                now = self._clock()
+                for frame in frames:
+                    self._ingest(frame, now)
+                if self.store.check_link_loss(now):
+                    self.events.publish(ConsoleEvent(ConsoleEventKind.LINK_LOST))
+        finally:
+            self._close_transport()
+
+    def _take_command(self) -> _Command | None:
+        """Priority slot → CMD_VEL slot → FIFO (never more than one)."""
+        with self._slot_lock:
+            command, self._priority = self._priority, None
+            if command is None:
+                command, self._cmd_vel = self._cmd_vel, None
+        if command is not None:
+            return command
+        try:
+            return self._fifo.get_nowait()
+        except queue.Empty:
+            return None
+
+    def _execute(self, command: _Command) -> bool:
+        """Run one command on the (thread-owned) client; False = link died."""
+        assert self._client is not None
+        try:
+            if command.is_ping:
+                # Fire-and-forget like ``arlo ping``: the committed sim
+                # answers PING with the PONG echo alone, and the PONG —
+                # not an ACK — is the liveness answer.
+                self._ping_sent_at = self._clock()
+                t_ms = int(self._clock() * 1000.0) & 0xFFFFFFFF
+                self._client.send_unacked(
+                    command.msg_id, codec.ping_encode(codec.PingFields(t_ms=t_ms))
+                )
+                return True
+            result: CommandResult = self._client.command(command.msg_id, command.body)
+        except (LinkLost, LinkFaultError, TransportError) as exc:
+            self._die(f"link fault during command 0x{command.msg_id:02x}: {exc}")
+            return False
+        self.events.publish(ConsoleEvent(ConsoleEventKind.COMMAND_RESULT, result))
+        return True
+
+    def _ingest(self, frame: Frame, now: float) -> None:
+        """Feed one polled frame into the store and the event stream."""
+        try:
+            if frame.msg_id == int(codec.MsgId.STATUS):
+                fields = codec.status_decode(frame.body)
+                self.store.record_status(fields, now)
+                self.events.publish(
+                    ConsoleEvent(ConsoleEventKind.STATUS_UPDATED, fields)
+                )
+            elif frame.msg_id == int(codec.MsgId.PONG):
+                sent_at = self._ping_sent_at
+                self._ping_sent_at = None
+                if sent_at is not None:
+                    self.store.record_pong_rtt(now - sent_at, now)
+            elif is_telemetry(frame.msg_id):
+                self.store.record_telemetry(now)
+        except codec.CodecError:
+            return  # CRC-valid but body-invalid: skip the frame
+
+    def _die(self, reason: str) -> None:
+        """Link death observed by the reader: flag loss once, announce,
+        and let the ``finally`` in :meth:`_run` close the transport."""
+        self._link_died = True
+        self.store.note_link_down()
+        self.events.publish(ConsoleEvent(ConsoleEventKind.DISCONNECTED, reason))
+
+    # -- internals ---------------------------------------------------------
+
+    def _require_client(self) -> None:
+        if self._client is None:
+            raise RuntimeError("ConsoleSession is not connected")
+
+    def _close_transport(self) -> None:
+        with self._close_lock:
+            if self._transport_closed:
+                return
+            self._transport_closed = True
+        try:
+            if self._transport is not None:
+                self._transport.close()
+        except Exception:  # noqa: BLE001, S110 — deliberate swallow
+            pass
