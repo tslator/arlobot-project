@@ -32,6 +32,7 @@ from arlobot.link import (
 )
 
 from . import cal as cal_verb
+from . import tune as tune_verb
 from . import verbs
 from .verbs import NackRejection, NoReply
 
@@ -130,6 +131,60 @@ def build_parser() -> argparse.ArgumentParser:
         metavar="N",
         help="scale the per-point sample window (discard stays proportional)",
     )
+
+    p_tune = sub.add_parser("tune", help="PID tuning capture (X1)")
+    tune_sub = p_tune.add_subparsers(dest="tune_command", required=True)
+    p_tcap = tune_sub.add_parser("capture", parents=[common], help="run a step capture")
+    p_tcap.add_argument(
+        "--step",
+        type=float,
+        default=0.2,
+        metavar="M_S",
+        help="CMD_VEL step size in m/s (default 0.2; refused if above lim.v_max)",
+    )
+    p_tcap.add_argument(
+        "--wheel",
+        choices=("left", "right", "both"),
+        default="both",
+        help="which wheel(s) to identify (default both: straight-line step)",
+    )
+    p_tcap.add_argument(
+        "--settle",
+        type=float,
+        default=0.5,
+        metavar="S",
+        help="pre-step baseline window in s (default 0.5)",
+    )
+    p_tcap.add_argument(
+        "--record",
+        type=float,
+        default=3.0,
+        metavar="S",
+        help="step response record window in s (default 3.0)",
+    )
+    p_tcap.add_argument(
+        "--out", metavar="DIR", help="run dir (default tune-<board>-<utc>/)"
+    )
+    p_tcap.add_argument(
+        "--yes", action="store_true", help="skip the start confirmation"
+    )
+    p_trep = tune_sub.add_parser(
+        "report", help="print a run dir's fit + proposal (offline, no link)"
+    )
+    p_trep.add_argument("run_dir", metavar="RUN_DIR")
+    p_tapply = tune_sub.add_parser("apply", parents=[common], help="apply a proposal")
+    p_tapply.add_argument("run_dir", metavar="RUN_DIR")
+    p_tapply.add_argument(
+        "--confirm", action="store_true", help="required: proposal reviewed"
+    )
+    p_tapply.add_argument(
+        "--save", action="store_true", help="CFG_SAVE too (persist past reboot)"
+    )
+    p_tapply.add_argument(
+        "--rollback",
+        action="store_true",
+        help="restore this capture's pre-capture snapshot instead of the proposal",
+    )
     return parser
 
 
@@ -178,12 +233,34 @@ def dispatch(args: argparse.Namespace, client: LinkClient) -> int:
                 args.dwell_ms,
             )
         raise UsageError(f"unknown cal command {args.cal_command!r}")
+    if args.verb == "tune":
+        if args.tune_command == "capture":
+            return tune_verb.capture(
+                client,
+                args.step,
+                args.wheel,
+                args.settle,
+                args.record,
+                args.out,
+                args.yes,
+            )
+        if args.tune_command == "apply":
+            return tune_verb.apply(
+                client,
+                args.run_dir,
+                confirm=args.confirm,
+                save=args.save,
+                rollback=args.rollback,
+            )
+        raise UsageError(f"unknown tune command {args.tune_command!r}")
     raise UsageError(f"unknown verb {args.verb!r}")  # pragma: no cover
 
 
 def main(argv: Sequence[str] | None = None) -> int:
     """Console-script entry point (``arlo = arlobot.cli:main``)."""
     args = build_parser().parse_args(argv)
+    if args.verb == "tune" and args.tune_command == "report":
+        return tune_verb.report(args.run_dir)  # offline verb: no link
     try:
         host, port = resolve_endpoint(args)
     except UsageError as exc:

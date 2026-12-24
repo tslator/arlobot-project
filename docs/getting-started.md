@@ -14,7 +14,7 @@ A clean-slate reimplementation of the ArloBot robot core:
   Creator, Windows, synced via manifest).
 - **Protocol** — `protocol/spec.yaml` is the single source of truth; C codec, Python
   codec, rendered reference, and conformance vectors are all generated from it.
-- **Host tools** — Python dist `arlobot`: `arlo` console (status/mode/cmd/cal) and
+- **Host tools** — Python dist `arlobot`: `arlo` console (status/mode/cmd/cal/tune) and
   `arlo-bridge` (ROS2 Humble, lazy `rclpy`).
 
 Authoritative designs: [specs/](README.md#specs--specs-source-of-truth).
@@ -91,6 +91,28 @@ arlo mode pid --tcp 127.0.0.1:PORT && arlo cmd 0.1 0.0 --tcp 127.0.0.1:PORT
 
 The sim is a superloop twin: TCP link port, file-backed NVRAM twin (2048 B), first-order
 plant with encoder quantization, watchdog thread with the same gating rule as PSoC.
+
+## PID tuning capture (M5 X1)
+
+`arlo tune` identifies each wheel's speed loop from a step response and proposes
+PI gains — no hardware needed, works against the sim:
+
+```bash
+arlo tune capture --tcp 127.0.0.1:PORT        # step → SAMPLE stream → FOPDT fit → ZN PI proposal
+arlo tune report  RUN_DIR                     # offline: review the proposal (no link needed)
+arlo tune apply   RUN_DIR --tcp 127.0.0.1:PORT --confirm [--save]
+arlo tune apply   RUN_DIR --tcp 127.0.0.1:PORT --rollback --confirm
+```
+
+`capture` requires the board IDLE with no latched ESTOP/FW_FAULT, takes over
+`telem.sample_hz` for the run (restored on every exit path), and writes a run
+dir: `capture.jsonl` (header = full config snapshot — the rollback source —
+plus raw samples), `proposal.json` (the only thing `apply` writes; it never
+re-fits), and `apply.json` (audit of what was applied or rolled back).
+Proposals outside the frozen `pid.*` bounds are refused with exit 4 before
+anything touches the link; `--confirm` is always required to write gains.
+Exit codes follow the cal conventions (0 ok, 3 link abort, 4 board
+rejection/proposal refusal, 5 usage/precondition).
 
 ## ROS2 bridge (M3)
 

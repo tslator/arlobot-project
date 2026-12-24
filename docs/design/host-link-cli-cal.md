@@ -92,10 +92,19 @@ an abort cannot race a concurrent writer.
   `command(msg) → ack|nack|timeout`, `close()` — window-1 and retries hidden.
   The bridge imports the same client (its design reuses this component).
 - **`arlo` console** — the seven v1 verbs [E106] plus `arlo cal capture`
-  (flags per cal §8). Exit-code conventions follow cal §9 across the CLI.
+  (flags per cal §8) and the X1 tuning verbs `arlo tune capture|report|apply`
+  (step-response FOPDT fit → ZN PI proposal; `apply` is two-gated —
+  reviewed `proposal.json` + `--confirm` — refuses out-of-bounds proposals
+  before touching the link, and `--rollback` restores the capture's config
+  snapshot). Exit-code conventions follow cal §9 across the CLI.
 - **Calibration run artifacts** — one JSONL per run (audit trail, per-point
   records, gate verdicts, final table, readback + spin results; cal §9) and
   the frozen exit-code table (0/1/2/3/4/5).
+- **Tuning run artifacts** (X1) — one run dir per capture: `capture.jsonl`
+  (header record = full config snapshot, which is also the rollback source;
+  then raw SAMPLE records), `proposal.json` (the sole input to `apply` —
+  apply never re-fits, so what was reviewed is what is written), and
+  `apply.json` (proposal/rollback audit). `report` is fully offline.
 - **Session hygiene guarantees** callers can rely on: every exit path leaves
   the board IDLE and restores config the tool raised (cal §4 session rules);
   no tool ever sends `CFG_SAVE` implicitly [E53].

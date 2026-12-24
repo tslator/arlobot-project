@@ -199,10 +199,11 @@ static int32_t virt_enc_r;
 static float odom_acc_l;
 static float odom_acc_r;
 static uint32_t uptime_ms;
-static uint32_t tick_div;    /* STATUS divider counter */
-static float telem_odom_acc; /* ODOM rate accumulator (telem.odom_hz) */
-static float telem_enc_acc;  /* ENCODERS rate accumulator (telem.enc_hz) */
-static uint16_t status_pkt;  /* STATUS.packet_number */
+static uint32_t tick_div;      /* STATUS divider counter */
+static float telem_odom_acc;   /* ODOM rate accumulator (telem.odom_hz) */
+static float telem_enc_acc;    /* ENCODERS rate accumulator (telem.enc_hz) */
+static float telem_sample_acc; /* SAMPLE rate accumulator (telem.sample_hz) */
+static uint16_t status_pkt;    /* STATUS.packet_number */
 static volatile int g_wdt_expired;
 static arlo_session_init_t g_session_id;
 
@@ -808,6 +809,48 @@ static void emit_encoders(void) {
     }
 }
 
+/* Clamp an integer to the i16 SAMPLE field domain (defensive: the fields
+ * are physically bounded — ±500 µs PWM, a few thousand cps — but config
+ * is f32 and the encoder must not silently truncate). */
+static int16_t i16_clamp(int32_t v) {
+    if (v > 32767) {
+        return 32767;
+    }
+    if (v < -32768) {
+        return -32768;
+    }
+    return (int16_t)v;
+}
+
+/* Emit one SAMPLE telemetry frame (protocol §4 0x23): the PWM actually
+ * applied this tick, the post-floor measured cps, and the PID wheel
+ * setpoints converted to cps (zero outside closed-loop PID). This is the
+ * high-rate stream the X1 tuning capture consumes; the 20 ms tick caps
+ * the effective rate at 50 Hz even when telem.sample_hz asks for more
+ * (telem_due emits every tick above the tick rate). */
+static void emit_sample(int pwm_l_us, int pwm_r_us) {
+    arlo_sample_fields_t f;
+    uint8_t body[ARLO_SAMPLE_BODY_BYTES];
+    size_t n = 0;
+    /* m/s -> cps through the same 2*pi/cpr wheel mapping as the plant. */
+    float const mps_to_cps = sim_plant_params.cpr / (SIM_TWO_PI * sim_plant_params.wheel_radius_m);
+    f.t_ms = uptime_ms;
+    f.pwm_l_us = i16_clamp(pwm_l_us);
+    f.pwm_r_us = i16_clamp(pwm_r_us);
+    f.cps_l = i16_clamp(cps_round(plant.left.cps_meas));
+    f.cps_r = i16_clamp(cps_round(plant.right.cps_meas));
+    if (modectl.relay_on && modectl.mode == ARLO_MODE_PID) {
+        f.tgt_cps_l = i16_clamp(cps_round(pid.left.setpoint * mps_to_cps));
+        f.tgt_cps_r = i16_clamp(cps_round(pid.right.setpoint * mps_to_cps));
+    } else {
+        f.tgt_cps_l = 0;
+        f.tgt_cps_r = 0;
+    }
+    if (arlo_sample_encode(&f, body, sizeof body, &n) == ARLO_OK) {
+        emit_reply(ARLO_MSG_SAMPLE, body, n);
+    }
+}
+
 /* Emit one ODOM telemetry frame (protocol §4 0x21): the session
  * integrator's pose + instantaneous v/w + the plant's counts. */
 static void emit_odom(void) {
@@ -939,6 +982,10 @@ static void control_tick(void) {
             telem_due(&telem_enc_acc, telem_hz)) {
             emit_encoders();
         }
+        if (arlo_config_get(&g_cfg, ARLO_CFG_TELEM_SAMPLE_HZ, &telem_hz) == ARLO_CFG_OK &&
+            telem_due(&telem_sample_acc, telem_hz)) {
+            emit_sample(pwm_l, pwm_r);
+        }
     }
 }
 
@@ -998,6 +1045,7 @@ static void sim_boot_reset(void) {
     odom_acc_r = 0.0f;
     telem_odom_acc = 0.0f;
     telem_enc_acc = 0.0f;
+    telem_sample_acc = 0.0f;
     uptime_ms = 0U;
 
     /* Fresh boot: clean latches + counters, then the wdt_reset boot latch
