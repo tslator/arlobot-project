@@ -24,14 +24,44 @@ reads :class:`~arlobot.console.telemetry.TelemetryStore`:
 from .events import ConsoleEvent, ConsoleEventKind, EventRegistry
 from .session import DEFAULT_POLL_TIMEOUT_S, ConsoleSession
 from .telemetry import LINK_LOSS_S, TelemetrySnapshot, TelemetryStore
+from .verbs import (
+    CmdResult,
+    EstopResult,
+    MissingReply,
+    ModeResult,
+    NackRejected,
+    PingResult,
+    StatusResult,
+    assert_estop,
+    clear_estop,
+    hello_info,
+    run_cmd,
+    run_ping,
+    set_mode,
+    stream_status,
+)
 
 __all__ = [
     "DEFAULT_POLL_TIMEOUT_S",
     "LINK_LOSS_S",
+    "CmdResult",
     "ConsoleEvent",
     "ConsoleEventKind",
     "ConsoleSession",
+    "EstopResult",
     "EventRegistry",
+    "MissingReply",
+    "ModeResult",
+    "NackRejected",
+    "PingResult",
+    "StatusResult",
     "TelemetrySnapshot",
     "TelemetryStore",
+    "assert_estop",
+    "clear_estop",
+    "hello_info",
+    "run_cmd",
+    "run_ping",
+    "set_mode",
+    "stream_status",
 ]

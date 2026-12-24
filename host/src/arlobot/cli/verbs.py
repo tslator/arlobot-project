@@ -1,31 +1,23 @@
-"""Verb implementations: one or a few ``LinkClient`` calls each (design §3).
+"""Verb implementations: thin CLI adapters over the console core verbs.
 
-Every verb runs after the ``HELLO`` gate (protocol §2) and prints its
-result to stdout; failures raise :class:`NackRejection` (MCU said NACK →
-exit class 4) or :class:`NoReply` (expected reply missing → exit class 3);
-link faults propagate from the client (also class 3). No retry, window,
-or framing logic lives here — :class:`arlobot.link.LinkClient` owns all
-of it.
+Every verb runs after the ``HELLO`` gate (protocol §2), calls a
+data-returning function from :mod:`arlobot.console.verbs`, and renders
+the result through :mod:`arlobot.cli.format`. Failures raise
+:class:`NackRejection` (MCU said NACK → exit class 4) or :class:`NoReply`
+(expected reply missing → exit class 3); link faults propagate from the
+client (also class 3). All link interaction lives in the console core;
+this module owns only the operator text and the CLI exit-code classes.
 """
 
 from __future__ import annotations
 
-import time
+from collections.abc import Callable
 
+from arlobot.console import verbs as core
 from arlobot.gen import codec
 from arlobot.link import LinkClient
 
 from .format import format_hello_ack, format_status, mode_name, nack_name
-
-# How long a verb waits for one STATUS frame after a mode change, and for
-# a PONG after an ACKed PING. Both are generous vs. the frozen budgets
-# (protocol §3.2 ACK 100 ms; sim STATUS stream 5 Hz).
-_STATUS_LOOKBACK_S = 1.0
-_PONG_WAIT_S = 1.0
-# Bounded wait so a scripted `status --count N` cannot hang on a quiet link.
-_STATUS_COUNT_DEADLINE_S = 10.0
-
-_MODE_ARG = {"idle": codec.Mode.IDLE, "pid": codec.Mode.PID, "raw": codec.Mode.RAW}
 
 
 class NackRejection(Exception):
@@ -41,62 +33,39 @@ class NoReply(Exception):
     """Expected reply never arrived within its budget (exit class 3)."""
 
 
-def _command(client: LinkClient, msg_id: int, body: bytes = b"") -> None:
-    """Windowed command; raise :class:`NackRejection` on NACK (§3.1)."""
-    result = client.command(msg_id, body)
-    if not result.ok:
-        raise NackRejection(msg_id, result.nack_code)
+def _run(fn: Callable, *args, **kwargs):
+    """Call a console verb, translating its errors to the CLI classes so
+    main.py's exit-code mapping stays untouched."""
+    try:
+        return fn(*args, **kwargs)
+    except core.NackRejected as exc:
+        raise NackRejection(exc.msg_id, exc.nack_code) from exc
+    except core.MissingReply as exc:
+        raise NoReply(str(exc)) from exc
 
 
-def _print_status(frame, msg_id: int) -> bool:
-    """Print ``frame`` if it is a STATUS telemetry frame; True if printed."""
-    if frame.msg_id == msg_id:
-        print(format_status(codec.status_decode(frame.body)))
-        return True
-    return False
-
-
-def _await_status(client: LinkClient, wait_s: float = _STATUS_LOOKBACK_S) -> None:
-    """Print the first STATUS frame seen within ``wait_s`` (best effort)."""
-    deadline = time.monotonic() + wait_s
-    while time.monotonic() < deadline:
-        for frame in client.poll(0.1):
-            if _print_status(frame, codec.MsgId.STATUS):
-                return
+def _print_status(status: codec.StatusFields) -> None:
+    print(format_status(status))
 
 
 def hello(client: LinkClient) -> int:
     """HELLO handshake; print the board identity from HELLO_ACK (§2)."""
-    print(format_hello_ack(client.hello_ack))
+    print(format_hello_ack(_run(core.hello_info, client)))
     return 0
 
 
 def ping(client: LinkClient) -> int:
-    """PING t_ms → PONG echo (§4); report the round-trip time.
+    """PING/PONG round trip (§4); report the RTT, flag an echo mismatch.
 
-    Sent fire-and-forget: the committed sim (session.c) answers PING with
-    the PONG echo alone, and the PONG — not an ACK — is the liveness
-    answer the operator cares about, so the verb measures the send→PONG
-    round trip. A spec-literal MCU that also ACKs the PING is unaffected:
-    the stray ACK simply queues unread.
+    A mismatched PONG echo prints first, then aborts (exit class 3) —
+    the operator sees exactly what came back before the failure line.
     """
-    t_ms = time.monotonic_ns() // 1_000_000 & 0xFFFFFFFF
-    t0 = time.monotonic()
-    client.send_unacked(
-        codec.MsgId.PING, codec.ping_encode(codec.PingFields(t_ms=t_ms))
-    )
-    deadline = t0 + _PONG_WAIT_S
-    while time.monotonic() < deadline:
-        for frame in client.poll(0.05):
-            if frame.msg_id == codec.MsgId.PONG:
-                pong = codec.pong_decode(frame.body)
-                rtt_ms = (time.monotonic() - t0) * 1000.0
-                echo = "" if pong.t_ms == t_ms else f" MISMATCH sent {t_ms}"
-                print(f"pong t_ms={pong.t_ms}{echo} rtt={rtt_ms:.1f} ms")
-                if pong.t_ms != t_ms:
-                    raise NoReply(f"PONG echoed {pong.t_ms}, sent {t_ms}")
-                return 0
-    raise NoReply("no PONG within 1 s of PING")
+    result = _run(core.run_ping, client)
+    echo = "" if result.matched else f" MISMATCH sent {result.t_ms}"
+    print(f"pong t_ms={result.echoed_ms}{echo} rtt={result.rtt_ms:.1f} ms")
+    if not result.matched:
+        raise NoReply(f"PONG echoed {result.echoed_ms}, sent {result.t_ms}")
+    return 0
 
 
 def status(client: LinkClient, count: int | None, duration: float | None) -> int:
@@ -106,87 +75,71 @@ def status(client: LinkClient, count: int | None, duration: float | None) -> int
     ``--count`` the link never delivers within its window is a link abort
     (exit class 3), not a success.
     """
-    if count is not None and duration is None:
-        duration = _STATUS_COUNT_DEADLINE_S
-    deadline = None if duration is None else time.monotonic() + duration
-    seen = 0
-    try:
-        while True:
-            for frame in client.poll(0.2):
-                if _print_status(frame, codec.MsgId.STATUS):
-                    seen += 1
-                    if count is not None and seen >= count:
-                        return 0
-            if deadline is not None and time.monotonic() >= deadline:
-                break
-    except KeyboardInterrupt:
+    result = _run(core.stream_status, client, count, duration, on_frame=_print_status)
+    seen = len(result.frames)
+    if result.interrupted:
         print(f"status: interrupted after {seen} frame(s)")
         return 0
-    if count is not None:
+    if count is not None and not result.complete:
         raise NoReply(f"status: only {seen} of {count} STATUS frames received")
-    print(f"status: {seen} frame(s) in {duration:.1f} s")
+    if count is None:
+        print(f"status: {seen} frame(s) in {duration:.1f} s")
     return 0
 
 
 def mode(client: LinkClient, name: str) -> int:
-    """SET_MODE (§5.2); print the resulting STATUS once it arrives."""
-    _command(
-        client,
-        codec.MsgId.SET_MODE,
-        codec.set_mode_encode(codec.SetModeFields(mode=int(_MODE_ARG[name]))),
-    )
-    print(f"set_mode({mode_name(int(_MODE_ARG[name]))}) accepted")
-    _await_status(client)
+    """SET_MODE (§5.2); print the acceptance line, then the first STATUS."""
+    result = _run(core.set_mode, client, name)
+    print(f"set_mode({mode_name(result.mode)}) accepted")
+    if result.status is not None:
+        print(format_status(result.status))
     return 0
 
 
 def cmd(client: LinkClient, v_m_s: float, w_rad_s: float, watch_s: float) -> int:
     """CMD_VEL in PID mode (§4/§5.2), then return the board to IDLE.
 
-    The one-shot CLI always starts from a fresh ``HELLO``, and §2.2 hands
-    control over with the board forced to IDLE — so ``cmd`` must enter PID
-    itself for the PID-only ``CMD_VEL`` to be accepted. The closing
-    ``SET_MODE(IDLE)`` is the design §4.2 session-hygiene rule (every exit
-    path leaves the board IDLE); ``--watch`` streams telemetry while the
-    command is live so the operator sees the plant respond.
+    The console core owns the mode dance and the ``--watch`` stream
+    (design §4.2 session hygiene); this renders the acceptance line the
+    moment CMD_VEL is accepted, the watch summary afterwards, and the
+    IDLE confirmation.
     """
-    _command(
+
+    def _accepted() -> None:
+        print(f"cmd_vel v={v_m_s:+.3f} m/s w={w_rad_s:+.3f} rad/s accepted (PID mode)")
+
+    result = _run(
+        core.run_cmd,
         client,
-        codec.MsgId.SET_MODE,
-        codec.set_mode_encode(codec.SetModeFields(mode=int(codec.Mode.PID))),
+        v_m_s,
+        w_rad_s,
+        watch_s,
+        on_frame=_print_status,
+        on_accepted=_accepted,
     )
-    _command(
-        client,
-        codec.MsgId.CMD_VEL,
-        codec.cmd_vel_encode(codec.CmdVelFields(v_m_s=v_m_s, w_rad_s=w_rad_s)),
-    )
-    print(f"cmd_vel v={v_m_s:+.3f} m/s w={w_rad_s:+.3f} rad/s accepted (PID mode)")
-    if watch_s > 0:
-        status(client, None, watch_s)
-    _command(
-        client,
-        codec.MsgId.SET_MODE,
-        codec.set_mode_encode(codec.SetModeFields(mode=int(codec.Mode.IDLE))),
-    )
+    if result.watch is not None:
+        seen = len(result.watch.frames)
+        if result.watch.interrupted:
+            print(f"status: interrupted after {seen} frame(s)")
+        else:
+            print(f"status: {seen} frame(s) in {watch_s:.1f} s")
     print("returned to IDLE")
     return 0
 
 
 def estop(client: LinkClient) -> int:
     """ESTOP (§5.2): accepted in every mode; the MCU latch is the truth."""
-    _command(client, codec.MsgId.ESTOP)
+    result = _run(core.assert_estop, client)
     print("ESTOP asserted: motors cut, latch set (STATUS.flags ESTOP_LATCHED)")
-    _await_status(client)
+    if result.status is not None:
+        print(format_status(result.status))
     return 0
 
 
 def estop_clear(client: LinkClient) -> int:
     """ESTOP_CLEAR with the frozen magic (§4); releases the MCU latch."""
-    _command(
-        client,
-        codec.MsgId.ESTOP_CLEAR,
-        codec.estop_clear_encode(codec.EstopClearFields(magic=codec.ESTOP_CLEAR_MAGIC)),
-    )
+    result = _run(core.clear_estop, client)
     print("ESTOP latch cleared")
-    _await_status(client)
+    if result.status is not None:
+        print(format_status(result.status))
     return 0
