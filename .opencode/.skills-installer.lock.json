@@ -1,0 +1,16 @@
+{
+  "c-comment-authoring": {
+    "files": {
+      "SKILL.md": "eaa7afa7c5afb50860b888c21eee0403e33fa63db41815b1e17a4d2b38811264"
+    },
+    "installed_at": "2026-12-24T16:04:08+00:00",
+    "source": "c-skills/c-comment-authoring"
+  },
+  "c-comment-cleanup": {
+    "files": {
+      "SKILL.md": "2cc4e37883f713d55042e1f5095af6129e29957d85b7ff7e4ffa42766dcccbf6"
+    },
+    "installed_at": "2026-12-24T16:04:08+00:00",
+    "source": "c-skills/c-comment-cleanup"
+  }
+}
