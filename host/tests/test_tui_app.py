@@ -29,6 +29,7 @@ from arlobot.console import ConsoleSession
 from arlobot.gen import codec
 from arlobot.link import TcpTransport
 from arlobot.tui.app import ConsoleApp, main
+from arlobot.tui.repl import ReplPane
 from arlobot.tui.status import StatusPane
 from bridge_fakes import FakeClock, FakeTransport
 from textual.widgets import Input, Static
@@ -269,7 +270,7 @@ async def _connect_failure_reported_in_header():
             "connect-failure header",
         )
         await pilot.pause()
-        assert "connection refused" in plain(app.query_one("#console-log", Static))
+        assert "connection refused" in "\n".join(app.query_one(ReplPane).lines)
 
 
 def test_connect_failure_reported_in_header():

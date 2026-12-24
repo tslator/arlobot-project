@@ -1,8 +1,8 @@
 """app.py — the Textual console skeleton (three panes + link lifecycle).
 
 Layout (CSS grid): a header (connection identity, HELLO/fw identity, and a
-latching ESTOP banner), a left console column (placeholder container for
-the a4u.6 REPL: log area + input line), a right stack (the reactive
+latching ESTOP banner), a left console column (the :class:`ReplPane` from
+a4u.6: transcript log + command line), a right stack (the reactive
 :class:`~arlobot.tui.status.StatusPane` over the a4u.8 top-down
 placeholder), and a footer keymap line carrying the arm state.
 
@@ -48,20 +48,8 @@ from arlobot.gen import codec
 from arlobot.link import TcpTransport
 
 from .keys import kbd
+from .repl import DRIVE_STREAM_WINDOW_S, ReplPane
 from .status import StatusPane
-
-
-class SteadyInput(Input):
-    """Input whose cursor never blinks.
-
-    Textual blinks the cursor on a wall-clock timer even in headless test
-    mode, so snapshot screenshots would randomly capture the cursor mid-
-    blink. A steady cursor looks the same between blinks and keeps the
-    screenshots deterministic.
-    """
-
-    def _toggle_cursor(self) -> None:  # pragma: no cover - blink disabled
-        self._cursor_visible = True
 
 
 class ConsoleEventMessage(Message):
@@ -139,6 +127,7 @@ class ConsoleApp(App[None]):
         self._clock = clock
         self._auto_connect = auto_connect
         self._steer_w_rad_s = 0.0
+        self._last_drive_send: float | None = None
 
     # -- layout ------------------------------------------------------------
 
@@ -148,11 +137,12 @@ class ConsoleApp(App[None]):
             yield Static("[dim]not connected[/]", id="fw-id")
             yield Static("ESTOP LATCHED", id="estop-banner")
         with Horizontal(id="body"):
-            with Vertical(id="console-col"):
-                yield Static("[dim]console REPL lands in a4u.6[/]", id="console-log")
-                yield SteadyInput(
-                    placeholder="command line (REPL in a4u.6)", id="cmdline"
-                )
+            yield ReplPane(
+                self.session,
+                clock=self._clock,
+                drive_stream_active=self._drive_stream_active,
+                id="console-col",
+            )
             with Vertical(id="right-stack"):
                 yield StatusPane(self.session.store, clock=self._clock, id="status")
                 yield Static("[dim]top-down view lands in a4u.8[/]", id="topdown")
@@ -199,9 +189,9 @@ class ConsoleApp(App[None]):
         elif event.kind is ConsoleEventKind.DISCONNECTED:
             self._on_disconnected(event.payload)
         elif event.kind is ConsoleEventKind.COMMAND_RESULT:
-            result = event.payload
-            outcome = "ack" if result.ok else f"nack {result.nack_code}"
-            self._log(f"cmd 0x{result.msg_id:02x} → {outcome}")
+            # The REPL pane owns command results: it resolves the pending
+            # marker with the shared CLI wording (ACK/NACK).
+            self.query_one(ReplPane).note_command_result(event.payload)
 
     def on_link_failed_message(self, message: LinkFailedMessage) -> None:
         self.query_one("#conn-id", Static).update(
@@ -237,9 +227,7 @@ class ConsoleApp(App[None]):
         self.query_one("#estop-banner", Static).set_class(bool(latched), "latched")
 
     def _log(self, line: str) -> None:
-        log = self.query_one("#console-log", Static)
-        prior = log.content
-        log.update(f"{prior}\n{line}" if prior else line)
+        self.query_one(ReplPane).write_line(line)
 
     def _endpoint_text(self) -> str:
         return self.endpoint or "local"
@@ -283,6 +271,15 @@ class ConsoleApp(App[None]):
         self._steer_w_rad_s = w_rad_s
         if self.armed and self.session.connected:
             self.session.send_cmd_vel(0.0, self._steer_w_rad_s)
+            self._last_drive_send = self._clock()
+
+    def _drive_stream_active(self) -> bool:
+        """Whether a steering CMD_VEL is recent enough that the MCU is
+        still being driven (within the §4 command-timeout window)."""
+        return (
+            self._last_drive_send is not None
+            and self._clock() - self._last_drive_send < DRIVE_STREAM_WINDOW_S
+        )
 
 
 def build_parser() -> argparse.ArgumentParser:

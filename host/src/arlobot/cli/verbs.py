@@ -17,16 +17,24 @@ from arlobot.console import verbs as core
 from arlobot.gen import codec
 from arlobot.link import LinkClient
 
-from .format import format_hello_ack, format_status, mode_name, nack_name
+from .format import (
+    cmd_vel_accepted,
+    estop_accepted,
+    estop_clear_accepted,
+    format_hello_ack,
+    format_status,
+    nack_line,
+    pong_line,
+    returned_to_idle,
+    set_mode_accepted,
+)
 
 
 class NackRejection(Exception):
     """MCU answered a command with NACK (exit class 4, cal §9)."""
 
     def __init__(self, msg_id: int, nack_code: int | None) -> None:
-        super().__init__(
-            f"{codec.MsgId(msg_id).name} rejected: NACK({nack_name(nack_code)})"
-        )
+        super().__init__(nack_line(msg_id, nack_code))
 
 
 class NoReply(Exception):
@@ -61,8 +69,8 @@ def ping(client: LinkClient) -> int:
     the operator sees exactly what came back before the failure line.
     """
     result = _run(core.run_ping, client)
-    echo = "" if result.matched else f" MISMATCH sent {result.t_ms}"
-    print(f"pong t_ms={result.echoed_ms}{echo} rtt={result.rtt_ms:.1f} ms")
+    mismatch = None if result.matched else result.t_ms
+    print(pong_line(result.echoed_ms, result.rtt_ms, mismatch))
     if not result.matched:
         raise NoReply(f"PONG echoed {result.echoed_ms}, sent {result.t_ms}")
     return 0
@@ -90,7 +98,7 @@ def status(client: LinkClient, count: int | None, duration: float | None) -> int
 def mode(client: LinkClient, name: str) -> int:
     """SET_MODE (§5.2); print the acceptance line, then the first STATUS."""
     result = _run(core.set_mode, client, name)
-    print(f"set_mode({mode_name(result.mode)}) accepted")
+    print(set_mode_accepted(result.mode))
     if result.status is not None:
         print(format_status(result.status))
     return 0
@@ -106,7 +114,7 @@ def cmd(client: LinkClient, v_m_s: float, w_rad_s: float, watch_s: float) -> int
     """
 
     def _accepted() -> None:
-        print(f"cmd_vel v={v_m_s:+.3f} m/s w={w_rad_s:+.3f} rad/s accepted (PID mode)")
+        print(cmd_vel_accepted(v_m_s, w_rad_s))
 
     result = _run(
         core.run_cmd,
@@ -123,14 +131,14 @@ def cmd(client: LinkClient, v_m_s: float, w_rad_s: float, watch_s: float) -> int
             print(f"status: interrupted after {seen} frame(s)")
         else:
             print(f"status: {seen} frame(s) in {watch_s:.1f} s")
-    print("returned to IDLE")
+    print(returned_to_idle())
     return 0
 
 
 def estop(client: LinkClient) -> int:
     """ESTOP (§5.2): accepted in every mode; the MCU latch is the truth."""
     result = _run(core.assert_estop, client)
-    print("ESTOP asserted: motors cut, latch set (STATUS.flags ESTOP_LATCHED)")
+    print(estop_accepted())
     if result.status is not None:
         print(format_status(result.status))
     return 0
@@ -139,7 +147,7 @@ def estop(client: LinkClient) -> int:
 def estop_clear(client: LinkClient) -> int:
     """ESTOP_CLEAR with the frozen magic (§4); releases the MCU latch."""
     result = _run(core.clear_estop, client)
-    print("ESTOP latch cleared")
+    print(estop_clear_accepted())
     if result.status is not None:
         print(format_status(result.status))
     return 0
