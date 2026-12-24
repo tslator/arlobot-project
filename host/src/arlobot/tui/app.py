@@ -3,8 +3,9 @@
 Layout (CSS grid): a header (connection identity, HELLO/fw identity, and a
 latching ESTOP banner), a left console column (the :class:`ReplPane` from
 a4u.6: transcript log + command line), a right stack (the reactive
-:class:`~arlobot.tui.status.StatusPane` over the a4u.8 top-down
-placeholder), and a footer keymap line carrying the arm state.
+:class:`~arlobot.tui.status.StatusPane` over the a4u.8
+:class:`~arlobot.tui.topdown.TopDownPane` dead-reckoning canvas), and a
+footer keymap line carrying the arm state.
 
 Link isolation (the a4u.5 rule): the UI thread never touches
 ``LinkClient``. The app drives the committed
@@ -19,7 +20,8 @@ binding action is safe by the session's own contract.
 
 Focus model (tmux-style): ``Input`` swallows printable keys while focused
 (spike finding), so ``Esc`` blurs the input line and only then do the
-``a``/``d`` hotkeys reach the app bindings — see :mod:`arlobot.tui.keys`.
+``a``/``d``/``g``/``r``/``t`` hotkeys reach the app bindings — see
+:mod:`arlobot.tui.keys`.
 """
 
 from __future__ import annotations
@@ -43,13 +45,19 @@ from arlobot.cli.main import (
     UsageError,
     resolve_endpoint,
 )
-from arlobot.console import ConsoleEvent, ConsoleEventKind, ConsoleSession
+from arlobot.console import (
+    ConsoleEvent,
+    ConsoleEventKind,
+    ConsoleSession,
+    PoseEstimator,
+)
 from arlobot.gen import codec
 from arlobot.link import TcpTransport
 
 from .keys import kbd
 from .repl import DRIVE_STREAM_WINDOW_S, ReplPane
 from .status import StatusPane
+from .topdown import TopDownPane
 
 
 class ConsoleEventMessage(Message):
@@ -108,6 +116,8 @@ class ConsoleApp(App[None]):
         ("a", "steer_left", "steer left"),
         ("d", "steer_right", "steer right"),
         ("g", "toggle_arm", "arm"),
+        ("r", "reset_pose", "reset pose"),
+        ("t", "toggle_scale", "scale"),
     ]
 
     #: teleop arm state shown in the footer (a4u.6 will drive it for real)
@@ -128,6 +138,10 @@ class ConsoleApp(App[None]):
         self._auto_connect = auto_connect
         self._steer_w_rad_s = 0.0
         self._last_drive_send: float | None = None
+        # Host-side dead reckoning (a4u.8): fed from forwarded STATUS frames
+        # on the UI thread only — pure math, no link access. The shared
+        # injected clock keeps dt deterministic in tests.
+        self._estimator = PoseEstimator(clock)
 
     # -- layout ------------------------------------------------------------
 
@@ -145,7 +159,7 @@ class ConsoleApp(App[None]):
             )
             with Vertical(id="right-stack"):
                 yield StatusPane(self.session.store, clock=self._clock, id="status")
-                yield Static("[dim]top-down view lands in a4u.8[/]", id="topdown")
+                yield TopDownPane(id="topdown")
         yield Static(self._keymap_text(), id="keymap")
 
     # -- lifecycle -----------------------------------------------------------
@@ -182,7 +196,13 @@ class ConsoleApp(App[None]):
         if event.kind is ConsoleEventKind.CONNECTED:
             self._on_connected(event.payload)
         elif event.kind is ConsoleEventKind.STATUS_UPDATED:
-            self.query_one("#status", StatusPane).note_status(event.payload)
+            status = event.payload
+            assert isinstance(status, codec.StatusFields)
+            self.query_one("#status", StatusPane).note_status(status)
+            # Dead reckoning (a4u.8): integrate on the UI thread with the
+            # injected clock, then hand the pose to the top-down pane.
+            pose = self._estimator.update(status.v_meas, status.w_meas)
+            self.query_one("#topdown", TopDownPane).note_pose(pose, status.v_meas)
             self._update_estop_banner()
         elif event.kind is ConsoleEventKind.LINK_LOST:
             self.query_one("#status", StatusPane).refresh_view()
@@ -239,7 +259,8 @@ class ConsoleApp(App[None]):
         arm = "[bold green]ARMED[/]" if self.armed else "[dim]disarmed[/]"
         return (
             f"{kbd('esc')} leave input · {kbd('a')}/{kbd('d')} steer · "
-            f"{kbd('g')} arm · {kbd('q')} quit · arm: {arm}"
+            f"{kbd('g')} arm · {kbd('r')} reset pose · {kbd('t')} scale · "
+            f"{kbd('q')} quit · arm: {arm}"
         )
 
     def watch_armed(self, armed: bool) -> None:
@@ -259,6 +280,18 @@ class ConsoleApp(App[None]):
 
     def action_toggle_arm(self) -> None:
         self.armed = not self.armed
+
+    def action_reset_pose(self) -> None:
+        """r: zero the DR estimate and the trail (ODOM_CLEAR analog).
+
+        Reaches the app through the Esc focus model (like a/d/g): the
+        ``Input`` swallows printables while focused, so ``Esc`` first.
+        """
+        self.query_one("#topdown", TopDownPane).reset_pose(self._estimator.reset_pose())
+
+    def action_toggle_scale(self) -> None:
+        """t: flip the top-down pane between auto-fit and fixed scale."""
+        self.query_one("#topdown", TopDownPane).toggle_scale()
 
     def action_steer_left(self) -> None:
         self._steer(-0.5)

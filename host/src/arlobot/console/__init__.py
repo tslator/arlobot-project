@@ -22,6 +22,7 @@ reads :class:`~arlobot.console.telemetry.TelemetryStore`:
 """
 
 from .events import ConsoleEvent, ConsoleEventKind, EventRegistry
+from .pose import Pose, PoseEstimator
 from .session import DEFAULT_POLL_TIMEOUT_S, ConsoleSession
 from .telemetry import LINK_LOSS_S, TelemetrySnapshot, TelemetryStore
 from .verbs import (
@@ -54,6 +55,8 @@ __all__ = [
     "ModeResult",
     "NackRejected",
     "PingResult",
+    "Pose",
+    "PoseEstimator",
     "StatusResult",
     "TelemetrySnapshot",
     "TelemetryStore",
