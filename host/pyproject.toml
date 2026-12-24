@@ -18,6 +18,12 @@ requires-python = ">=3.10"
 # 3.5 line). The codec runtime stays PyYAML-free; the dist stays ROS-free.
 dependencies = ["pyserial>=3.5,<4"]
 
+[project.optional-dependencies]
+# Textual operator console (bead arlobot-a4u.5). Optional so the core dist
+# stays pyserial-only; the TUI imports nothing from this package's extras
+# until arlobot.tui is imported. Pin per the a4u.5 spike (Textual 8.x API).
+tui = ["textual>=8.2.8,<9"]
+
 [project.scripts]
 arlo = "arlobot.cli:main"
 

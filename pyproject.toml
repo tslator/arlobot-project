@@ -15,6 +15,11 @@ dependencies = []
 
 [tool.uv]
 package = false
+# pytest-textual-snapshot 1.1.0 pins syrupy==4.8.0, which caps pytest<9 and
+# would downgrade our pytest==9.2.0 pin. syrupy 7 supports pytest>=8 (9
+# included) and the snapshot plugin was verified against pytest 9.2.0 +
+# syrupy 7.0.4 + textual 8.2.8 (bead arlobot-a4u.5).
+override-dependencies = ["syrupy>=7,<8"]
 
 [dependency-groups]
 dev = [
@@ -25,13 +30,18 @@ dev = [
     "cmake==4.5.1",
     "ninja==1.13.2",
     "pytest==9.2.0",
+    # Textual snapshot-test stack for the TUI (bead arlobot-a4u.5); the
+    # syrupy pin is lifted by [tool.uv] override-dependencies above.
+    "pytest-textual-snapshot==1.1.0",
+    "syrupy>=7,<8",
     "ruff==0.17.8",
     "ziglang==0.17.1",
     # Local workspace distributions (sources below), kept editable so
     # `uv sync --locked` reproduces the full dev environment (pytest host/
     # needs `arlobot` installed; check_codegen will need `arlobot_codegen`).
     # Without these, `uv sync` uninstalls them and tools/ci.sh step 4 fails.
-    "arlobot",
+    # The [tui] extra pulls in textual so the TUI tests run in the dev venv.
+    "arlobot[tui]",
     "arlobot-codegen",
 ]
 

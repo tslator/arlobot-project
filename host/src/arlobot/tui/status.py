@@ -1,0 +1,156 @@
+"""status.py — the reactive status pane (right stack, top half).
+
+:class:`StatusPane` renders a :class:`~arlobot.console.telemetry.TelemetryStore`
+snapshot: mode, the decoded ESTOP/FW-fault latch flags (color-coded), v/w
+sparklines, firmware uptime, packet/resync counters, and a link-health dot
+with the last-frame age. The pane never touches the link: the app feeds it
+store snapshots from the UI thread (reactive ``snapshot``), and the reader
+thread only ever writes the store itself.
+
+The 1 Hz tick only recomputes derived text (the last-frame age); with an
+injected clock the render is a pure function of the store snapshot, which
+is what makes the Textual snapshot tests deterministic.
+"""
+
+from __future__ import annotations
+
+import time
+from collections import deque
+from collections.abc import Callable, Iterable
+
+from rich.markup import escape
+from textual.reactive import reactive
+from textual.widgets import Static
+
+from arlobot.console import TelemetrySnapshot, TelemetryStore
+from arlobot.gen import codec
+
+# Block glyphs for the sparklines, bottom to top.
+_SPARK_BLOCKS = "▁▂▃▄▅▆▇█"
+_SPARK_MID = _SPARK_BLOCKS[len(_SPARK_BLOCKS) // 2]
+
+
+def mode_name(mode: int) -> str:
+    """Display name for a STATUS ``mode`` value (§5.2); unknown → numeric."""
+    try:
+        return codec.Mode(mode).name
+    except ValueError:
+        return f"mode {mode}"
+
+
+def sparkline(values: Iterable[float], width: int = 24) -> str:
+    """Render the last ``width`` values as a one-line block sparkline.
+
+    Values are normalized to the window's own min/max; a flat (or empty)
+    window renders as the mid glyph so the line never disappears.
+    """
+    window = list(values)[-width:]
+    if not window:
+        return ""
+    lo, hi = min(window), max(window)
+    span = hi - lo
+    if span <= 0.0:
+        return _SPARK_MID * len(window)
+    top = len(_SPARK_BLOCKS) - 1
+    return "".join(_SPARK_BLOCKS[int((v - lo) / span * top + 0.5)] for v in window)
+
+
+class StatusPane(Static):
+    """Reactive STATUS view driven by :class:`TelemetryStore` snapshots."""
+
+    snapshot = reactive(None)
+
+    def __init__(
+        self,
+        store: TelemetryStore,
+        *,
+        clock: Callable[[], float] = time.monotonic,
+        history: int = 24,
+        refresh_interval: float = 1.0,
+        **kwargs,
+    ) -> None:
+        super().__init__("waiting for link", **kwargs)
+        self._store = store
+        self._clock = clock
+        self._refresh_interval = refresh_interval
+        self._v: deque[float] = deque(maxlen=history)
+        self._w: deque[float] = deque(maxlen=history)
+
+    # -- UI-thread update entry points ---------------------------------------
+
+    def on_mount(self) -> None:
+        # The tick only refreshes derived text (last-frame age); the store
+        # is lock-guarded so reading it from the UI thread is safe.
+        self.set_interval(self._refresh_interval, self.refresh_view)
+        self.refresh_view()
+
+    def note_status(self, fields: codec.StatusFields) -> None:
+        """Record one STATUS sample (sparkline history) and re-snapshot."""
+        self._v.append(fields.v_meas)
+        self._w.append(fields.w_meas)
+        self.snapshot = self._store.snapshot()
+
+    def refresh_view(self) -> None:
+        """Re-read the store and re-render (event and tick entry point)."""
+        self.snapshot = self._store.snapshot()
+        self._repaint()
+
+    def watch_snapshot(self, snapshot: TelemetrySnapshot | None) -> None:
+        self._repaint()
+
+    # -- rendering -------------------------------------------------------------
+
+    def _repaint(self) -> None:
+        snap = self._store.snapshot()
+        status = snap.latest_status
+        lines = [f"mode {_mode_markup(status)}  {_link_markup(snap, self._clock)}"]
+        lines.append(_flags_markup(status))
+        if status is None:
+            lines += ["v  —", "w  —", "up —  pkt —  resync —"]
+        else:
+            lines += [
+                f"v {sparkline(self._v)} {status.v_meas:+.2f} m/s",
+                f"w {sparkline(self._w)} {status.w_meas:+.2f} rad/s",
+                (
+                    f"up {_fmt_uptime(status.uptime_ms)}  "
+                    f"pkt {status.packet_number}  resync {status.resync_count}"
+                ),
+            ]
+        self.update("\n".join(lines))
+
+
+def _mode_markup(status: codec.StatusFields | None) -> str:
+    if status is None:
+        return "[dim]—[/]"
+    return f"[bold]{escape(mode_name(status.mode))}[/]"
+
+
+def _flags_markup(status: codec.StatusFields | None) -> str:
+    flags = status.flags if status is not None else 0
+    estop = (
+        "[reverse] ESTOP LATCHED [/]"
+        if flags & int(codec.StatusFlag.ESTOP_LATCHED)
+        else "[green]estop clear[/]"
+    )
+    fw = (
+        "[bold yellow]FW FAULT[/]"
+        if flags & int(codec.StatusFlag.FW_FAULT)
+        else "[green]fw ok[/]"
+    )
+    return f"{estop}  {fw}"
+
+
+def _link_markup(snap: TelemetrySnapshot, clock: Callable[[], float]) -> str:
+    if snap.last_frame_time is None:
+        return "[dim]○ no link[/]"
+    age = max(0.0, clock() - snap.last_frame_time)
+    if snap.link_lost:
+        return f"[bold red]● lost[/] {age:.1f}s"
+    return f"[bold green]● live[/] {age:.1f}s"
+
+
+def _fmt_uptime(uptime_ms: int) -> str:
+    seconds = uptime_ms // 1000
+    hours, rem = divmod(seconds, 3600)
+    minutes, secs = divmod(rem, 60)
+    return f"{hours:02d}:{minutes:02d}:{secs:02d}"
