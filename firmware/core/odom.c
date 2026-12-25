@@ -28,9 +28,15 @@
 /* Wrap to [-pi, pi] by explicit two-pi subtraction (ADR-0013: no fmod).
  * For |theta| <= 2*pi at most one subtraction runs per side and it is
  * exact (Sterbenz); beyond that the loop still terminates for finite
- * inputs and degrades gracefully by at most ~1 ulp per wrap. ±Inf never
- * terminates here — callers must reject non-finite angles (odom.h). */
+ * inputs and degrades gracefully by at most ~1 ulp per wrap. Non-finite
+ * inputs return NaN (odom.h): t != t is NaN, and a nonzero t with
+ * t + t == t is ±Inf (inf + inf == inf, and no finite nonzero float
+ * satisfies it) — arithmetic form on purpose, no libm here (A6). Without
+ * the guard the ±Inf loop would never terminate. */
 static float arlo_wrap_pi(float t) {
+    if (t != t || (t != 0.0f && t + t == t)) {
+        return t - t; /* NaN - NaN and Inf - Inf are both NaN */
+    }
     while (t > ARLO_PI) {
         t -= ARLO_TWO_PI;
     }

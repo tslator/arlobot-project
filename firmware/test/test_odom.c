@@ -243,6 +243,37 @@ void test_null_output_guards(void) {
     TEST_ASSERT_TRUE_MESSAGE(fabs((double)c - cos(1.0)) <= ARLO_TEST_BOUND, "c-only write");
 }
 
+/* Non-finite inputs are guarded in the wrap: NaN and ±Inf all yield NaN
+ * components instead of spinning the wrap loop forever (±Inf regression). */
+void test_nonfinite_inputs(void) {
+    float s, c;
+    arlo_sincos(INFINITY, &s, &c);
+    TEST_ASSERT_TRUE_MESSAGE(isnan(s), "sin(+Inf) is NaN");
+    TEST_ASSERT_TRUE_MESSAGE(isnan(c), "cos(+Inf) is NaN");
+    arlo_sincos(-INFINITY, &s, &c);
+    TEST_ASSERT_TRUE_MESSAGE(isnan(s), "sin(-Inf) is NaN");
+    TEST_ASSERT_TRUE_MESSAGE(isnan(c), "cos(-Inf) is NaN");
+    arlo_sincos(NAN, &s, &c);
+    TEST_ASSERT_TRUE_MESSAGE(isnan(s), "sin(NaN) is NaN");
+    TEST_ASSERT_TRUE_MESSAGE(isnan(c), "cos(NaN) is NaN");
+}
+
+/* A large finite angle terminates the wrap loop and degrades gracefully:
+ * the components stay finite (no NaN, no Inf). 1e6f is the largest value
+ * whose per-subtraction progress stays below the stall point: once
+ * ulp(t) exceeds 2*pi (|t| >= 2^27) the subtraction stops changing t,
+ * so huge finite angles like 1e30f spin the loop and are outside the
+ * finite-input graceful-degradation claim. */
+void test_large_finite_angle(void) {
+    float s, c;
+    arlo_sincos(1e6f, &s, &c);
+    TEST_ASSERT_FALSE_MESSAGE(isnan(s) || isinf(s), "sin(1e6) finite");
+    TEST_ASSERT_FALSE_MESSAGE(isnan(c) || isinf(c), "cos(1e6) finite");
+    arlo_sincos(-1e6f, &s, &c);
+    TEST_ASSERT_FALSE_MESSAGE(isnan(s) || isinf(s), "sin(-1e6) finite");
+    TEST_ASSERT_FALSE_MESSAGE(isnan(c) || isinf(c), "cos(-1e6) finite");
+}
+
 /* ==================== Part 2: fixed-dt integrator (E4-ii) ================ */
 
 /* Protocol §4.1(5) pose bound for the circular reference trajectory and
@@ -689,6 +720,8 @@ int main(void) {
     RUN_CASE(test_quadrant_monotonicity);
     RUN_CASE(test_odd_even_symmetry);
     RUN_CASE(test_null_output_guards);
+    RUN_CASE(test_nonfinite_inputs);
+    RUN_CASE(test_large_finite_angle);
     RUN_CASE(test_odom_straight_line);
     RUN_CASE(test_odom_pure_rotation);
     RUN_CASE(test_odom_arc);

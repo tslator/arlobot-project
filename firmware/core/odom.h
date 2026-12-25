@@ -27,9 +27,8 @@
  * exact (Sterbenz: operands within a factor of two), so the bound is the
  * polynomial + float-evaluation error only. Beyond 2*pi the wrap loop
  * still terminates but each subtraction rounds, degrading accuracy
- * gracefully (~1 ulp of the running value per wrap). NaN inputs return NaN;
- * ±Inf inputs are not handled (the wrap loop never terminates) and must be
- * rejected by the caller.
+ * gracefully (~1 ulp of the running value per wrap). NaN and ±Inf inputs
+ * return NaN (the wrap is guarded against non-finite input).
  */
 /* design: arlobot-protocol-v0 §4.1 */
 #ifndef ARLOBOT_ODOM_H
