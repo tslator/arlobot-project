@@ -29,7 +29,8 @@ S4 sustained loop starvation (loop_overrun latch -> forced IDLE +
 NACK(FW_FAULT) + exactly one active FAULT push), S17 worst-case commit
 timing (injected 20 ms/row write latency -> CAL_WRITE_TABLE ACKs within
 500 ms with no loop_overrun, near-miss only; the RESET-mid-commit
-NACK(BUSY) clause waits for arlobot-5l1/arlobot-cnf). Also drives the E6-iii-b
+clause is deferred to arlobot-5l1 under the safety-v0 C21 deferral
+contract). Also drives the E6-iii-b
 encoder/boot/wire safety cases (bead arlobot-x85.7.3.2): S9 a substituted
 encoder spike (counter up, motion unaffected, no fault), S10 a sustained
 implausible encoder run (encoder_implausible latch -> forced IDLE +
@@ -1294,9 +1295,11 @@ def smoke_nvm_commit_latency(binary: str, nvm_path: str) -> None:
     (near_miss_count increments, §4 C20), both masks stay zero, no event
     FAULT push arrives, and STATUS bit9 stays clear.
     NOT covered here (deliberately, not silently skipped): the S17
-    RESET-mid-commit → NACK(BUSY) clause. It needs the RESET handler
-    (bead arlobot-5l1) and the mid-commit response decision (bead
-    arlobot-cnf); the assertion belongs to those beads."""
+    RESET-mid-commit clause as amended by safety-v0 C21 (ADR-0033/0034):
+    a RESET arriving mid-commit is DEFERRED — queued in the RX path,
+    answered with its own ACK after the commit's response (never
+    NACK(BUSY)), then acted on after the ACK is fully transmitted. The
+    wire assertion belongs to the RESET handler (bead arlobot-5l1)."""
     port = free_port()
     env = dict(os.environ, ARLO_SIM_NVM_ROW_DELAY_MS="20")
     proc = subprocess.Popen(
