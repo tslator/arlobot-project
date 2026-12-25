@@ -63,6 +63,7 @@ add_executable(arlobot_sim
     adapters/sim/nvm_file.c # nvm port over the 2048 B file, nvram §9 policy (bead arlobot-v71.1.2, S1-ii)
     adapters/sim/wdt.c      # WDT monitor thread, safety §3/S5 (bead arlobot-v71.1.3, S1-iii)
     adapters/sim/plant.c    # motor plant: first-order lag + encoder quantization, cal-capture §10 (bead arlobot-v71.1.4.1, S1-iv-a)
+    adapters/sim/dbc_sim.c  # sim DbC fault handler: stderr + abort (bead arlobot-4bh.4)
 )
 target_link_libraries(arlobot_sim PRIVATE arlobot_core pthread)
 target_compile_options(arlobot_sim PRIVATE -std=c11 -Wall -Wextra -Werror)
@@ -81,6 +82,7 @@ add_executable(arlobot_sim_fi
     adapters/sim/wdt.c
     adapters/sim/plant.c
     adapters/sim/faultinj.c # fault-injection hooks, -DARLO_FAULT_INJECTION only
+    adapters/sim/dbc_sim.c  # sim DbC fault handler, stderr + abort (bead arlobot-4bh.4)
 )
 target_link_libraries(arlobot_sim_fi PRIVATE arlobot_core pthread)
 target_compile_options(arlobot_sim_fi PRIVATE -std=c11 -Wall -Wextra -Werror)
@@ -129,6 +131,27 @@ target_include_directories(test_wdt PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/adapters
 target_link_libraries(test_wdt PRIVATE unity pthread)
 target_compile_options(test_wdt PRIVATE -std=c11 -Wall -Wextra -Werror)
 add_test(NAME test_wdt COMMAND test_wdt)
+
+# test_dbc — Unity suite for the core design-by-contract header (bead
+# arlobot-4bh.2): each macro class reports its own kind + label + module
+# through the port handler (captured via longjmp from the test's handler).
+# Header-only, so the target needs only the core include dir + unity.
+add_executable(test_dbc test/test_dbc.c)
+target_include_directories(test_dbc PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/core)
+target_link_libraries(test_dbc PRIVATE unity)
+target_compile_options(test_dbc PRIVATE -std=c11 -Wall -Wextra -Werror)
+add_test(NAME test_dbc COMMAND test_dbc)
+
+# test_dbc_disabled — dbc.h under -DDBC_DISABLE (bead arlobot-4bh.2): the
+# TU defines NO fault handler, so any leaked handler reference fails the
+# link; at runtime the contracts evaluate nothing and only ALLEGE keeps
+# evaluating its expression.
+add_executable(test_dbc_disabled test/test_dbc_disabled.c)
+target_include_directories(test_dbc_disabled PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/core)
+target_link_libraries(test_dbc_disabled PRIVATE unity)
+target_compile_options(test_dbc_disabled PRIVATE -std=c11 -Wall -Wextra -Werror)
+target_compile_definitions(test_dbc_disabled PRIVATE DBC_DISABLE)
+add_test(NAME test_dbc_disabled COMMAND test_dbc_disabled)
 
 # test_plant — Unity suite for the sim motor plant (bead arlobot-v71.1.4.1,
 # S1-iv-a): first-order step response converges to the ground-truth
