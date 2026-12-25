@@ -26,6 +26,10 @@ tui = ["textual>=8.2.8,<9"]
 
 [project.scripts]
 arlo = "arlobot.cli:main"
+# Textual operator console (bead arlobot-a4u.10). Needs the [tui] extra:
+# without textual the script fails at import with
+# "ModuleNotFoundError: No module named 'textual'".
+arlo-tui = "arlobot.tui:main"
 
 [tool.hatch.build.targets.wheel]
 packages = ["src/arlobot"]

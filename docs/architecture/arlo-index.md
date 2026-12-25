@@ -44,6 +44,7 @@ set describes the frozen design ahead of the first commit).
 | [arlo-modules.md](arlo-modules.md) | Logical / container | How the firmware core, sim, host tools, bridge, and codegen decompose, and where each behavior lives |
 | [arlo-deployment.md](arlo-deployment.md) | Deployment | On which machine each process runs, over which network, and who owns the MCU link — sim/dev loop vs. physical robot ([ADR-0025](../adr/0025-robot-deployment-topology.md)) |
 | [arlo-runtime.md](arlo-runtime.md) | Runtime | What runs when: boot, session start, control ticks, watchdogs, timing budgets |
+| [arlo-console.md](arlo-console.md) | Logical (host console) | How the console core, CLI verb adapters, and Textual TUI layer; shared wording; install/run and the `arlo-tui` extra; the DR pose-estimate caveat ([ADR-0029](../adr/0029-textual-operator-console.md)) |
 | [arlo-state-machines.md](arlo-state-machines.md) | Runtime / behavioral | Which modes and fault states exist and what moves the board between them |
 | [arlo-protocols.md](arlo-protocols.md) | Data / protocol | Framing, session handshake, message classes, ACK/timeout rules on the link |
 | [arlo-nvram.md](arlo-nvram.md) | Data | How config and calibration persist: slots, headers, commit, recovery |
