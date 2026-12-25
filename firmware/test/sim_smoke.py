@@ -26,7 +26,10 @@ STATUS bit9 + NACK(FW_FAULT) mode-entry block. Also drives the E6-iii
 loop-timing injections (bead arlobot-x85.7.3.1) against the arlobot_sim_fi
 twin: S3 a near-miss-band loop block (counter up, no fault, no push) and
 S4 sustained loop starvation (loop_overrun latch -> forced IDLE +
-NACK(FW_FAULT) + exactly one active FAULT push). Also drives the E6-iii-b
+NACK(FW_FAULT) + exactly one active FAULT push), S17 worst-case commit
+timing (injected 20 ms/row write latency -> CAL_WRITE_TABLE ACKs within
+500 ms with no loop_overrun, near-miss only; the RESET-mid-commit
+NACK(BUSY) clause waits for arlobot-5l1/arlobot-cnf). Also drives the E6-iii-b
 encoder/boot/wire safety cases (bead arlobot-x85.7.3.2): S9 a substituted
 encoder spike (counter up, motion unaffected, no fault), S10 a sustained
 implausible encoder run (encoder_implausible latch -> forced IDLE +
@@ -52,6 +55,7 @@ COBS + CRC-16 framing — no hand-rolled framing here.
 import os
 import shutil
 import socket
+import struct
 import subprocess
 import sys
 import tempfile
@@ -1278,6 +1282,153 @@ def smoke_loop_overrun(binary: str, nvm_path: str) -> None:
             proc.wait(timeout=5)
 
 
+def smoke_nvm_commit_latency(binary: str, nvm_path: str) -> None:
+    """S17 (bead arlobot-e3z.5) — CAL_WRITE_TABLE at worst-case row timing
+    on the fi build: ARLO_SIM_NVM_ROW_DELAY_MS=20 delays every row write,
+    so the 10-row CAL commit (header + 9 payload rows) blocks the
+    superloop ~200 ms (safety-v0 §4: 10 × 20 ms worst case; the sim's
+    file-NVRAM has no latency of its own, hence the explicit injection).
+    Assert the commit ACKs within the 500 ms save-ACK budget, no
+    loop_overrun latches (the commit site suspends the overrun detector,
+    ADR-0030), the post-resume gap counts as a near-miss only
+    (near_miss_count increments, §4 C20), both masks stay zero, no event
+    FAULT push arrives, and STATUS bit9 stays clear.
+    NOT covered here (deliberately, not silently skipped): the S17
+    RESET-mid-commit → NACK(BUSY) clause. It needs the RESET handler
+    (bead arlobot-5l1) and the mid-commit response decision (bead
+    arlobot-cnf); the assertion belongs to those beads."""
+    port = free_port()
+    env = dict(os.environ, ARLO_SIM_NVM_ROW_DELAY_MS="20")
+    proc = subprocess.Popen(
+        [binary, "--tcp", f"127.0.0.1:{port}", "--nvm-file", nvm_path],
+        stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, env=env,
+    )
+    ACK_ID = int(codec.MsgId.ACK)
+    NACK_ID = int(codec.MsgId.NACK)
+    REPLY_IDS = {ACK_ID, NACK_ID}
+
+    def valid_cal_fields() -> "codec.CalWriteTableFields":
+        """A §6-valid table: 4 points/side, pwm strictly increasing in
+        [1500, 2000], cps strictly increasing in [0, 8000], embedded
+        CRC-16/CCITT-FALSE over the four padded i16 LE arrays."""
+        pwm = [1500, 1600, 1800, 2000] + [0] * 12
+        cps = [0, 1000, 3000, 6000] + [0] * 12
+        crc_buf = b"".join(struct.pack("<16h", *a) for a in (pwm, cps, pwm, cps))
+        return codec.CalWriteTableFields(
+            n_left=4, n_right=4, reserved=(0, 0),
+            pwm_l_us=tuple(pwm), cps_l=tuple(cps),
+            pwm_r_us=tuple(pwm), cps_r=tuple(cps),
+            table_crc=codec.crc16_ccitt_false(crc_buf),
+        )
+
+    try:
+        deadline = time.monotonic() + CONNECT_TIMEOUT_S
+        sock: socket.socket | None = None
+        while time.monotonic() < deadline:
+            if proc.poll() is not None:
+                raise RuntimeError(f"sim exited early with code {proc.returncode}")
+            try:
+                sock = socket.create_connection(("127.0.0.1", port), timeout=RECV_TIMEOUT_S)
+                break
+            except OSError:
+                time.sleep(0.05)
+        if sock is None:
+            raise RuntimeError("timed out connecting to the sim listener")
+        sock.settimeout(RECV_TIMEOUT_S)
+        try:
+            buf = bytearray()
+            hello = codec.hello_encode(
+                codec.HelloFields(major=PROTOCOL_MAJOR, minor=0, host_id="sim-smoke-s17!!!")
+            )
+            sock.sendall(codec.frame_encode(int(codec.MsgId.HELLO), 1, hello))
+            if read_frame(sock, buf).msg_id != int(codec.MsgId.HELLO_ACK):
+                fail("S17: expected HELLO_ACK")
+                return
+
+            # Baseline near-miss count (boot jitter may already have ticked
+            # it; the assertion below is on the increment).
+            sock.sendall(codec.frame_encode(int(codec.MsgId.FAULT_GET), 2, b""))
+            fr = next_frame_of(sock, buf, {int(codec.MsgId.FAULT)}, RECV_TIMEOUT_S)
+            if fr is None:
+                fail("S17: no FAULT reply to baseline FAULT_GET")
+                return
+            base_near = codec.fault_decode(fr.body).near_miss_count
+
+            # Worst-case commit: 10 rows x 20 ms injected row latency.
+            # Measure the save ACK against the 500 ms budget (§4).
+            body = codec.cal_write_table_encode(valid_cal_fields())
+            t0 = time.monotonic()
+            sock.sendall(codec.frame_encode(int(codec.MsgId.CAL_WRITE_TABLE), 3, body))
+            fr = next_frame_of(sock, buf, REPLY_IDS, 0.5)
+            ack_ms = (time.monotonic() - t0) * 1000.0
+            if fr is None:
+                fail("S17: no ACK/NACK for CAL_WRITE_TABLE within the 500 ms budget")
+            elif fr.msg_id == NACK_ID:
+                n = codec.nack_decode(fr.body)
+                fail(f"S17: CAL_WRITE_TABLE NACKed err={n.err_code} (want ACK)")
+            else:
+                a = codec.ack_decode(fr.body)
+                if a.ref_id != int(codec.MsgId.CAL_WRITE_TABLE) or a.ref_seq != 3:
+                    fail(f"S17: ACK ref {a.ref_id:#04x}/{a.ref_seq} != "
+                         f"{int(codec.MsgId.CAL_WRITE_TABLE):#04x}/3")
+                if ack_ms > 500.0:
+                    fail(f"S17: commit ACK took {ack_ms:.0f} ms (> 500 ms budget)")
+
+            # Drain ~1 s after the commit: STATUS keeps flowing and NO
+            # FAULT push may arrive (the ~200 ms blocker is absorbed as a
+            # near-miss, not a loop_overrun latch).
+            saw_status = False
+            end = time.monotonic() + 1.0
+            while time.monotonic() < end:
+                sock.settimeout(0.3)
+                try:
+                    fr = read_frame(sock, buf)
+                except (TimeoutError, OSError):
+                    continue
+                if fr.msg_id == int(codec.MsgId.STATUS):
+                    saw_status = True
+                elif fr.msg_id == int(codec.MsgId.FAULT):
+                    f0 = codec.fault_decode(fr.body)
+                    fail(f"S17: event FAULT push around the commit: "
+                         f"masks {f0.active_mask:#06x}/{f0.latched_mask:#06x}")
+                    break
+            if not saw_status:
+                fail("S17: no STATUS after the commit")
+
+            # FAULT_GET: near_miss_count incremented past the baseline
+            # (the post-resume gap, §4 C20), masks zero, no fault event.
+            sock.sendall(codec.frame_encode(int(codec.MsgId.FAULT_GET), 4, b""))
+            fr = next_frame_of(sock, buf, {int(codec.MsgId.FAULT)}, RECV_TIMEOUT_S)
+            if fr is None:
+                fail("S17: no FAULT reply to FAULT_GET")
+            else:
+                f = codec.fault_decode(fr.body)
+                if f.near_miss_count <= base_near:
+                    fail(f"S17: near_miss_count {f.near_miss_count} did not increment past "
+                         f"baseline {base_near} (post-resume gap must count as near-miss)")
+                if f.active_mask != 0 or f.latched_mask != 0:
+                    fail(f"S17: masks {f.active_mask:#06x}/{f.latched_mask:#06x} not zero "
+                         "after a sanctioned commit blocker")
+                if f.event_count != 0:
+                    fail(f"S17: event_count {f.event_count} != 0 (no fault may latch)")
+
+            st = next_status(sock, buf, 2.0)
+            if st is None:
+                fail("S17: no STATUS after FAULT_GET")
+            elif st.flags & int(codec.StatusFlag.FW_FAULT):
+                fail(f"S17: STATUS fw_fault bit9 set after the commit: {st.flags:#06x}")
+        finally:
+            sock.close()
+    finally:
+        if proc.poll() is None:
+            proc.terminate()
+        try:
+            proc.wait(timeout=5)
+        except subprocess.TimeoutExpired:
+            proc.kill()
+            proc.wait(timeout=5)
+
+
 def smoke_enc_spike(binary: str, nvm_path: str) -> None:
     """S9 (bead arlobot-x85.7.3.2, E6-iii-b) — single encoder spike on the
     fi build: ARLO_SIM_ENC_SPIKE_* arms one +1000-count jump on the left
@@ -2106,6 +2257,7 @@ def main() -> int:
         smoke_wdt_reset(binary, str(Path(tmp) / "nvm3.bin"))
         smoke_loop_near_miss(fi_binary, str(Path(tmp) / "nvm7.bin"))
         smoke_loop_overrun(fi_binary, str(Path(tmp) / "nvm8.bin"))
+        smoke_nvm_commit_latency(fi_binary, str(Path(tmp) / "nvm18.bin"))
         smoke_enc_spike(fi_binary, str(Path(tmp) / "nvm9.bin"))
         smoke_enc_implausible_run(fi_binary, str(Path(tmp) / "nvm10.bin"))
         smoke_boot_hard_fault(fi_binary, str(Path(tmp) / "nvm11.bin"))

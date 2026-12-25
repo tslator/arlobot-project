@@ -87,6 +87,22 @@ void arlo_faultinj_loop_hook(void);
  *       spike, no fault); S10 arms 6 (run of 5 latches the fault). */
 void arlo_faultinj_enc_hook(arlo_sim_plant_t *plant, uint32_t uptime_ms);
 
+/* NVM commit-latency hook: call from the sim's write_rows op wrapper
+ * (main.c's fi_nvm_ops) once per write_rows call. The blob core's commit
+ * loop is row-granular (one write_rows per row), so this fires once per
+ * row. ARLO_SIM_NVM_ROW_DELAY_MS=<ms> (1..50) arms the injection once
+ * per process; while armed every write_rows call busy-waits <ms> first
+ * (the loop-block lb_busy_wait precedent — same monotonic clock the sim's
+ * now_ms reads), modeling the PSoC worst-case row timing: 20 ms/row puts
+ * a 10-row CAL commit at ~200 ms, inside the 500 ms save-ACK budget and
+ * far under the sim WDT window (safety-v0 §4 S17). Unset or invalid =
+ * no-op. Unlike the one-shot loop-block schedule this stays armed for the
+ * process lifetime — every commit sees the delay (the smoke case drives
+ * exactly one). The sim's nvm_file backend has no latency guarantee, so
+ * this explicit injection is the only way S17's worst-case timing is
+ * exercisable in the sim. */
+void arlo_faultinj_nvm_hook(void);
+
 /* Boot-fault marker (safety-v0 §2 case S6): returns
  * the taxonomy code the fi build must latch at boot from
  * ARLO_SIM_BOOT_FAULT. Only "hard_fault" is modelled (code 3 -> mask bit

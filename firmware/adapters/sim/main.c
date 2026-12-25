@@ -169,8 +169,38 @@ static uint8_t g_cal_body[ARLO_NVM_CAL_PAYLOAD];
 /* Boot the blob core over the activated adapter and refresh the RAM cal
  * image (§5). Callers pair this with arlo_nvm_cfg_load (live config) and
  * the caps bit1 / modectl nvm_error mirrors (§10). */
+#ifdef ARLO_FAULT_INJECTION
+/* Commit-latency injection (safety-v0 §4 S17): ops wrapper so each row
+ * write can busy-wait ARLO_SIM_NVM_ROW_DELAY_MS (contract in faultinj.h;
+ * the file backend has no latency of its own). The blob core commits one
+ * row per write_rows call, so the hook fires per row. read/erase delegate
+ * straight to the activated adapter's globals. No-op unless the env var
+ * armed it; compiled out by default (faultinj symbol gate). */
+static bool fi_nvm_read(void *user, uint16_t off, uint8_t *buf, uint16_t len) {
+    (void)user;
+    return nvm_read(off, buf, len);
+}
+
+static bool fi_nvm_write_rows(void *user, uint16_t off, const uint8_t *buf, uint16_t n_rows) {
+    (void)user;
+    arlo_faultinj_nvm_hook();
+    return nvm_write_rows(off, buf, n_rows);
+}
+
+static bool fi_nvm_erase_rows(void *user, uint16_t off, uint16_t n_rows) {
+    (void)user;
+    return nvm_erase_rows(off, n_rows);
+}
+
+static const arlo_nvm_ops_t fi_nvm_ops = {fi_nvm_read, fi_nvm_write_rows, fi_nvm_erase_rows, NULL};
+#endif
+
 static void nvm_boot_sync(void) {
+#ifdef ARLO_FAULT_INJECTION
+    arlo_nvm_init(&g_nvm_core, &fi_nvm_ops);
+#else
     arlo_nvm_init(&g_nvm_core, NULL);
+#endif
     arlo_nvm_boot(&g_nvm_core);
     memcpy(g_cal_body, arlo_nvm_cal_image(&g_nvm_core), sizeof g_cal_body);
 }

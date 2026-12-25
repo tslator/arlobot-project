@@ -326,6 +326,44 @@ void arlo_faultinj_loop_hook(void) {
     }
 }
 
+/* ---- NVM commit-latency injection --------------------------------------
+ * Env-armed per-row write delay (the model contract is in faultinj.h).
+ * The sim's nvm_file backend has no latency guarantee, so S17's
+ * worst-case row timing (10 rows x 20 ms for a CAL commit) is modeled by
+ * delaying every write_rows call: the blob core's commit loop is
+ * row-granular, so one delay per call is one delay per row. Stays armed
+ * for the process lifetime (every commit is delayed, not just the next
+ * one); the smoke case drives exactly one commit. */
+
+static uint32_t g_nvm_row_delay_ms; /* 0 = injection disabled (never armed) */
+static int g_nvm_env_checked;       /* the hook self-arms from env once per process */
+
+static void nvm_arm_from_env(void) {
+    const char *env = getenv("ARLO_SIM_NVM_ROW_DELAY_MS");
+    unsigned long v = 0;
+
+    if (env == NULL || env[0] == '\0') {
+        return;
+    }
+    if (!fi_parse_env("ARLO_SIM_NVM_ROW_DELAY_MS", env, 1UL, 50UL, &v)) {
+        return;
+    }
+    g_nvm_row_delay_ms = (uint32_t)v;
+    fprintf(stderr,
+            "arlobot_sim: nvm-latency injection armed — every write_rows delayed by %lu ms\n", v);
+}
+
+void arlo_faultinj_nvm_hook(void) {
+    if (!g_nvm_env_checked) {
+        g_nvm_env_checked = 1;
+        nvm_arm_from_env();
+    }
+    if (g_nvm_row_delay_ms == 0u) {
+        return;
+    }
+    lb_busy_wait(g_nvm_row_delay_ms);
+}
+
 /* ---- encoder-spike injection ------------------------------------------
  * Env-armed one-shot count spike (the model contract is in faultinj.h).
  * Each spiked tick adds a fixed +1000 counts to the LEFT plant encoder
