@@ -1,5 +1,5 @@
-/* adapters/sim/wdt.c — sim watchdog-timer monitor (bead arlobot-v71.1.3,
- * S1-iii). Adapters may use libc/POSIX (repo-plan §3.1).
+/* adapters/sim/wdt.c — sim watchdog-timer monitor (contract in wdt.h).
+ * Adapters may use libc/POSIX.
  */
 #define _POSIX_C_SOURCE 200809L
 
@@ -9,6 +9,8 @@
 #include <pthread.h>
 #include <time.h>
 
+/* Monotonic ms clock truncated to uint32 (wraps every ~49.7 days; the
+ * timeout compare uses wrap-safe delta math). */
 static uint32_t wdt_now_ms(void) {
     struct timespec ts;
     clock_gettime(CLOCK_MONOTONIC, &ts);
@@ -26,6 +28,10 @@ static struct {
     void *user;
 } g_wdt;
 
+/* Monitor loop: polls every 5 ms for a missed feed. On expiry it latches
+ * the expired flag and exits; the callback then runs exactly once (NULL
+ * on_expiry is skipped). If wdt_stop clears `running` before the expiry
+ * check wins, the loop exits without latching and no callback runs. */
 static void *wdt_thread(void *arg) {
     (void)arg;
     while (g_wdt.running) {

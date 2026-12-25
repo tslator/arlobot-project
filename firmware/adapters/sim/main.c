@@ -1,39 +1,49 @@
-/* main.c — arlobot_sim: the sim superloop twin (bead arlobot-v71.1.1,
- * S1-i; repo-plan-v0 §3.1 sim binary contract + §7 S1).
+/* main.c — arlobot_sim: the sim superloop twin — a Linux process running
+ * the same core firmware modules as the target, talking the link protocol
+ * over TCP.
  *
- * CLI contract (§3.1):
+ * CLI contract:
  *   arlobot_sim --tcp 127.0.0.1:PORT --nvm-file PATH
  * Both options are required; the --tcp value must be a dotted-quad IPv4
  * address plus a decimal port in [1, 65535]. Any violation prints a clear
  * message to stderr and exits nonzero. The nvm-file is opened through the
  * sim file-NVRAM adapter (nvm_file.h): missing file -> created 0x00-filled;
- * wrong size -> refuse start (nvram §9, bead arlobot-v71.1.2, S1-ii).
+ * wrong size -> refuse start (nvram-blob-v0 §9).
  *
- * Superloop (S1-iii scope): bind a single-client TCP listener on --tcp, then
- * poll() {listener, client}: accept one client (a newcomer while a client
- * is connected is refused), pump client bytes through the core framing
- * reader (core/framing.h) into arlo_session dispatch (core/session.h), and
- * flush the session's framed replies back out the socket. The superloop
- * also drives the 20 ms control tick (repo-plan §7 S1): modectl watchdogs,
- * the PID + accel limiter (ramp seam bound via
- * arlo_modectl_set_ramp_to_zero), the safety monitor tick + event-driven
- * FAULT push (E6-ii, safety-v0 §4–§7: core/safety.h wired into the loop,
- * the encoder path sanitized through it, and the §7 CMD_VEL NaN/inf
- * guard), the sim plant (S1-iv-a: first-order
- * motor lag + encoder quantization, cal-capture §10 — its outputs feed the
- * PID feedback and the odometer), the session odometer update, a STATUS
- * telemetry frame at 5 Hz while READY plus the telem-key-gated ODOM /
- * ENCODERS streams, and the sim WDT feed. WDT expiry
- * (safety-v0 §3, S5) re-inits the core to the boot-state table (§3),
- * reports the latched wdt_reset fault on the wire, drops the link, and
- * keeps running as the "rebooted" sim. Test-only S5 injection hook:
- * ARLO_SIM_STALL_AFTER_MS=<ms> hangs the superloop once, that many ms
- * after a client connects (safety-v0 §9). Unknown-to-the-session
- * commands route through arlo_modectl_command (mode gate + ACK/NACK);
- * anything still unclaimed is dropped with a stderr note.
+ * Superloop:
+ *   - Link handling: bind a single-client TCP listener on --tcp, then
+ *     poll() {listener, client}: accept one client (a newcomer while a
+ *     client is connected is refused), pump client bytes through the core
+ *     framing reader (core/framing.h) into arlo_session dispatch
+ *     (core/session.h), and flush the session's framed replies back out
+ *     the socket.
+ *   - Control tick (20 ms): modectl watchdogs, the PID + accel limiter
+ *     (ramp seam bound via arlo_modectl_set_ramp_to_zero), the safety
+ *     monitor tick + event-driven FAULT push (safety-v0 §4–§7:
+ *     core/safety.h wired into the loop, the encoder path sanitized
+ *     through it, and the §7 CMD_VEL NaN/inf guard), the sim plant
+ *     (first-order motor lag + encoder quantization, cal-capture §10 —
+ *     its outputs feed the PID feedback and the odometer), the session
+ *     odometer update, and the sim WDT feed.
+ *   - Telemetry: a STATUS frame at 5 Hz while READY plus the
+ *     telem-key-gated ODOM / ENCODERS / SAMPLE streams (protocol §4).
+ *   - WDT expiry model (safety-v0 §3, case S5): re-inits the core to the
+ *     boot-state table (§3), reports the latched wdt_reset fault on the
+ *     wire, drops the link, and keeps running as the "rebooted" sim.
+ *   - Test-only S5 injection hook: ARLO_SIM_STALL_AFTER_MS=<ms> hangs the
+ *     superloop once, that many ms after a client connects (safety-v0 §9).
+ *   - Unknown-to-the-session commands route through arlo_modectl_command
+ *     (mode gate + ACK/NACK); anything still unclaimed is dropped with a
+ *     stderr note.
  *
- * Adapters may use libc/POSIX (repo-plan §3.1); arlobot_core's libm-free
- * discipline is untouched — this target links arlobot_core + pthread only.
+ * Adapters may use libc/POSIX; arlobot_core's libm-free discipline is
+ * untouched — this target links arlobot_core + pthread only.
+ *
+ * References:
+ *   - arlobot-protocol-v0.md — link protocol, message map, config keys
+ *   - safety-v0.md — watchdog and safety model, sim cases S3–S10
+ *   - nvram-blob-v0.md — NVRAM file policy (§9), blob boot (§5, §10)
+ *   - cal-capture-v0.md — plant model and fault case (§10)
  */
 #define _POSIX_C_SOURCE 200809L
 
@@ -60,14 +70,14 @@
 #include "wdt.h"
 
 #ifdef ARLO_FAULT_INJECTION
-/* S1-iv-b fault injection (test/smoke builds only): the default
+/* Fault injection (test/smoke builds only): the default
  * arlobot_sim target compiles neither this header's module nor the guarded
  * call sites below — see adapters/sim/faultinj.h. */
 #include "faultinj.h"
 
-/* S6 boot-fault marker (E6-iii-b): 1 while the boot-latched fault still
- * owes its FAULT frame; pushed once when the first client connects (the
- * boot latch itself ran at startup, before any link existed). */
+/* Boot-fault marker (safety-v0 §2 case S6): 1 while the boot-latched fault
+ * still owes its FAULT frame; pushed once when the first client connects
+ * (the boot latch itself ran at startup, before any link existed). */
 static int g_boot_fault_push_pending;
 #endif
 
@@ -81,6 +91,9 @@ static int g_boot_fault_push_pending;
 #define SIM_FW_MINOR 0U
 #define SIM_FW_PATCH 0U
 #define SIM_CAPS ARLO_CAP_SIM
+/* HELLO_ACK.max_sample_hz: the protocol fixes the telemetry rate cap at
+ * 100 Hz (§4 telemetry table: ODOM/ENCODERS/SAMPLE cap 100 Hz; §7
+ * telem.sample_hz "cap 100"). */
 #define SIM_MAX_SAMPLE_HZ 100U
 
 /* poll() tick cap: bounds the loop period so shutdown is noticed promptly;
@@ -96,7 +109,7 @@ static int g_boot_fault_push_pending;
 #define SIM_WDT_TIMEOUT_MS 600U
 
 /* Wheel-revolution constant for the plant-cps -> m/s conversion (the plant
- * uses the same 2*pi/cpr mapping; E6-ii encoder path). */
+ * uses the same 2*pi/cpr mapping; encoder path). */
 #define SIM_TWO_PI 6.283185307179586f
 
 /* S5 fault injection (safety-v0 §9): with ARLO_SIM_STALL_AFTER_MS=<ms> set,
@@ -105,9 +118,9 @@ static int g_boot_fault_push_pending;
  * loop is hung. Test-only hook; the smoke test drives S5 through it. */
 #define SIM_WDT_STALL_MULT 3U
 
-/* Nominal sim kinematics + control defaults (the config store / NVRAM
- * load lands in a later bead; these mirror safety-v0 §7 defaults).
- * The wheel PID gains are retuned for the S1-iv-a plant closed loop
+/* Nominal sim kinematics + control defaults (these mirror safety-v0 §7
+ * ROM defaults; the live config store in g_cfg overrides them at runtime).
+ * The wheel PID gains are retuned for the plant closed loop
  * (kp/ki in us-per-(m/s) against the plant's ~9 cps/us ground truth:
  * the placeholder gains predate the plant and could not reach the
  * ~150 us steady-state PWM for 0.3 m/s in any practical time); the
@@ -118,7 +131,7 @@ static const arlo_pid_params_t sim_pid_params = {
 static const arlo_pid_limits_t sim_pid_limits = {0.5f, 2.0f, 1.0f, 4.0f};
 static const arlo_odom_params_t sim_odom_params = {0.035f, 0.16f, 1000.0f};
 
-/* Sim plant defaults (S1-iv-a, cal-capture §10): first-order lag tau =
+/* Sim plant defaults (cal-capture §10): first-order lag tau =
  * 60 ms (3 ticks) and a linear ground-truth curve of 9 cps per us of PWM
  * offset — full-scale +-500 us at ~4500 cps (~0.99 m/s at the sim
  * kinematics), mirroring the reference scale of cal-capture §4. The
@@ -128,7 +141,7 @@ static const arlo_sim_plant_params_t sim_plant_params = {
 };
 
 /* RX read buffer and the pending-TX frame buffer. One encoded frame is at
- * most ARLO_FRAME_MAX_PAYLOAD_BYTES + 3 bytes (§1.1); 32 frames of TX
+ * most ARLO_FRAME_MAX_PAYLOAD_BYTES + 3 bytes (§1.1); 8 frames of TX
  * slack means the buffer only needs a mid-feed flush in pathological
  * bursts. */
 #define SIM_RX_MAX 4096U
@@ -145,7 +158,7 @@ typedef struct sim_state {
 static sim_state_t sim;
 static nvm_file_t g_nvm = {-1};
 
-/* NVRAM blob core (nvram-blob-v0 §5, §10; bead arlobot-dvz.3, N3): booted
+/* NVRAM blob core (nvram-blob-v0 §5, §10): booted
  * over the activated file adapter (ports bound through the linked
  * adapter's globals). g_cal_body is the sim's RAM cal image — the body
  * CAL_GET_TABLE answers with: the blob core's image after boot/commit,
@@ -166,28 +179,28 @@ static void nvm_boot_sync(void) {
 static int tx_flush(sim_state_t *s);
 static void drop_client(sim_state_t *s, const char *why);
 
-/* Control state (S1-iii): mode FSM + watchdogs, PID + accel limiter, and
- * the plant-facing measurements. The plant (S1-iv-a) closes the loop:
+/* Control state: mode FSM + watchdogs, PID + accel limiter, and
+ * the plant-facing measurements. The plant closes the loop:
  * applied PWM -> first-order lag -> meas_* (PID feedback, m/s at the
  * wheel) and enc_* (quadrature counts for the odometer). */
 static arlo_modectl_t modectl;
 static arlo_pid_t pid;
 static arlo_sim_plant_t plant;
-/* Safety monitor (E6-ii, safety-v0 §4–§7): the fault latch + loop-overrun
+/* Safety monitor (safety-v0 §4–§7): the fault latch + loop-overrun
  * + encoder-sanity + command-guard state. Wired into the control tick
  * below; its masks/counters feed the FAULT (0x50) frames and STATUS bit9. */
 static arlo_safety_t safety;
-/* Live config store (protocol §7, E5-ii): ROM defaults at boot; CFG_SET
+/* Live config store (protocol §7): ROM defaults at boot; CFG_SET
  * applies through arlo_config_set (atomic reject, safety-v0 §7 bounds),
  * CFG_CLEAR resets to defaults. The pid and lim key groups are pushed
  * into the running PID instance below; the kin, tmo and telem groups
- * persist in the store for their consumers (E6/cal-capture). */
+ * persist in the store for their consumers (cal-capture). */
 static arlo_config_t g_cfg;
 static float meas_l;
 static float meas_r;
 static int32_t enc_l;
 static int32_t enc_r;
-/* E6-ii encoder-path state: previous plant counts (for the wrap-safe
+/* Encoder-path state: previous plant counts (for the wrap-safe
  * per-tick deltas fed to arlo_safety_enc_sample) and the odometer's
  * virtual counts driven by the monitor-sanitized cps (identical to the
  * plant counts while every sample is plausible; substituted rate on an
@@ -213,12 +226,14 @@ static uint32_t g_stall_after_ms;
 static uint32_t g_stall_client_ms;
 static int g_stall_done;
 
+/* Print the one-line CLI usage contract (see the file block). */
 static void usage(FILE *out) {
     fprintf(out, "usage: arlobot_sim --tcp 127.0.0.1:PORT --nvm-file PATH\n");
 }
 
 /* Monotonic millisecond clock for the framing reader's §1.3 byte-gap rule
- * (wrap-safe delta math lives in the reader). */
+ * (wrap-safe delta math lives in the reader). Returns 0 if clock_gettime
+ * fails; CLOCK_MONOTONIC does not fail on the sim's supported platforms. */
 static uint32_t now_ms(void) {
     struct timespec ts;
     if (clock_gettime(CLOCK_MONOTONIC, &ts) != 0) {
@@ -228,8 +243,8 @@ static uint32_t now_ms(void) {
 }
 
 /* Strict dotted-quad IPv4 check: four decimal octets of 0–255, no leading
- * shorthand (no "1.2.3", no "0x" forms, no trailing junk). Hand-rolled
- * because inet_pton on some libc's accepts octets above 255. */
+ * shorthand (no "1.2.3", no "0x" forms, no trailing junk). Hand-rolled to
+ * enforce this contract independently of libc parser leniency. */
 static int is_dotted_quad(const char *s) {
     int octets = 0;
     while (*s != '\0') {
@@ -257,8 +272,13 @@ static int is_dotted_quad(const char *s) {
 }
 
 /* Parse the --tcp value "IPv4:port" in strict contract form: dotted-quad
- * host, decimal port in [1, 65535], nothing else. On failure writes a
- * clear reason into `err` and returns 0. */
+ * host, decimal port in [1, 65535], nothing else. All five arguments are
+ * non-NULL; `arg` and `err` are inputs, `host` and `port` are out-params.
+ * The host part (NUL-terminated, needs host_cap bytes including the
+ * terminator) is written whenever a ':' split succeeds, even if it then
+ * fails the dotted-quad check; `port` is written only on success. On
+ * failure writes a clear reason into `err` (a static string) and returns
+ * 0; returns 1 on success. */
 static int parse_tcp_arg(const char *arg, char *host, size_t host_cap, uint16_t *port,
                          const char **err) {
     const char *colon = strrchr(arg, ':');
@@ -320,7 +340,10 @@ static void session_tx_sink(void *user, const uint8_t *frame, size_t frame_len) 
 }
 
 /* Emit one MCU->host frame (envelope seq 0, §1.2) through the shared tx
- * sink — the ACK/NACK/snapshot replies of the Config dispatcher. */
+ * sink — the ACK/NACK/snapshot replies of the Config dispatcher. A frame
+ * that fails to encode (body larger than the fixed buffer allows) is
+ * dropped silently: every caller passes a schema-sized body, so encode
+ * failure is a build bug, not link data. */
 static void emit_reply(uint8_t msg_id, const uint8_t *body, size_t body_len) {
     uint8_t frame[ARLO_FRAME_MAX_PAYLOAD_BYTES + 3U];
     size_t flen = 0;
@@ -364,7 +387,7 @@ static void nvm_mirror_modectl_fault(void) {
     arlo_modectl_set_nvm_error(&modectl, arlo_nvm_nvm_error(&g_nvm_core) ? 1U : 0U);
 }
 
-/* CAL_* dispatcher (protocol §6, nvram-blob §10; bead arlobot-dvz.3, N3).
+/* CAL_* dispatcher (protocol §6, nvram-blob §10).
  * Reached only for frames the session already accepted (post-HELLO,
  * well-framed); CAL_WRITE_TABLE payloads that fail the §6 validator were
  * NACK'd in session.c before this point.
@@ -428,7 +451,7 @@ static void emit_cfg_snapshot(uint16_t key, float value) {
     }
 }
 
-/* FAULT (0x50) push (protocol §5.1 v0.2, E6-ii): encode the monitor's
+/* FAULT (0x50) push (protocol §5.1 v0.2): encode the monitor's
  * current state — active/latched masks, the four since-boot counters and
  * t_ms — and emit exactly one frame through the shared tx sink. Event
  * driven + on-query only; never ACKed (the session classifies the whole
@@ -451,9 +474,9 @@ static void push_fault_frame(void) {
 
 /* Live-apply hook (protocol §7 "CFG_SET applies live"): push the store's
  * pid.* gains and lim.* limits into the running PID instance through the
- * E4-iii setters (gains without integrator reset; set_limits re-clamps
+ * PID setters (gains without integrator reset; set_limits re-clamps
  * the stored target). track_width keeps the sim's compiled kinematic —
- * the kin.* group persists in the store for its E6 consumers. */
+ * the kin.* group persists in the store for its consumers. */
 static void apply_config_to_pid(void) {
     arlo_pid_params_t p = pid.params;
     arlo_pid_limits_t lm = pid.limits;
@@ -504,8 +527,7 @@ static uint8_t cfg_nack_code(arlo_cfg_result r) {
     return r == ARLO_CFG_RATE_LIMIT ? ARLO_NACK_RATE_LIMIT : ARLO_NACK_BAD_PAYLOAD;
 }
 
-/* Config-class (0x4x) dispatch (E5-ii, protocol §4/§7; CFG_SAVE/CFG_LOAD
- * persistence wired by bead arlobot-dvz.2, N2). The session has already
+/* Config-class (0x4x) dispatch (protocol §4/§7). The session has already
  * gated HELLO, occupied the single pending slot, and returned UNHANDLED,
  * so this dispatcher owes exactly one ACK/NACK in arrival order.
  *  - CFG_SAVE: magic-gated (§4), then the config-blob commit through the
@@ -626,31 +648,27 @@ static void handle_config_frame(const arlo_frame_t *frame) {
     }
 }
 
-/* Non-finite float check for the §7 CMD_VEL guard (E6-ii): x != x is NaN;
+/* Non-finite float check for the §7 CMD_VEL guard: x != x is NaN;
  * a nonzero x with x + x == x is ±inf (inf + inf == inf, and no finite
  * nonzero float satisfies it). Arithmetic form on purpose — arlobot_sim
- * links no libm (decision A6), so isnan/isinf are off the table here. */
+ * links no libm, so isnan/isinf are off the table here. */
 static int sim_float_bad(float x) {
     return x != x || (x != 0.0f && x + x == x);
 }
 
 /* Framing sink: hand each validated frame to the session. UNHANDLED means
- * a known command the session leaves to the dispatcher (S1 later beads);
- * the skeleton drops it with a note so the link keeps flowing. RAW_MOTOR
- * is the exception: the session consumes it for liveness accounting (B2,
- * returns HANDLED) but modectl still owns the RAW watchdog + PWM
- * (modectl.h), so the sink routes it whenever the session accepted it
- * (READY; single-client, so the controlling-client check is implicit).
- * Pre-HELLO RAW_MOTOR is NACK'd by the session and must not feed the
- * watchdog. Config-class (0x4x) frames route to the live config store
- * (E5-ii, protocol §7): CFG_SET applies through arlo_config_set (ROM
- * bounds, atomic reject) and answers ACK / NACK(BAD_PAYLOAD) /
- * NACK(RATE_LIMIT); CFG_GET answers with CFG_SNAPSHOT frame(s) (single
- * key, or the full snapshot terminated by key = 0xFFFF); CFG_CLEAR
- * resets to the ROM defaults; CFG_SAVE/CFG_LOAD persist/reload the
- * config blob through the NVRAM core (N2, nvram §10). pid/lim key sets
- * apply live to the PID instance; the other groups persist in the store
- * for later consumers.
+ * a known command the session leaves to this dispatcher; unclaimed frames
+ * are dropped with a note so the link keeps flowing. RAW_MOTOR is the
+ * exception: the session consumes it for liveness accounting (returns
+ * HANDLED) but modectl still owns the RAW watchdog + PWM (modectl.h), so
+ * the sink routes it whenever the session accepted it (READY;
+ * single-client, so the controlling-client check is implicit). Pre-HELLO
+ * RAW_MOTOR is NACK'd by the session and must not feed the watchdog.
+ * Routing order for frames the session leaves UNHANDLED: FAULT_GET → the
+ * FAULT push; config-class (0x4x) → handle_config_frame (protocol §4/§7
+ * — that dispatcher owns the per-command CFG_* contract); calibration-
+ * class (0x3x) → handle_cal_frame (protocol §6); everything else → the
+ * modectl command routing below.
  */
 static void framing_frame_sink(void *user, const arlo_frame_t *frame) {
     sim_state_t *s = user;
@@ -659,7 +677,7 @@ static void framing_frame_sink(void *user, const arlo_frame_t *frame) {
     arlo_session_result_t r =
         arlo_session_handle(&s->session, frame->msg_id, frame->seq, frame->body, frame->body_len);
     if (r == ARLO_SESSION_UNHANDLED || raw_for_modectl) {
-        /* FAULT_GET (0x51, E6-ii): answered by the FAULT frame itself
+        /* FAULT_GET (0x51): answered by the FAULT frame itself
          * (protocol §5.1 v0.2) — never ACKed, so the reply is the whole
          * response. */
         if (frame->msg_id == ARLO_MSG_FAULT_GET) {
@@ -667,20 +685,20 @@ static void framing_frame_sink(void *user, const arlo_frame_t *frame) {
             return;
         }
         /* Config-class (0x4x) commands are answered by the config
-         * dispatcher before the modectl routing (E5-ii). */
+         * dispatcher before the modectl routing. */
         if ((frame->msg_id & 0xF0U) == 0x40U) {
             handle_config_frame(frame);
             return;
         }
         /* Calibration-class (0x3) commands are answered by the CAL
-         * dispatcher before the modectl routing (N3, protocol §6):
+         * dispatcher before the modectl routing (protocol §6):
          * CAL_GET_TABLE / CAL_WRITE_TABLE / CAL_CLEAR. */
         if (frame->msg_id == ARLO_MSG_CAL_GET_TABLE || frame->msg_id == ARLO_MSG_CAL_WRITE_TABLE ||
             frame->msg_id == ARLO_MSG_CAL_CLEAR) {
             handle_cal_frame(frame);
             return;
         }
-        /* §7 command guard (E6-ii): a CMD_VEL with a NaN/inf payload is
+        /* §7 command guard: a CMD_VEL with a NaN/inf payload is
          * rejected before modectl ever sees it — NACK(BAD_PAYLOAD), the
          * stored command is untouched, cmd_age_ms is NOT refreshed (a
          * NaN-flooding host still times out at 2 s), and the monitor
@@ -725,8 +743,9 @@ static void handover_force_idle_hook(void *user) {
 }
 
 /* Emit one STATUS telemetry frame (protocol §5.1) through the shared tx
- * sink. The sim streams STATUS at 5 Hz while READY (no CMD_TELEMETRY_SET
- * scheduling yet — later bead). */
+ * sink. The sim streams STATUS at a fixed 5 Hz while READY; the ODOM /
+ * ENCODERS / SAMPLE streams are separately rate-gated by the telem.*
+ * config keys (protocol §7, telem_due below). */
 static void emit_status(uint32_t now) {
     arlo_status_fields_t st;
     uint8_t body[ARLO_STATUS_BODY_BYTES];
@@ -794,7 +813,7 @@ static int32_t cps_round(float cps) {
 }
 
 /* Emit one ENCODERS telemetry frame (protocol §4 0x22): the plant's
- * running quadrature counts + post-floor measured cps (S1-iv-a). */
+ * running quadrature counts + post-floor measured cps. */
 static void emit_encoders(void) {
     arlo_encoders_fields_t f;
     uint8_t body[ARLO_ENCODERS_BODY_BYTES];
@@ -825,7 +844,7 @@ static int16_t i16_clamp(int32_t v) {
 /* Emit one SAMPLE telemetry frame (protocol §4 0x23): the PWM actually
  * applied this tick, the post-floor measured cps, and the PID wheel
  * setpoints converted to cps (zero outside closed-loop PID). This is the
- * high-rate stream the X1 tuning capture consumes; the 20 ms tick caps
+ * high-rate stream the tuning capture consumes; the 20 ms tick caps
  * the effective rate at 50 Hz even when telem.sample_hz asks for more
  * (telem_due emits every tick above the tick rate). */
 static void emit_sample(int pwm_l_us, int pwm_r_us) {
@@ -879,11 +898,12 @@ static void mode_exit_hook(void *user, uint8_t mode) {
     }
 }
 
-/* The 20 ms control tick (repo-plan §7 S1): modectl watchdogs (RAW 200 ms,
+/* The 20 ms control tick (repo-plan §7): modectl watchdogs (RAW 200 ms,
  * CMD_VEL 2 s + ramp seam), the PID/limiter update, the plant step
- * (S1-iv-a: applied PWM -> lag -> meas_* + enc_*), the session odometer,
+ * (applied PWM -> lag -> meas_* + enc_*), the session odometer,
  * the WDT feed, 5 Hz STATUS telemetry, and the telem-key-gated ODOM /
- * ENCODERS streams (protocol §4: telem.odom_hz / telem.enc_hz, 0 = off).
+ * ENCODERS / SAMPLE streams (protocol §4: telem.odom_hz / telem.enc_hz /
+ * telem.sample_hz, 0 = off).
  * The plant's PWM source follows the mode: PID wheel outputs in PID, the
  * RAW outputs in RAW, zero otherwise; the relay and the settle hold gate
  * both (safety-v0 §3). */
@@ -907,17 +927,17 @@ static void control_tick(void) {
     }
     arlo_sim_plant_step(&plant, pwm_l, pwm_r);
 #ifdef ARLO_FAULT_INJECTION
-    /* S1-iv-b seeded plant stall (cal-capture §10 fault case): forces the
+    /* Seeded plant stall (cal-capture §10 fault case): forces the
      * stalled wheel to a dead stop before its enc/meas are read below.
      * No-op unless ARLO_SIM_STALL_SEED armed it; compiled out by default. */
     arlo_faultinj_plant_hook(&plant, uptime_ms);
-    /* E6-iii-b encoder-spike injection (safety-v0 §6): env-armed one-shot
+    /* Encoder-spike injection (safety-v0 §6): env-armed one-shot
      * +1000-count jump on the left plant encoder (substituted-spike /
      * encoder_implausible smoke models, S9/S10). The monitor sanitizes the
      * inflated delta below. No-op unless ARLO_SIM_ENC_SPIKE_AFTER_MS armed
      * it; compiled out by default. */
     arlo_faultinj_enc_hook(&plant, uptime_ms);
-    /* E6-iii loop-timing injection (safety-v0 §4): env-armed one-shot
+    /* Loop-timing injection (safety-v0 §4): env-armed one-shot
      * superloop block (near-miss / loop_overrun smoke models, S3/S4). The
      * block inflates the next tick's arlo_safety_tick gap. No-op unless
      * ARLO_SIM_LOOP_BLOCK_AFTER_MS armed it; compiled out by default. */
@@ -925,7 +945,7 @@ static void control_tick(void) {
 #endif
     enc_l = plant.left.enc;
     enc_r = plant.right.enc;
-    /* E6-ii encoder path (safety-v0 §6): the plant's per-tick count deltas
+    /* Encoder path (safety-v0 §6): the plant's per-tick count deltas
      * (wrap-safe two's-complement rule) go through the monitor's sanity
      * check, and the returned cps — the substituted previous rate on an
      * implausible sample — feeds the PID feedback and the odometer. With
@@ -1011,7 +1031,7 @@ static void sim_hang(uint32_t ms) {
  * motors off, PID cleared, session back to UNSYNC — then report the
  * latched wdt_reset fault on the wire and drop the client (a reset severs
  * the link; the host must reconnect and HELLO). The boot-cause fault runs
- * through the safety monitor (E6-ii): code 2 (wdt_reset) occupies mask
+ * through the safety monitor: code 2 (wdt_reset) occupies mask
  * bit 1 (code c → bit c−1), latches active+latched, sets STATUS bit9, and
  * blocks mode entry via modectl's fw_fault mirror. */
 static void sim_boot_reset(void) {
@@ -1072,7 +1092,7 @@ static int tx_flush(sim_state_t *s) {
         /* No client to write to: drop the buffer silently. Frames can
          * still land here from the tick that ran between a disconnect
          * and the session returning to UNSYNC — that is expected
-         * housekeeping, not a link error (bead arlobot-zan). */
+         * housekeeping, not a link error. */
         s->tx_len = 0U;
         return 0;
     }
@@ -1088,7 +1108,7 @@ static int tx_flush(sim_state_t *s) {
 }
 
 /* Close the current client and reset per-client link state. The session
- * returns to UNSYNC (bead arlobot-zan): the link is gone, so the tick must
+ * returns to UNSYNC: the link is gone, so the tick must
  * stop generating STATUS/telemetry frames for a ghost client, and a
  * newcomer must HELLO again (§2). Odometer and plant state deliberately
  * persist across a reconnect — a link drop is not a reboot. */
@@ -1104,6 +1124,13 @@ static void drop_client(sim_state_t *s, const char *why) {
     arlo_framing_flush(&s->reader);
 }
 
+/* Entry point. Exit codes:
+ *   0  --help, or the superloop ended (clean shutdown; a poll error or a
+ *      failed WDT re-arm also breaks the loop and exits 0)
+ *   2  CLI or env-var validation failure (bad/duplicate/missing options,
+ *      invalid injection env vars)
+ *   1  startup failure after validation (nvm-file open, TCP listen, or
+ *      WDT start) */
 int main(int argc, char **argv) {
     char host[64];
     char nvm_path[4096];
@@ -1188,7 +1215,7 @@ int main(int argc, char **argv) {
     }
 
 #ifdef ARLO_FAULT_INJECTION
-    /* Plant-stall-only env pins (bead arlobot-za9): validate at startup so
+    /* Plant-stall-only env pins: validate at startup so
      * a bad value refuses boot like ARLO_SIM_STALL_AFTER_MS above. The fi
      * build applies them inside faultinj's env arming (faultinj.h); they
      * pin the plant stall window only and never arm the S5 hang above. */
@@ -1235,7 +1262,7 @@ int main(int argc, char **argv) {
         SIM_CAPS |
         (arlo_nvm_cal_tables_present(&g_nvm_core) ? (uint16_t)ARLO_CAP_CAL_TABLES_PRESENT : 0U);
     g_session_id.max_sample_hz = SIM_MAX_SAMPLE_HZ;
-    memcpy(g_session_id.git_hash, "sim", 4); /* build stamp placeholder; later bead */
+    memcpy(g_session_id.git_hash, "sim", 4); /* fixed sim stamp (no firmware build metadata) */
     g_session_id.build_date = 0U;
 
     memset(&sim, 0, sizeof sim);
@@ -1245,9 +1272,9 @@ int main(int argc, char **argv) {
     arlo_session_set_handover_hooks(&sim.session, decoder_flush_hook, &sim.reader,
                                     handover_force_idle_hook, &modectl);
 
-    /* Control pipeline (S1-iii): mode FSM + watchdogs, PID + accel limiter
-     * with the modectl ramp seam bound to the real limiter (E4-iii
-     * handoff), nominal kinematics, and the WDT monitor. */
+    /* Control pipeline: mode FSM + watchdogs, PID + accel limiter
+     * with the modectl ramp seam bound to the real limiter, nominal
+     * kinematics, and the WDT monitor. */
     arlo_modectl_init(&modectl, session_tx_sink, &sim);
     arlo_modectl_set_mode_hooks(&modectl, NULL, NULL, mode_exit_hook, NULL);
     arlo_modectl_set_ramp_to_zero(&modectl, arlo_pid_modectl_ramp_fn, &pid);
@@ -1263,10 +1290,10 @@ int main(int argc, char **argv) {
     (void)arlo_nvm_cfg_load(&g_nvm_core, &g_cfg);
     nvm_mirror_modectl_fault(); /* §5.2 gate: blob fault blocks PID/RAW entry */
     arlo_odom_init(&sim.session.odom, &sim_odom_params);
-    arlo_sim_plant_init(&plant, &sim_plant_params); /* S1-iv-a */
-    arlo_safety_init(&safety);                      /* E6-ii: clean monitor at process boot */
+    arlo_sim_plant_init(&plant, &sim_plant_params); /* boot standstill */
+    arlo_safety_init(&safety);                      /* clean monitor at process boot */
 #ifdef ARLO_FAULT_INJECTION
-    /* S6 boot-fault marker (E6-iii-b, safety-v0 §2): the fi build models
+    /* Boot-fault marker (safety-v0 §2 case S6): the fi build models
      * the .noinit hard-fault marker — latch the boot fault before the loop
      * starts (mirroring the WDT boot path), mirror it into modectl so the
      * sim boots IDLE-blocked, and consume the mask-changed flag so the tick
@@ -1353,7 +1380,7 @@ int main(int argc, char **argv) {
             int incoming = link_tcp_accept(listen_fd);
             if (incoming >= 0) {
                 if (sim.client_fd >= 0) {
-                    /* Single-client link (S1-i): refuse the newcomer. */
+                    /* Single-client link: refuse the newcomer. */
                     link_tcp_close(incoming);
                 } else {
                     sim.client_fd = incoming;
@@ -1361,7 +1388,7 @@ int main(int argc, char **argv) {
                     arlo_framing_flush(&sim.reader);
                     fprintf(stderr, "arlobot_sim: client connected\n");
 #ifdef ARLO_FAULT_INJECTION
-                    /* S6 (E6-iii-b): report the boot-latched fault on the
+                    /* Boot-fault marker (case S6): report the boot-latched fault on the
                      * wire now that a link exists (the sim_boot_reset
                      * precedent: push + flush the report). */
                     if (g_boot_fault_push_pending) {

@@ -1,11 +1,13 @@
-/* plant.c — sim motor plant implementation (bead arlobot-v71.1.4.1,
- * S1-iv-a; the model contract is in plant.h). No libm: 2*pi is a literal
- * and the floor test uses a hand-rolled absolute value. */
+/* plant.c — sim motor plant implementation (the model contract is in
+ * plant.h). No libm: 2*pi is a literal and the floor test uses a
+ * hand-rolled absolute value. */
 #include "plant.h"
 
 /* 2*pi as a float32 literal (the module links no libm). */
 #define PLANT_TWO_PI 6.28318530718f
 
+/* Hand-rolled |x| (no libm, per the module rule). Exact for all finite
+ * x; NaN in, NaN out. */
 static float plant_abs(float x) {
     return x < 0.0f ? -x : x;
 }
@@ -29,7 +31,10 @@ void arlo_sim_plant_init(arlo_sim_plant_t *p, const arlo_sim_plant_params_t *par
     p->right.enc = 0;
 }
 
-/* One wheel: lag -> floor -> integer-count quantization (plant.h). */
+/* Advance one wheel a single fixed-dt tick: lag -> floor -> integer-count
+ * quantization (model contract in plant.h). w and p are non-NULL (only the
+ * top-level entry point null-checks). pwm_us is the applied PWM offset in
+ * microseconds from the 1500 µs center, signed (negative = reverse). */
 static void plant_step_wheel(arlo_sim_plant_wheel_t *w, const arlo_sim_plant_params_t *p,
                              int pwm_us) {
     float alpha = p->dt_ms / (p->dt_ms + p->tau_ms);

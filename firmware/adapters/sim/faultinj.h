@@ -1,5 +1,5 @@
-/* faultinj.h — sim fault-injection hooks (bead arlobot-v71.1.4.2, S1-iv-b;
- * cal-capture-v0 §10 fault case: a wheel stalls during the cal capture).
+/* faultinj.h — sim fault-injection hooks (cal-capture-v0 §10 fault case:
+ * a wheel stalls during the cal capture).
  *
  * The whole module is compiled only under -DARLO_FAULT_INJECTION=1 (the
  * arlobot_sim_fi test build); the default arlobot_sim target excludes
@@ -17,7 +17,7 @@
  * S5 superloop hang too, so plant-stall-only runs use the dedicated pins
  * below (or set only the seed).
  *
- * Plant-stall-only window pins (bead arlobot-za9): when the seed envelope
+ * Plant-stall-only window pins: when the seed envelope
  * cannot reach a target window (e.g. cal-capture §10 mid-ladder stalls),
  * ARLO_SIM_STALL_START_MS=<ms> (0..10000, boot-relative) and
  * ARLO_SIM_STALL_DURATION_MS=<ms> (0..5000) pin the stall window directly
@@ -46,10 +46,13 @@
  * arlo_sim_plant_step(), before the enc/meas reads (main.c control_tick).
  * Self-arms from the environment on the first call; a no-op when
  * ARLO_SIM_STALL_SEED is unset or invalid. `uptime_ms` is the sim's
- * boot-relative tick clock (the value control_tick holds at the tick). */
+ * boot-relative tick clock (the value control_tick holds at the tick).
+ * NULL plant is a no-op. During the stall window the hook mutates the
+ * stalled wheel in place: cps/omega/cps_meas/acc zeroed and enc pinned
+ * to the count at the last tick before the window. */
 void arlo_faultinj_plant_hook(arlo_sim_plant_t *plant, uint32_t uptime_ms);
 
-/* Loop-timing hook (bead arlobot-x85.7.3.1, E6-iii): call once per control
+/* Loop-timing hook: call once per control
  * tick from the sim superloop (main.c control_tick, same #ifdef as the
  * plant hook). Busy-waits on the monotonic clock (the S5 sim_hang
  * precedent) on each of N consecutive ticks, so arlo_safety_tick measures
@@ -67,11 +70,12 @@ void arlo_faultinj_plant_hook(arlo_sim_plant_t *plant, uint32_t uptime_ms);
  * full-hang model is untouched. */
 void arlo_faultinj_loop_hook(void);
 
-/* Encoder-spike hook (bead arlobot-x85.7.3.2, E6-iii-b): call once per
+/* Encoder-spike hook: call once per
  * control tick from main.c control_tick immediately after
  * arlo_faultinj_plant_hook() (same #ifdef), before the enc reads. Adds a
  * fixed +1000-count jump to the LEFT plant encoder on each of N
- * consecutive ticks, so that tick's delta reads 50 000 cps at the 20 ms
+ * consecutive ticks (mutates plant->left.enc in place; NULL plant is a
+ * no-op), so that tick's delta reads 50 000 cps at the 20 ms
  * tick — far over ARLO_SAFETY_ENC_MAX_CPS (8000, safety-v0 §6). The
  * monitor substitutes the wheel's previous rate (motion stays sane) and
  * bumps enc_spike_count; a run of 5+ raises encoder_implausible.
@@ -83,7 +87,7 @@ void arlo_faultinj_loop_hook(void);
  *       spike, no fault); S10 arms 6 (run of 5 latches the fault). */
 void arlo_faultinj_enc_hook(arlo_sim_plant_t *plant, uint32_t uptime_ms);
 
-/* Boot-fault marker (bead arlobot-x85.7.3.2, S6, safety-v0 §2): returns
+/* Boot-fault marker (safety-v0 §2 case S6): returns
  * the taxonomy code the fi build must latch at boot from
  * ARLO_SIM_BOOT_FAULT. Only "hard_fault" is modelled (code 3 -> mask bit
  * 2, 0x0004); unset returns 0 and an unknown value warns and returns 0.
@@ -93,13 +97,14 @@ unsigned arlo_faultinj_boot_fault_code(void);
 
 /* Test seams (test/test_faultinj.c): arm() derives and installs the
  * schedule for `seed` (start_ms_override == 0 keeps the seed-derived
- * start), disarm() disables injection, schedule() reports the derived
- * schedule (wheel: 0 = left, 1 = right) for assertions. */
+ * start), disarm() disables injection, schedule() reports the currently
+ * installed (post-pin) schedule — each out-param may be NULL if unwanted
+ * (wheel: 0 = left, 1 = right). */
 void arlo_faultinj_arm(uint32_t seed, uint32_t start_ms_override);
 void arlo_faultinj_disarm(void);
 void arlo_faultinj_schedule(int *wheel_out, uint32_t *start_ms_out, uint32_t *duration_ms_out);
 
-/* Startup validation of the plant-stall-only pins (bead arlobot-za9):
+/* Startup validation of the plant-stall-only pins:
  * returns 0 when ARLO_SIM_STALL_START_MS / ARLO_SIM_STALL_DURATION_MS are
  * unset or valid, -1 when either is set but invalid (the value has been
  * reported on stderr). main.c calls this before serving and refuses boot
@@ -108,9 +113,10 @@ void arlo_faultinj_schedule(int *wheel_out, uint32_t *start_ms_out, uint32_t *du
 int arlo_faultinj_stall_pin_check(void);
 
 /* Test seam: run the plant-stall env arming now (the once-per-process
- * lazy self-arm latch is consumed). Returns 0 when the pins validated
- * (armed if the seed is set, disarmed otherwise), -1 when a pin var was
- * invalid (injection stays disarmed). */
+ * lazy self-arm latch is consumed). Returns 0 when armed cleanly or the
+ * seed is unset (unset seed short-circuits before pins are consulted),
+ * -1 only when the seed is set and a pin var is invalid. Boot pin
+ * validation is main.c's separate arlo_faultinj_stall_pin_check() gate. */
 int arlo_faultinj_rearm_from_env(void);
 
 #endif /* ARLO_FAULT_INJECTION */

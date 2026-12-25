@@ -1,11 +1,11 @@
 /* plant.h — sim motor plant: per-wheel first-order lag (PWM -> angular
- * velocity) + encoder quantization (bead arlobot-v71.1.4.1, S1-iv-a;
- * cal-capture-v0 §10 "first-order motor lag + quantization plant").
+ * velocity) + encoder quantization (cal-capture-v0 §10 "first-order motor
+ * lag + quantization plant").
  *
  * Pure-C11 module (libc headers only, no libm, no RNG): the deterministic
  * ground-truth PWM->CPS curve the cal-capture CI acceptance relies on
- * (recovery tolerance max(2 %, 50 cps), §10). Fault-injection hooks are a
- * separate bead (arlobot-v71.1.4.2) and deliberately absent here.
+ * (recovery tolerance max(2 %, 50 cps), §10). Fault-injection hooks live
+ * in faultinj.h and are deliberately absent here.
  *
  * Model, stepped once per 20 ms control tick with the applied per-wheel
  * PWM (signed µs offset from the 1500 µs center, same convention as
@@ -15,8 +15,9 @@
  *          cps_ss  = k_cps_per_us * pwm_us
  *          cps    += (cps_ss - cps) * dt / (dt + tau)
  *      (the discrete backward-Euler form of tau*d(cps)/dt + cps = cps_ss:
- *      unconditionally stable for any tau >= 0, exact at the tick points
- *      for a held input, and monotone between ticks).
+ *      unconditionally stable and monotone for any tau >= 0, a first-order
+ *      approximation of the exact exponential decay at the tick points
+ *      (exact only as dt/tau -> 0)).
  *   2) angular velocity omega = cps * 2*pi / cpr (rad/s at the wheel);
  *      the wheel-linear feedback the PID consumes is omega * wheel_radius.
  *      The PID feedback is the RAW physical velocity — quantization is an
@@ -50,7 +51,7 @@ extern "C" {
 typedef struct arlo_sim_plant_params {
     float k_cps_per_us;   /* steady-state cps per us of PWM offset */
     float tau_ms;         /* first-order lag time constant, ms     */
-    float dt_ms;          /* tick period, ms (20 per repo-plan B10)*/
+    float dt_ms;          /* tick period, ms (20 ms control tick)  */
     float cpr;            /* quadrature counts per wheel rev (x4)  */
     float wheel_radius_m; /* kin.wheel_radius                      */
     float floor_cps;      /* §10 absolute quantization floor       */
@@ -72,7 +73,8 @@ typedef struct arlo_sim_plant {
 } arlo_sim_plant_t;
 
 /* Initialize (or reset to a standstill): lag states, accumulators and
- * both counters zero, params copied. NULL p is a no-op. */
+ * both counters zero, params copied. NULL p is a no-op; NULL params keeps
+ * the currently installed parameters (zero on a fresh struct). */
 void arlo_sim_plant_init(arlo_sim_plant_t *p, const arlo_sim_plant_params_t *params);
 
 /* Advance both wheels one fixed-dt tick with the applied PWM offsets

@@ -1,5 +1,5 @@
-/* faultinj.c — sim fault-injection implementation (bead arlobot-v71.1.4.2,
- * S1-iv-b; the model contract is in faultinj.h). Everything here is compiled
+/* faultinj.c — sim fault-injection implementation (the model contract is
+ * in faultinj.h). Everything here is compiled
  * only under -DARLO_FAULT_INJECTION=1: the default arlobot_sim target does
  * not list this source at all, so the default binary is symbol-free of the
  * hooks (gated by the CTest faultinj_symbol_check).
@@ -88,7 +88,7 @@ static int fi_parse_env(const char *name, const char *value, unsigned long lo, u
     return 1;
 }
 
-/* Plant-stall-only env pins (bead arlobot-za9): ARLO_SIM_STALL_START_MS
+/* Plant-stall-only env pins: ARLO_SIM_STALL_START_MS
  * (0..10000 ms, boot-relative) and ARLO_SIM_STALL_DURATION_MS (0..5000 ms)
  * override the seed-derived stall window when set, WITHOUT arming the S5
  * superloop hang (that stays gated solely on ARLO_SIM_STALL_AFTER_MS in
@@ -135,7 +135,7 @@ int arlo_faultinj_stall_pin_check(void) {
  * arms the plant stall; ARLO_SIM_STALL_AFTER_MS, when set, pins the plant
  * stall start (it still arms the S5 superloop hang independently — see
  * faultinj.h). The plant-stall-only pins (ARLO_SIM_STALL_START_MS /
- * ARLO_SIM_STALL_DURATION_MS, bead arlobot-za9) override the seed/AFTER
+ * ARLO_SIM_STALL_DURATION_MS) override the seed/AFTER
  * window and never arm S5. Unset seed = injection stays off. Returns -1
  * when a pin var is invalid (startup check already refused boot; stay
  * disarmed), 0 otherwise. */
@@ -222,7 +222,7 @@ void arlo_faultinj_plant_hook(arlo_sim_plant_t *plant, uint32_t uptime_ms) {
     w->enc = g_fi.frozen_enc;
 }
 
-/* ---- loop-timing injection (bead arlobot-x85.7.3.1, E6-iii) -------------
+/* ---- loop-timing injection -------------------------------------------------
  * Env-armed one-shot superloop block (the model contract is in faultinj.h).
  * The busy-wait uses the same monotonic clock the sim's now_ms() reads, so
  * the blocked wall time lands exactly where arlo_safety_tick measures its
@@ -242,6 +242,10 @@ typedef struct lb_state {
 static lb_state_t g_lb;
 static int g_lb_env_checked; /* the hook self-arms from env once per process */
 
+/* Monotonic ms clock for the loop-block timing, truncated to uint32
+ * (the callers use wrap-safe signed-delta math). Returns 0 if
+ * clock_gettime fails; CLOCK_MONOTONIC does not fail on the sim's
+ * supported platforms. */
 static uint32_t lb_now_ms(void) {
     struct timespec ts;
     if (clock_gettime(CLOCK_MONOTONIC, &ts) != 0) {
@@ -322,7 +326,7 @@ void arlo_faultinj_loop_hook(void) {
     }
 }
 
-/* ---- encoder-spike injection (bead arlobot-x85.7.3.2, E6-iii-b) ----------
+/* ---- encoder-spike injection ------------------------------------------
  * Env-armed one-shot count spike (the model contract is in faultinj.h).
  * Each spiked tick adds a fixed +1000 counts to the LEFT plant encoder
  * after the plant step, so the caller's per-tick delta reads 50 000 cps at
@@ -402,7 +406,7 @@ void arlo_faultinj_enc_hook(arlo_sim_plant_t *plant, uint32_t uptime_ms) {
     }
 }
 
-/* Boot-fault marker (bead arlobot-x85.7.3.2, S6, safety-v0 §2): the fi
+/* Boot-fault marker (safety-v0 §2 case S6): the fi
  * build models the .noinit hard-fault marker with ARLO_SIM_BOOT_FAULT.
  * Only "hard_fault" is modelled (taxonomy code 3 -> mask bit 2); the
  * caller (main.c) owns the boot latch + modectl mirror and reports the

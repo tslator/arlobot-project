@@ -1,7 +1,7 @@
 /* adapters/sim/nvm_file.c — Linux sim NVRAM adapter over a 2048 B file
- * (nvram-blob-v0 §9 policy; bead arlobot-v71.1.2, S1-ii).
+ * (nvram-blob-v0 §9 policy).
  *
- * Adapters may use libc/POSIX (the core libm-free discipline, A6, applies
+ * Adapters may use libc/POSIX (the core libm-free discipline applies
  * to arlobot_core only). All file access is pread/pwrite at offsets
  * identical to the PSoC EEPROM map; erase fills 0x00 (PSoC erased state).
  */
@@ -16,7 +16,8 @@
 #include <sys/stat.h>
 #include <unistd.h>
 
-/* Complete a read/write across short transfers and EINTR; returns the full
+/* Complete a read (is_read) or write (!is_read) across short transfers
+ * and EINTR; off is the absolute file offset. Returns the full
  * count only when every byte moved, else -1 with errno set. */
 static ssize_t transfer_all(int fd, void *buf, size_t len, bool is_read, off_t off) {
     unsigned char *p = (unsigned char *)buf;

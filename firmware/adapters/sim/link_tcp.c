@@ -1,6 +1,6 @@
-/* link_tcp.c — sim link adapter implementation (bead arlobot-v71.1.1,
- * S1-i). See link_tcp.h for the contract. Blocking sockets only: the
- * superloop in main.c drives readiness with poll().
+/* link_tcp.c — sim link adapter implementation (contract in link_tcp.h).
+ * Blocking sockets only: the superloop in main.c drives readiness with
+ * poll().
  */
 #define _POSIX_C_SOURCE 200809L
 
@@ -56,7 +56,7 @@ int link_tcp_accept(int listen_fd) {
     if (fd < 0) {
         return fd;
     }
-    /* B7 (protocol §1.3): every link socket runs with TCP_NODELAY — the
+    /* Protocol §1.3: every link socket runs with TCP_NODELAY — the
      * host transports do the same; without it, Nagle + delayed-ACK adds
      * ~40 ms to small replies while telemetry keeps bytes in flight. */
     int on = 1;
