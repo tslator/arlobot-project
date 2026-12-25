@@ -293,3 +293,13 @@ target_include_directories(test_nvram PRIVATE adapters/sim)
 target_link_libraries(test_nvram PRIVATE arlobot_core unity)
 target_compile_options(test_nvram PRIVATE -std=c11 -Wall -Wextra -Werror)
 add_test(NAME test_nvram COMMAND test_nvram)
+
+# test_nvm_boot — Unity suite for boot classification read-failure
+# reporting (nvram-blob-v0 §5 Amendment A6, ADR-0037; bead arlobot-54n.10):
+# a failed slot read (header or payload) alongside a VALID sibling sets the
+# blob fault instead of being swallowed. RAM-medium ops rig injects one-shot
+# read failures at one slot's header/payload offset.
+add_executable(test_nvm_boot test/test_nvm_boot.c)
+target_link_libraries(test_nvm_boot PRIVATE arlobot_core unity)
+target_compile_options(test_nvm_boot PRIVATE -std=c11 -Wall -Wextra -Werror)
+add_test(NAME test_nvm_boot COMMAND test_nvm_boot)

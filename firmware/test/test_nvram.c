@@ -12,6 +12,13 @@
  * mapping) for T10's mid-save retry and the T12 matrix; the full binary
  * path runs over TCP in test/sim_smoke.py.
  *
+ * The commit-verify identity suite (test_a/b/c + the erase-aware flash
+ * contract harness) pins the §4 step-5 arms added by amendment A3 /
+ * ADR-0035: the read-back must be byte-identical to the intended image,
+ * not merely self-consistent. The read-failure abort suite (test_d1/d2)
+ * pins the §4 step-2 arms added by amendment A4 / ADR-0036: a failed
+ * classification read aborts the commit before any write.
+ *
  * Plan/decision IDs: N1, N2
  */
 #include <sys/stat.h>
@@ -32,6 +39,7 @@
 #define CFG_ROWS 6U  /* 16 B header + 76 B payload → 96 B */
 #define CAL_ROWS 10U /* 16 B header + 134 B payload → 160 B */
 #define ROW_BYTES 16U
+#define CFG_PAYLOAD_ROWS 5U /* ceil(76 B config payload / 16 B rows) */
 
 static arlo_nvm_t g_nvm;
 static nvm_file_t g_f;
@@ -49,6 +57,18 @@ static int g_reenter_at; /* re-entrant commit after the Nth write (T10) */
 static const arlo_config_t *g_reenter_cfg;
 static arlo_nvm_commit_result_t g_reenter_result;
 static int g_reenter_wire; /* 1: reentry goes through the CFG_SAVE frame (T10-w) */
+static int g_noop_writes;     /* write_rows returns true, discards data (test A) */
+static int g_plant_bad_after; /* B: plant a self-consistent wrong config slot
+                               * after the Nth write (config blob only) */
+static int g_plant_collide_after; /* C: plant the colliding config payload
+                                   * (g_plant_payload) after the Nth write */
+static const uint8_t *g_plant_payload; /* CFG_PAYLOAD_ROWS rows for C */
+static int g_fail_read_off = -1; /* D1/D2: one-shot read failure at this
+                                  * medium offset (header or payload row) */
+static unsigned g_write_calls;   /* total write_rows calls observed (D1/D2) */
+
+/* Plant helpers are defined with the medium helpers below. */
+static void plant_bad_slot(uint16_t off);
 
 static void rig_reset(void) {
     g_budget = -1;
@@ -61,6 +81,12 @@ static void rig_reset(void) {
     g_reenter_cfg = NULL;
     g_reenter_result = ARLO_NVM_COMMIT_OK;
     g_reenter_wire = 0;
+    g_noop_writes = 0;
+    g_plant_bad_after = -1;
+    g_plant_collide_after = -1;
+    g_plant_payload = NULL;
+    g_fail_read_off = -1;
+    g_write_calls = 0;
 }
 
 /* Forward: the CFG_* frame dispatcher replica (message-level contract,
@@ -76,14 +102,22 @@ static bool rig_read(void *user, uint16_t off, uint8_t *buf, uint16_t len) {
     if (g_dead) {
         return false;
     }
+    if (g_fail_read_off >= 0 && (int)off == g_fail_read_off) {
+        g_fail_read_off = -1; /* one-shot: this classification read fails once */
+        return false;
+    }
     return nvm_file_read(&g_f, off, buf, len);
 }
 
 static bool rig_write(void *user, uint16_t off, const uint8_t *buf, uint16_t n_rows) {
     size_t room = (size_t)n_rows * ROW_BYTES;
     (void)user;
+    g_write_calls++;
     if (g_dead) {
         return false;
+    }
+    if (g_noop_writes) {
+        return true; /* nonconforming adapter: ACKs without touching the medium */
     }
     if (g_budget >= 0 && (size_t)g_budget < room) {
         size_t allow = (size_t)g_budget;
@@ -119,6 +153,15 @@ static bool rig_write(void *user, uint16_t off, const uint8_t *buf, uint16_t n_r
             row[coff % ROW_BYTES] ^= g_corrupt_val; /* XOR: always flips */
             nvm_file_write_rows(&g_f, roff, row, 1U);
         }
+    }
+    if (g_plant_bad_after >= 0 && g_writes_done == g_plant_bad_after) {
+        plant_bad_slot(off);
+    }
+    if (g_plant_collide_after >= 0 && g_writes_done == g_plant_collide_after &&
+        g_plant_payload != NULL) {
+        uint16_t sbase = (uint16_t)(off - (off % ARLO_NVM_SLOT_SIZE));
+        nvm_file_write_rows(&g_f, (uint16_t)(sbase + ARLO_NVM_HEADER_SIZE), g_plant_payload,
+                            CFG_PAYLOAD_ROWS);
     }
     if (g_reenter_at >= 0 && g_writes_done == g_reenter_at && g_reenter_cfg != NULL) {
         if (g_reenter_wire) {
@@ -178,6 +221,14 @@ static void put_f32(uint8_t *p, float f) {
     put_u32(p, bits);
 }
 
+static float get_f32(const uint8_t *p) {
+    uint32_t bits = (uint32_t)p[0] | ((uint32_t)p[1] << 8) | ((uint32_t)p[2] << 16) |
+                    ((uint32_t)p[3] << 24);
+    float f;
+    memcpy(&f, &bits, sizeof f);
+    return f;
+}
+
 static void file_read(uint16_t off, uint8_t *buf, uint16_t len) {
     TEST_ASSERT_TRUE_MESSAGE(nvm_file_read(&g_f, off, buf, len), "file read");
 }
@@ -191,6 +242,28 @@ static uint16_t slot_crc(const uint8_t *hdr, const uint8_t *payload, uint16_t ps
     memcpy(buf, hdr, 12U);
     memcpy(buf + 12U, payload, psize);
     return arlo_crc16_ccitt_false(buf, (size_t)12U + psize);
+}
+
+/* B (plan §4): replace the just-written config slot with a self-consistent
+ * but wrong image — one payload byte flipped and the CRC recomputed into
+ * header bytes 12-13. The slot passes every validity check; only the
+ * step-5 identity comparison against the intended image can catch it.
+ * The flipped byte is a low mantissa byte of a mid-range config value so
+ * the substituted slot still classifies VALID at boot. Config blob only. */
+static void plant_bad_slot(uint16_t off) {
+    uint16_t sbase = (uint16_t)(off - (off % ARLO_NVM_SLOT_SIZE));
+    uint8_t hdr[ARLO_NVM_HEADER_SIZE];
+    uint8_t pl[CFG_PAYLOAD_ROWS * ROW_BYTES];
+    int idx = arlo_config_index(ARLO_CFG_TELEM_STATUS_HZ);
+    TEST_ASSERT_TRUE_MESSAGE(idx >= 0, "telem key exists");
+    if (!nvm_file_read(&g_f, sbase, hdr, sizeof hdr) ||
+        !nvm_file_read(&g_f, (uint16_t)(sbase + ARLO_NVM_HEADER_SIZE), pl, sizeof pl)) {
+        TEST_FAIL_MESSAGE("plant read");
+    }
+    pl[(unsigned)idx * 4U] ^= 0x01U; /* smallest possible value change */
+    put_u16(hdr + 12, slot_crc(hdr, pl, ARLO_NVM_CONFIG_PAYLOAD));
+    nvm_file_write_rows(&g_f, sbase, hdr, 1U);
+    nvm_file_write_rows(&g_f, (uint16_t)(sbase + ARLO_NVM_HEADER_SIZE), pl, CFG_PAYLOAD_ROWS);
 }
 
 /* Build one slot image (256 B buffer) with a correct CRC over the given
@@ -1114,6 +1187,338 @@ void test_t17_out_of_bounds_values_invalid(void) {
     TEST_ASSERT_EQUAL_UINT8(ARLO_NACK_NVM_ERROR, body[2]);
 }
 
+/* ---- commit-verify identity tests (plan §4 A/B/C + contract harness) ------
+ * Each case isolates one arm of the §4 step-5 identity check (amendment A3 /
+ * ADR-0035): the read-back must be byte-identical to the intended image —
+ * self-consistency (slot_bytes_valid) alone is not enough. These are the
+ * regression gate for the core fix: red without step-5 identity verify. */
+
+/* A (plan §4): a nonconforming adapter whose write_rows returns true while
+ * discarding the data. With both config slots VALID the commit targets the
+ * lower-seq slot; the stale VALID contents pass every self-consistency
+ * check, so only the identity comparison rejects the ACK. Pins the
+ * stale-valid acceptance arm (§4 step 5, A3/ADR-0035 finding 2). */
+void test_a_noop_write_stale_valid_rejected(void) {
+    arlo_config_t cfg, v3;
+    boot_core();
+    config_variant(&cfg, ARLO_CFG_TELEM_STATUS_HZ, 0.25f);
+    TEST_ASSERT_EQUAL_INT(ARLO_NVM_COMMIT_OK, arlo_nvm_commit_config(&g_nvm, &cfg)); /* v1 → A seq1 */
+    config_variant(&cfg, ARLO_CFG_TELEM_STATUS_HZ, 0.50f);
+    TEST_ASSERT_EQUAL_INT(ARLO_NVM_COMMIT_OK, arlo_nvm_commit_config(&g_nvm, &cfg)); /* v2 → B seq2 */
+    config_variant(&cfg, ARLO_CFG_TELEM_STATUS_HZ, 0.75f);
+    TEST_ASSERT_EQUAL_INT(ARLO_NVM_COMMIT_OK, arlo_nvm_commit_config(&g_nvm, &cfg)); /* v3 → A seq3 */
+    v3 = cfg;
+    config_variant(&cfg, ARLO_CFG_TELEM_STATUS_HZ, 0.90f); /* v4 targets B (lower seq) */
+    g_noop_writes = 1;
+    TEST_ASSERT_EQUAL_INT(ARLO_NVM_COMMIT_NVM_ERROR, arlo_nvm_commit_config(&g_nvm, &cfg));
+    TEST_ASSERT_TRUE(arlo_nvm_blob_fault(&g_nvm, ARLO_NVM_BLOB_CONFIG));
+    TEST_ASSERT_TRUE(arlo_nvm_nvm_error(&g_nvm));
+    config_assert_eq(&v3, arlo_nvm_config_image(&g_nvm)); /* old copy stays authoritative */
+    boot_core(); /* rig_reset clears the knob */
+    config_assert_eq(&v3, arlo_nvm_config_image(&g_nvm)); /* newest persisted copy survives */
+    TEST_ASSERT_FALSE(arlo_nvm_blob_fault(&g_nvm, ARLO_NVM_BLOB_CONFIG));
+}
+
+/* B (plan §4): the medium returns a self-consistent but wrong slot — one
+ * payload byte flipped and the CRC recomputed, so the header differs from
+ * the intended image only in bytes 12-13 and validity passes. A 12-byte
+ * header compare plus validity would ACK; only the full 16-byte header
+ * compare catches it. Pins the header-compare arm of §4 step 5 (A3). */
+void test_b_selfconsistent_slot_rejected_by_header_compare(void) {
+    arlo_config_t cfg, planted;
+    boot_core();
+    config_variant(&cfg, ARLO_CFG_TELEM_STATUS_HZ, 0.25f);
+    TEST_ASSERT_EQUAL_INT(ARLO_NVM_COMMIT_OK, arlo_nvm_commit_config(&g_nvm, &cfg)); /* A seq1 */
+    config_variant(&cfg, ARLO_CFG_TELEM_STATUS_HZ, 0.75f); /* v2 → B seq2 */
+    g_writes_done = 0; /* plant counts this commit only */
+    g_plant_bad_after = (int)(1U + CFG_PAYLOAD_ROWS); /* after the last payload row */
+    TEST_ASSERT_EQUAL_INT(ARLO_NVM_COMMIT_NVM_ERROR, arlo_nvm_commit_config(&g_nvm, &cfg));
+    TEST_ASSERT_TRUE(arlo_nvm_blob_fault(&g_nvm, ARLO_NVM_BLOB_CONFIG));
+    TEST_ASSERT_TRUE(arlo_nvm_nvm_error(&g_nvm));
+    /* The planted slot is self-consistent, so §5 boot semantics make it
+     * authoritative: the failure path re-derives the blob and reloads the RAM
+     * image from the highest-seq VALID slot (the planted one, seq 2). The
+     * commit failed on header identity, not validity — after this point
+     * nothing can distinguish the planted image from the intended one, which
+     * is exactly why §4 step 5 must run at commit time. */
+    planted = cfg;
+    {
+        int idx = arlo_config_index(ARLO_CFG_TELEM_STATUS_HZ);
+        uint8_t b[4];
+        TEST_ASSERT_TRUE(idx >= 0);
+        put_f32(b, cfg.values[idx]);
+        b[0] ^= 0x01U; /* same mutation plant_bad_slot applies */
+        planted.values[idx] = get_f32(b);
+    }
+    config_assert_eq(&planted, arlo_nvm_config_image(&g_nvm));
+    /* The planted slot is self-consistent: it classifies VALID at boot —
+     * the commit failed on header identity, not on validity. */
+    boot_core();
+    TEST_ASSERT_EQUAL_INT((int)ARLO_NVM_SLOT_VALID,
+                          (int)arlo_nvm_slot_state(&g_nvm, ARLO_NVM_BLOB_CONFIG, 1));
+    TEST_ASSERT_FALSE(arlo_nvm_blob_fault(&g_nvm, ARLO_NVM_BLOB_CONFIG));
+}
+
+/* Brute-force a config payload P' != P with CRC(hdr[0..11] || P') == want
+ * (CRC-16/CCITT-FALSE, the variant pinned by amendment A2). One low
+ * mantissa byte of one mid-range float is always flipped (so P' ≠ P), and
+ * the two low mantissa bytes of a second float carry a 16-bit mask swept
+ * over all nonzero values: the CRC is linear, and no nonzero 16-bit or
+ * 8-bit window is divisible by the degree-16 generator polynomial, so
+ * exactly one mask cancels the forced flip's CRC change — found within
+ * 65535 hashes, deterministic and sub-second. All mutated bytes are low
+ * mantissa bytes of mid-range values, so every decoded value stays inside
+ * ROM bounds and the substituted slot classifies VALID. */
+static int find_crc_collision(const uint8_t *hdr, const uint8_t *payload, uint16_t psize,
+                              uint16_t want, uint8_t *out) {
+    uint32_t k;
+    int i_mask = arlo_config_index(ARLO_CFG_TELEM_STATUS_HZ);
+    int i_flip = arlo_config_index(ARLO_CFG_KIN_TRACK_WIDTH);
+    size_t p, q;
+    TEST_ASSERT_TRUE_MESSAGE(i_mask >= 0 && i_flip >= 0, "config keys exist");
+    p = (size_t)i_mask * 4U; /* mask pair: ≤ 0.78 % value change */
+    q = (size_t)i_flip * 4U; /* forced flip: 1 ulp */
+    memcpy(out, payload, psize);
+    out[q] ^= 0x01U;
+    for (k = 1; k <= 0xFFFFU; k++) {
+        out[p] = (uint8_t)(payload[p] ^ (uint8_t)k);
+        out[p + 1] = (uint8_t)(payload[p + 1] ^ (uint8_t)(k >> 8));
+        if (slot_crc(hdr, out, psize) == want) {
+            return 1;
+        }
+    }
+    return 0;
+}
+
+/* C (plan §4): CRC-16 collision payload substitution — the medium returns
+ * the intended header verbatim (header compare matches, CRC bytes
+ * untouched) with a colliding payload brute-forced at setup to reproduce
+ * the stored CRC, so the slot stays fully VALID. Only the payload compare
+ * rejects it. Pins the payload-compare arm of §4 step 5 (A3). */
+void test_c_crc_collision_payload_substitution(void) {
+    static const uint8_t kat[9] = {'1', '2', '3', '4', '5', '6', '7', '8', '9'};
+    arlo_config_t cfg;
+    uint8_t payload[ARLO_NVM_CONFIG_PAYLOAD];
+    uint8_t image[ARLO_NVM_SLOT_SIZE];
+    uint8_t collide[CFG_PAYLOAD_ROWS * ROW_BYTES];
+    uint8_t sub[ARLO_NVM_SLOT_SIZE];
+    unsigned i;
+    /* Pin the CRC variant the collision search relies on: the
+     * CRC-16/CCITT-FALSE check-and value of "123456789" (A2). */
+    TEST_ASSERT_EQUAL_UINT16_MESSAGE(0x29B1, arlo_crc16_ccitt_false(kat, 9), "CRC KAT");
+    boot_core();
+    config_variant(&cfg, ARLO_CFG_TELEM_STATUS_HZ, 0.25f);
+    TEST_ASSERT_EQUAL_INT(ARLO_NVM_COMMIT_OK, arlo_nvm_commit_config(&g_nvm, &cfg)); /* A seq1 */
+    config_variant(&cfg, ARLO_CFG_TELEM_STATUS_HZ, 0.75f); /* v2 → B seq2 */
+    for (i = 0; i < ARLO_CFG_KEY_COUNT; i++) {
+        put_f32(payload + i * 4U, cfg.values[i]);
+    }
+    /* Setup brute-force: the intended next image is exactly this slot
+     * (target B, seq 2), so the collision is found before the commit. */
+    build_slot(image, ARLO_NVM_MAGIC_CONFIG, ARLO_NVM_FMT_VERSION, ARLO_NVM_CONFIG_PAYLOAD, 2U,
+               payload);
+    memset(collide, 0, sizeof collide); /* payload + zero padding */
+    TEST_ASSERT_TRUE_MESSAGE(
+        find_crc_collision(image, payload, ARLO_NVM_CONFIG_PAYLOAD, get_u16(image + 12), collide),
+        "CRC collision found");
+    /* Pre-check: the substituted slot (intended header verbatim + colliding
+     * payload) passes slot_bytes_valid — boot classification is the public
+     * surface for it. */
+    memset(sub, 0, sizeof sub);
+    memcpy(sub, image, ARLO_NVM_HEADER_SIZE);
+    memcpy(sub + ARLO_NVM_HEADER_SIZE, collide, ARLO_NVM_CONFIG_PAYLOAD);
+    write_slot(ARLO_NVM_BLOB_CONFIG, 1, sub, CFG_ROWS);
+    boot_core();
+    TEST_ASSERT_EQUAL_INT((int)ARLO_NVM_SLOT_VALID,
+                          (int)arlo_nvm_slot_state(&g_nvm, ARLO_NVM_BLOB_CONFIG, 1));
+    TEST_ASSERT_FALSE(arlo_nvm_blob_fault(&g_nvm, ARLO_NVM_BLOB_CONFIG));
+    /* Back to the commit setup: only A VALID (seq 1) → target B, seq 2. */
+    nvm_file_erase_rows(&g_f, 0x0100U, CFG_ROWS);
+    boot_core();
+    TEST_ASSERT_EQUAL_INT((int)ARLO_NVM_SLOT_ERASED,
+                          (int)arlo_nvm_slot_state(&g_nvm, ARLO_NVM_BLOB_CONFIG, 1));
+    /* Commit v2; the plant swaps in the colliding payload after the last
+     * payload row. The header compare matches; only the payload compare
+     * fails. */
+    g_plant_collide_after = (int)(1U + CFG_PAYLOAD_ROWS);
+    g_plant_payload = collide;
+    TEST_ASSERT_EQUAL_INT(ARLO_NVM_COMMIT_NVM_ERROR, arlo_nvm_commit_config(&g_nvm, &cfg));
+    TEST_ASSERT_TRUE(arlo_nvm_blob_fault(&g_nvm, ARLO_NVM_BLOB_CONFIG));
+    /* The substituted slot is fully VALID, so §5 boot semantics make it
+     * authoritative: the failure path re-derives the blob and reloads the RAM
+     * image from the colliding slot (seq 2), which decodes to the mutated
+     * payload. The commit failed on the payload compare only — after this
+     * point the collision is indistinguishable from the intended image, which
+     * is exactly why §4 step 5 must run at commit time. */
+    {
+        arlo_config_t substituted;
+        unsigned k;
+        for (k = 0; k < ARLO_CFG_KEY_COUNT; k++) {
+            substituted.values[k] = get_f32(collide + k * 4U);
+        }
+        config_assert_eq(&substituted, arlo_nvm_config_image(&g_nvm));
+    }
+    boot_core(); /* the substituted slot is VALID: identity failed, not validity */
+    TEST_ASSERT_EQUAL_INT((int)ARLO_NVM_SLOT_VALID,
+                          (int)arlo_nvm_slot_state(&g_nvm, ARLO_NVM_BLOB_CONFIG, 1));
+}
+
+/* D1/D2 (plan §4): a transient classification read failure on the only VALID
+ * slot must abort the commit before any write (§4 step 2, A4 / ADR-0036).
+ * Without the read_ok guard the intact copy misclassifies as INVALID, target
+ * selection picks it as the overwrite target, and an interrupted overwrite
+ * loses the saved data — there is no FACTORY safety net. Shared body: one
+ * VALID config slot (A seq 1, B ERASED); arm a one-shot read failure at
+ * fail_off — the header row (D1) or the payload row (D2: the header is
+ * non-erased with the correct payload_size, so the payload read is reached).
+ * The commit must return NVM_ERROR with zero write_rows calls, set the blob
+ * fault, and leave both the RAM image and the medium untouched. */
+static void run_read_failure_abort(uint16_t fail_off) {
+    arlo_config_t cfg, v1;
+    uint8_t before[2 * ARLO_NVM_SLOT_SIZE], after[2 * ARLO_NVM_SLOT_SIZE];
+    boot_core();
+    config_variant(&cfg, ARLO_CFG_TELEM_STATUS_HZ, 0.25f);
+    TEST_ASSERT_EQUAL_INT(ARLO_NVM_COMMIT_OK, arlo_nvm_commit_config(&g_nvm, &cfg)); /* A seq1 */
+    v1 = cfg;
+    file_read(0x0000U, before, sizeof before); /* both config slots */
+    g_write_calls = 0;
+    g_fail_read_off = (int)fail_off;
+    config_variant(&cfg, ARLO_CFG_TELEM_STATUS_HZ, 0.75f); /* would target B */
+    TEST_ASSERT_EQUAL_INT(ARLO_NVM_COMMIT_NVM_ERROR, arlo_nvm_commit_config(&g_nvm, &cfg));
+    TEST_ASSERT_EQUAL_INT(0, (int)g_write_calls); /* aborted before any write */
+    TEST_ASSERT_TRUE(arlo_nvm_blob_fault(&g_nvm, ARLO_NVM_BLOB_CONFIG));
+    TEST_ASSERT_TRUE(arlo_nvm_nvm_error(&g_nvm));
+    config_assert_eq(&v1, arlo_nvm_config_image(&g_nvm)); /* RAM image untouched */
+    file_read(0x0000U, after, sizeof after);
+    TEST_ASSERT_EQUAL_MEMORY(before, after, sizeof before); /* medium unchanged */
+    boot_core(); /* clean medium: v1 survives the reboot, fault cleared */
+    TEST_ASSERT_EQUAL_INT((int)ARLO_NVM_SLOT_VALID,
+                          (int)arlo_nvm_slot_state(&g_nvm, ARLO_NVM_BLOB_CONFIG, 0));
+    TEST_ASSERT_EQUAL_INT((int)ARLO_NVM_SLOT_ERASED,
+                          (int)arlo_nvm_slot_state(&g_nvm, ARLO_NVM_BLOB_CONFIG, 1));
+    config_assert_eq(&v1, arlo_nvm_config_image(&g_nvm)); /* original image retained */
+    TEST_ASSERT_FALSE(arlo_nvm_blob_fault(&g_nvm, ARLO_NVM_BLOB_CONFIG));
+}
+
+/* D1: header classification read of the only VALID slot fails once.
+ * Pins the header-read arm of the §4 step-2 abort (A4/ADR-0036). */
+void test_d1_header_read_failure_aborts_commit(void) {
+    run_read_failure_abort(0x0000U); /* config slot A header row */
+}
+
+/* D2: payload classification read of the only VALID slot fails once (header
+ * non-erased, payload_size correct, so classify_slot reaches the payload
+ * read). Pins the payload-read arm of the §4 step-2 abort (A4/ADR-0036). */
+void test_d2_payload_read_failure_aborts_commit(void) {
+    run_read_failure_abort(0x0010U); /* config slot A payload first row */
+}
+
+/* ---- erase-aware flash-semantics ops mock (adapter-contract illustration) --
+ * A flash model whose rows track programmed-vs-erased state and whose
+ * write_rows implements the port contract's blocking erase+program
+ * (ports/nvm.h, A3 durability wording): every row write first returns the
+ * row to the 0x00 erased state, then programs it, so the result is exactly
+ * the intended bytes regardless of prior contents — a program-only adapter
+ * would leave residue bits from the previous row image. Running the core
+ * against it proves contract consistency (the commit never relies on
+ * residual bits when a ping-pong slot is reprogrammed, and a true
+ * write_rows is read-back-durable), NOT hardware behavior: real
+ * erase/program effect, timing, and endurance are F4 on-target evidence
+ * (plan §5 layer 3). */
+#define FLASH_SIZE 2048U
+#define FLASH_ROWS (FLASH_SIZE / ROW_BYTES)
+static uint8_t g_flash[FLASH_SIZE];
+static uint8_t g_flash_prog[FLASH_ROWS]; /* 1 = row programmed, 0 = erased */
+
+static void flash_reset(void) {
+    memset(g_flash, 0, sizeof g_flash); /* PSoC 5LP erased state is 0x00 */
+    memset(g_flash_prog, 0, sizeof g_flash_prog);
+}
+
+static bool flash_row_ok(uint16_t off, uint16_t n_rows, const uint8_t *buf) {
+    return buf != NULL && (off % ROW_BYTES) == 0U &&
+           (size_t)off + (size_t)n_rows * ROW_BYTES <= FLASH_SIZE;
+}
+
+static bool flash_read(void *user, uint16_t off, uint8_t *buf, uint16_t len) {
+    (void)user;
+    if (buf == NULL || (size_t)off + len > FLASH_SIZE) {
+        return false;
+    }
+    memcpy(buf, g_flash + off, len);
+    return true;
+}
+
+static bool flash_write_rows(void *user, uint16_t off, const uint8_t *buf, uint16_t n_rows) {
+    unsigned i;
+    (void)user;
+    if (!flash_row_ok(off, n_rows, buf)) {
+        return false;
+    }
+    memset(g_flash + off, 0, (size_t)n_rows * ROW_BYTES);        /* erase   */
+    memcpy(g_flash + off, buf, (size_t)n_rows * ROW_BYTES);      /* program */
+    for (i = 0; i < n_rows; i++) {
+        g_flash_prog[off / ROW_BYTES + i] = 1U;
+    }
+    return true;
+}
+
+static bool flash_erase_rows(void *user, uint16_t off, uint16_t n_rows) {
+    unsigned i;
+    (void)user;
+    if (!flash_row_ok(off, n_rows, (const uint8_t *)g_flash)) {
+        return false;
+    }
+    memset(g_flash + off, 0, (size_t)n_rows * ROW_BYTES);
+    for (i = 0; i < n_rows; i++) {
+        g_flash_prog[off / ROW_BYTES + i] = 0U;
+    }
+    return true;
+}
+
+static const arlo_nvm_ops_t k_flash_ops = {flash_read, flash_write_rows, flash_erase_rows, NULL};
+
+void test_erase_aware_flash_contract(void) {
+    arlo_config_t cfg, v3;
+    uint8_t row_a[ROW_BYTES], row_b[ROW_BYTES], out[ROW_BYTES];
+    unsigned i;
+    for (i = 0; i < ROW_BYTES; i++) {
+        row_a[i] = 0xAAU;
+        row_b[i] = 0x0FU;
+    }
+    flash_reset();
+    /* Mock fidelity: reprogramming a programmed row yields exactly the new
+     * bytes (erase+program per contract). A program-only model would AND
+     * 0xAA with 0x0F and leave residue. */
+    TEST_ASSERT_TRUE(flash_write_rows(NULL, 0x0400U, row_a, 1U));
+    TEST_ASSERT_TRUE(flash_write_rows(NULL, 0x0400U, row_b, 1U));
+    TEST_ASSERT_TRUE(flash_read(NULL, 0x0400U, out, ROW_BYTES));
+    TEST_ASSERT_EQUAL_MEMORY(row_b, out, ROW_BYTES);
+    /* Three commits ping-pong: v3 reprograms slot A's already-programmed
+     * rows; every step-5 read-back verify runs against the flash model. */
+    arlo_nvm_init(&g_nvm, &k_flash_ops);
+    arlo_nvm_boot(&g_nvm);
+    TEST_ASSERT_EQUAL_INT(ARLO_NVM_BLOB_FACTORY, arlo_nvm_blob_state(&g_nvm, ARLO_NVM_BLOB_CONFIG));
+    config_variant(&cfg, ARLO_CFG_TELEM_STATUS_HZ, 0.25f);
+    TEST_ASSERT_EQUAL_INT(ARLO_NVM_COMMIT_OK, arlo_nvm_commit_config(&g_nvm, &cfg)); /* v1 → A */
+    config_variant(&cfg, ARLO_CFG_TELEM_STATUS_HZ, 0.50f);
+    TEST_ASSERT_EQUAL_INT(ARLO_NVM_COMMIT_OK, arlo_nvm_commit_config(&g_nvm, &cfg)); /* v2 → B */
+    config_variant(&cfg, ARLO_CFG_TELEM_STATUS_HZ, 0.75f);
+    TEST_ASSERT_EQUAL_INT(ARLO_NVM_COMMIT_OK, arlo_nvm_commit_config(&g_nvm, &cfg)); /* v3 → A */
+    v3 = cfg;
+    for (i = 0; i < CFG_ROWS; i++) {
+        TEST_ASSERT_EQUAL_UINT8(1U, g_flash_prog[i]); /* slot A fully programmed */
+    }
+    /* A3 durability wording: after write_rows returned true the read-back
+     * reflected the completed operation — a reboot over the same medium
+     * loads v3 exactly, no residue, no fault. */
+    arlo_nvm_init(&g_nvm, &k_flash_ops);
+    arlo_nvm_boot(&g_nvm);
+    TEST_ASSERT_EQUAL_INT(ARLO_NVM_BLOB_VALID, arlo_nvm_blob_state(&g_nvm, ARLO_NVM_BLOB_CONFIG));
+    TEST_ASSERT_FALSE(arlo_nvm_blob_fault(&g_nvm, ARLO_NVM_BLOB_CONFIG));
+    config_assert_eq(&v3, arlo_nvm_config_image(&g_nvm));
+}
+
 /* ---- main ------------------------------------------------------------------- */
 #define RUN_CASE(t) UnityDefaultTestRun(t, #t, __LINE__)
 
@@ -1139,5 +1544,11 @@ int main(void) {
     RUN_CASE(test_t13_erase_all);
     RUN_CASE(test_t15_file_policy);
     RUN_CASE(test_t17_out_of_bounds_values_invalid);
+    RUN_CASE(test_a_noop_write_stale_valid_rejected);
+    RUN_CASE(test_b_selfconsistent_slot_rejected_by_header_compare);
+    RUN_CASE(test_c_crc_collision_payload_substitution);
+    RUN_CASE(test_d1_header_read_failure_aborts_commit);
+    RUN_CASE(test_d2_payload_read_failure_aborts_commit);
+    RUN_CASE(test_erase_aware_flash_contract);
     return UnityEnd();
 }
