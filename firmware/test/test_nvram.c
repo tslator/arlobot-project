@@ -56,16 +56,16 @@ static int g_writes_done;
 static int g_reenter_at; /* re-entrant commit after the Nth write (T10) */
 static const arlo_config_t *g_reenter_cfg;
 static arlo_nvm_commit_result_t g_reenter_result;
-static int g_reenter_wire; /* 1: reentry goes through the CFG_SAVE frame (T10-w) */
-static int g_noop_writes;     /* write_rows returns true, discards data (test A) */
-static int g_plant_bad_after; /* B: plant a self-consistent wrong config slot
-                               * after the Nth write (config blob only) */
-static int g_plant_collide_after; /* C: plant the colliding config payload
-                                   * (g_plant_payload) after the Nth write */
+static int g_reenter_wire;             /* 1: reentry goes through the CFG_SAVE frame (T10-w) */
+static int g_noop_writes;              /* write_rows returns true, discards data (test A) */
+static int g_plant_bad_after;          /* B: plant a self-consistent wrong config slot
+                                        * after the Nth write (config blob only) */
+static int g_plant_collide_after;      /* C: plant the colliding config payload
+                                        * (g_plant_payload) after the Nth write */
 static const uint8_t *g_plant_payload; /* CFG_PAYLOAD_ROWS rows for C */
-static int g_fail_read_off = -1; /* D1/D2: one-shot read failure at this
-                                  * medium offset (header or payload row) */
-static unsigned g_write_calls;   /* total write_rows calls observed (D1/D2) */
+static int g_fail_read_off = -1;       /* D1/D2: one-shot read failure at this
+                                        * medium offset (header or payload row) */
+static unsigned g_write_calls;         /* total write_rows calls observed (D1/D2) */
 
 /* Plant helpers are defined with the medium helpers below. */
 static void plant_bad_slot(uint16_t off);
@@ -222,8 +222,8 @@ static void put_f32(uint8_t *p, float f) {
 }
 
 static float get_f32(const uint8_t *p) {
-    uint32_t bits = (uint32_t)p[0] | ((uint32_t)p[1] << 8) | ((uint32_t)p[2] << 16) |
-                    ((uint32_t)p[3] << 24);
+    uint32_t bits =
+        (uint32_t)p[0] | ((uint32_t)p[1] << 8) | ((uint32_t)p[2] << 16) | ((uint32_t)p[3] << 24);
     float f;
     memcpy(&f, &bits, sizeof f);
     return f;
@@ -1202,11 +1202,14 @@ void test_a_noop_write_stale_valid_rejected(void) {
     arlo_config_t cfg, v3;
     boot_core();
     config_variant(&cfg, ARLO_CFG_TELEM_STATUS_HZ, 0.25f);
-    TEST_ASSERT_EQUAL_INT(ARLO_NVM_COMMIT_OK, arlo_nvm_commit_config(&g_nvm, &cfg)); /* v1 → A seq1 */
+    TEST_ASSERT_EQUAL_INT(ARLO_NVM_COMMIT_OK,
+                          arlo_nvm_commit_config(&g_nvm, &cfg)); /* v1 → A seq1 */
     config_variant(&cfg, ARLO_CFG_TELEM_STATUS_HZ, 0.50f);
-    TEST_ASSERT_EQUAL_INT(ARLO_NVM_COMMIT_OK, arlo_nvm_commit_config(&g_nvm, &cfg)); /* v2 → B seq2 */
+    TEST_ASSERT_EQUAL_INT(ARLO_NVM_COMMIT_OK,
+                          arlo_nvm_commit_config(&g_nvm, &cfg)); /* v2 → B seq2 */
     config_variant(&cfg, ARLO_CFG_TELEM_STATUS_HZ, 0.75f);
-    TEST_ASSERT_EQUAL_INT(ARLO_NVM_COMMIT_OK, arlo_nvm_commit_config(&g_nvm, &cfg)); /* v3 → A seq3 */
+    TEST_ASSERT_EQUAL_INT(ARLO_NVM_COMMIT_OK,
+                          arlo_nvm_commit_config(&g_nvm, &cfg)); /* v3 → A seq3 */
     v3 = cfg;
     config_variant(&cfg, ARLO_CFG_TELEM_STATUS_HZ, 0.90f); /* v4 targets B (lower seq) */
     g_noop_writes = 1;
@@ -1214,7 +1217,7 @@ void test_a_noop_write_stale_valid_rejected(void) {
     TEST_ASSERT_TRUE(arlo_nvm_blob_fault(&g_nvm, ARLO_NVM_BLOB_CONFIG));
     TEST_ASSERT_TRUE(arlo_nvm_nvm_error(&g_nvm));
     config_assert_eq(&v3, arlo_nvm_config_image(&g_nvm)); /* old copy stays authoritative */
-    boot_core(); /* rig_reset clears the knob */
+    boot_core();                                          /* rig_reset clears the knob */
     config_assert_eq(&v3, arlo_nvm_config_image(&g_nvm)); /* newest persisted copy survives */
     TEST_ASSERT_FALSE(arlo_nvm_blob_fault(&g_nvm, ARLO_NVM_BLOB_CONFIG));
 }
@@ -1230,8 +1233,8 @@ void test_b_selfconsistent_slot_rejected_by_header_compare(void) {
     config_variant(&cfg, ARLO_CFG_TELEM_STATUS_HZ, 0.25f);
     TEST_ASSERT_EQUAL_INT(ARLO_NVM_COMMIT_OK, arlo_nvm_commit_config(&g_nvm, &cfg)); /* A seq1 */
     config_variant(&cfg, ARLO_CFG_TELEM_STATUS_HZ, 0.75f); /* v2 → B seq2 */
-    g_writes_done = 0; /* plant counts this commit only */
-    g_plant_bad_after = (int)(1U + CFG_PAYLOAD_ROWS); /* after the last payload row */
+    g_writes_done = 0;                                     /* plant counts this commit only */
+    g_plant_bad_after = (int)(1U + CFG_PAYLOAD_ROWS);      /* after the last payload row */
     TEST_ASSERT_EQUAL_INT(ARLO_NVM_COMMIT_NVM_ERROR, arlo_nvm_commit_config(&g_nvm, &cfg));
     TEST_ASSERT_TRUE(arlo_nvm_blob_fault(&g_nvm, ARLO_NVM_BLOB_CONFIG));
     TEST_ASSERT_TRUE(arlo_nvm_nvm_error(&g_nvm));
@@ -1455,8 +1458,8 @@ static bool flash_write_rows(void *user, uint16_t off, const uint8_t *buf, uint1
     if (!flash_row_ok(off, n_rows, buf)) {
         return false;
     }
-    memset(g_flash + off, 0, (size_t)n_rows * ROW_BYTES);        /* erase   */
-    memcpy(g_flash + off, buf, (size_t)n_rows * ROW_BYTES);      /* program */
+    memset(g_flash + off, 0, (size_t)n_rows * ROW_BYTES);   /* erase   */
+    memcpy(g_flash + off, buf, (size_t)n_rows * ROW_BYTES); /* program */
     for (i = 0; i < n_rows; i++) {
         g_flash_prog[off / ROW_BYTES + i] = 1U;
     }

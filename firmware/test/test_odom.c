@@ -284,10 +284,10 @@ void test_large_finite_angle(void) {
  * pre-fix code. */
 void test_huge_finite_angle_returns_nan(void) {
     float s, c;
-    const float huge[] = {134217728.0f,  /* 2^27: domain limit */
-                          134217744.0f,  /* 2^27 + 16: first old-code stall */
-                          268435456.0f,  /* 2^28 */
-                          1e30f, -1e30f, 3.40282347e+38f /* FLT_MAX */};
+    const float huge[] = {134217728.0f, /* 2^27: domain limit */
+                          134217744.0f, /* 2^27 + 16: first old-code stall */
+                          268435456.0f, /* 2^28 */
+                          1e30f,        -1e30f, 3.40282347e+38f /* FLT_MAX */};
     for (unsigned i = 0; i < sizeof huge / sizeof huge[0]; i++) {
         arlo_sincos(huge[i], &s, &c);
         TEST_ASSERT_TRUE_MESSAGE(isnan(s), "sin(huge) is NaN");
