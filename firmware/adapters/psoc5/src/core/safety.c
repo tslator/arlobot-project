@@ -91,12 +91,26 @@ void arlo_safety_tick(arlo_safety_t *s, uint32_t now_ms) {
     gap = (uint32_t)(now_ms - s->last_tick_ms);
     s->last_tick_ms = now_ms;
 
+    if (s->resume_reprime) {
+        /* Resume absorption (§4 C20): the first tick after a
+         * suspend→resume transition carries the whole blocker gap (a
+         * synchronous blocking commit runs no control tick mid-window,
+         * so last_tick_ms still holds the pre-blocker timestamp). Absorb
+         * it: near-miss only for visibility, never a missed tick — the
+         * gap above has re-primed the time base for the next tick. */
+        s->resume_reprime = 0U;
+        if (gap > ARLO_SAFETY_NEAR_MISS_MS) {
+            s->near_miss_count++;
+        }
+        return;
+    }
+
     if (s->suspended) {
         /* Sanctioned NVRAM commit/erase window (§4): the overrun
          * detector is inert, near-miss counters still increment for
-         * visibility. last_tick_ms keeps advancing above, so the first
-         * tick after resume measures from the last suspended tick —
-         * the blocker window never faults retroactively. */
+         * visibility. This branch only runs if the caller ticks during
+         * the window (an async caller); a synchronous blocking commit
+         * runs no tick here — its gap is absorbed on resume above. */
         if (gap > ARLO_SAFETY_NEAR_MISS_MS) {
             s->near_miss_count++;
         }
@@ -127,15 +141,26 @@ void arlo_safety_tick(arlo_safety_t *s, uint32_t now_ms) {
 }
 
 void arlo_safety_set_suspend(arlo_safety_t *s, unsigned suspended) {
+    unsigned was;
+
     if (s == NULL) {
         return;
     }
+    was = s->suspended;
     s->suspended = suspended ? 1U : 0U;
     if (s->suspended) {
         /* The blocker window breaks any partial missed-tick streak: a
          * pre-blocker streak must not combine with post-resume ticks to
-         * retroactively fault on a sanctioned blocker. */
+         * retroactively fault on a sanctioned blocker. Any pending
+         * resume absorption is subsumed by the new window. */
         s->missed_streak = 0;
+        s->resume_reprime = 0;
+    } else if (was != 0U) {
+        /* Real suspend→resume transition: arm resume absorption so the
+         * next tick counts the blocker gap as a near-miss only and
+         * re-primes the time base (§4 C20). Repeated resume calls are
+         * no-ops — only the transition arms. */
+        s->resume_reprime = 1U;
     }
 }
 

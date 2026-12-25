@@ -98,8 +98,17 @@ typedef struct arlo_safety {
     unsigned mask_changed;
     /* 1 while a sanctioned NVRAM commit/erase blocker is in flight
      * (arlo_safety_set_suspend): the loop_overrun detector is suspended,
-     * near-miss counters keep incrementing (§4). */
+     * near-miss counters keep incrementing (§4). Caller-owned:
+     * arlo_safety_reset deliberately leaves it untouched, so a leaked
+     * suspend (resume missing on some return path) disarms the detector
+     * until the next set_suspend — see the set_suspend contract. */
     unsigned suspended;
+    /* 1 after a suspend→resume transition, until the next tick absorbs
+     * it (see arlo_safety_set_suspend / arlo_safety_tick, §4 C20): the
+     * first post-resume tick counts its gap as a near-miss only and
+     * never as a missed tick, re-priming the time base across the
+     * blocker window. */
+    unsigned resume_reprime;
     /* Detector-internal state (see the functions below): tick priming
      * and last timestamp (wrap-safe delta math, same rule as t_ms), the
      * consecutive missed-tick streak, and per-wheel encoder substitute
@@ -136,22 +145,42 @@ void arlo_safety_boot_latch(arlo_safety_t *s, unsigned code);
  * clock, §4). The first call only primes the time base. Afterwards the
  * wrap-safe gap = now_ms - last_tick_ms decides:
  *  - gap > ARLO_SAFETY_MISSED_TICK_MS counts as one consecutive missed
- *    tick; a gap <= it resets the streak. Streak >=
- *    ARLO_SAFETY_OVERRUN_TICKS latches loop_overrun (active while the
- *    streak holds, latched until reset) — the caller owns the force-IDLE
- *    handover (the integration layer wires arlo_modectl_force_idle).
+ *    tick (exactly one, no matter how late the tick is — the gap is
+ *    never divided by the tick period); a gap <= it resets the streak.
+ *    Streak >= ARLO_SAFETY_OVERRUN_TICKS latches loop_overrun (active
+ *    while the streak holds, latched until reset) — the caller owns the
+ *    force-IDLE handover (the integration layer wires
+ *    arlo_modectl_force_idle).
  *  - otherwise gap > ARLO_SAFETY_NEAR_MISS_MS increments near_miss_count
  *    (a gap that produced the missed-tick fault is not also a near-miss).
+ *  - resume absorption (§4 C20): the first tick after a suspend→resume
+ *    transition (arlo_safety_set_suspend) is exempt from missed-tick
+ *    accounting — its gap spans the sanctioned blocker window, counts
+ *    as a near-miss only (gap > ARLO_SAFETY_NEAR_MISS_MS), and re-primes
+ *    the time base, so a commit/erase gap can never contribute a missed
+ *    tick even when no tick ran during the window (the synchronous
+ *    blocking-commit case).
  * While suspended the overrun detector is inert (no streak accounting, no
- * fault — the streak is broken when suspension starts) but near-miss
- * counters still increment for visibility (§4). NULL module is a no-op. */
+ * fault) but near-miss counters still increment for visibility (§4).
+ * NULL module is a no-op. */
 void arlo_safety_tick(arlo_safety_t *s, uint32_t now_ms);
 
-/* Enter/leave a sanctioned NVRAM commit/erase window (§4): non-zero
- * suspends the loop_overrun detector (and breaks any partial missed-tick
- * streak — the blocker window must not retroactively fault on resume);
- * zero resumes it. Near-miss accounting is never suspended. NULL module
- * is a no-op. */
+/* Enter/leave a sanctioned NVRAM commit/erase window (§4, C20 contract).
+ * Only the NVRAM commit / NVM_ERASE integration paths may call this; the
+ * window is bounded and feeds the WDT between rows (safety-v0 §2).
+ * Non-zero suspends the loop_overrun detector and breaks any partial
+ * missed-tick streak (a pre-blocker streak must not combine with
+ * post-resume ticks to retroactively fault on a sanctioned blocker);
+ * zero resumes and arms resume absorption: the next tick counts its gap
+ * as a near-miss only and re-primes the time base, so the blocker gap
+ * never counts as a missed tick. Near-miss accounting is never
+ * suspended. Caller contract: the caller owns the flag and MUST resume
+ * on EVERY return path of the sanctioned window (success, error, early
+ * return alike) — a leaked suspend silently disarms the loop_overrun
+ * detector for the rest of the boot, because arlo_safety_reset
+ * deliberately leaves the suspend flag untouched (caller-owned state).
+ * Repeated calls with the same value are no-ops. NULL module is a
+ * no-op. */
 void arlo_safety_set_suspend(arlo_safety_t *s, unsigned suspended);
 
 /* Encoder sanity sample (§6): wheel is ARLO_SAFETY_WHEEL_LEFT/RIGHT,
