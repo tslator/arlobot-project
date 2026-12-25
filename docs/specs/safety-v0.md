@@ -35,6 +35,21 @@ to "disturbance source" (LVD must present as an interrupt per §2) and V2's LVD
 row must run under the frozen configuration. No protocol, format, or
 firmware-behavior change; §8.2 adds verification-report requirements and §2
 freezes the LVD configuration the F2 adapter must implement.
+**Amendment C20 (2026-12-25):** consistency correction ([ADR-0030](../adr/0030-loop-health-suspend-resume.md)):
+the §4 suspend rationale was untrue as written — it only held under gap/20 ms
+missed-tick counting, while the implemented detector counts **one** missed tick
+per late tick, so a single 200 ms commit gap is streak 1 and cannot latch
+`fw_fault` alone. §4 now states the per-tick counting rule explicitly, replaces
+the suspend rationale, and defines the full **suspend/resume contract** for the
+loop-health monitor around NVRAM commits/erases: entering suspension breaks any
+partial missed-tick streak, near-miss counters still increment, and on resume
+the blocker gap counts as a **near-miss only** and re-primes the detector time
+base — a sanctioned commit/erase window can never contribute a missed tick.
+Watchdog expectations (§2) are unchanged. §9 S3/S4 wording is corrected to
+match: S3 is a single block (near-miss, no fault), S4 is sustained starvation
+(≥ 5 consecutive late ticks, as the smoke injects). No protocol, format, or
+firmware-behavior change — the amendment codifies the implemented detector
+semantics.
 **Companions:** `arlobot-protocol-v0.md` (frozen), `nvram-blob-v0.md` (frozen,
 incl. A1 datasheet corrections: erased state 0x00, row write 10/20 ms, 500 ms
 save-ACK timeout, reset-during-write prohibition).
@@ -140,8 +155,12 @@ wire instead of silently resetting.
 
 - 1 kHz timer ISR increments a tick counter; the 50 Hz control task records
   completion each pass.
-- **Missed tick:** control-task tick delta > 20. **5 consecutive missed (= 100 ms)**
-  → `fw_fault(loop_overrun)` → force IDLE (zero PWM, relay off) + latch.
+- **Missed tick (per-tick counting, C20):** control-task tick delta > 20 counts
+  as **exactly one missed tick**, no matter how late the tick is — the detector
+  never divides the gap by the 20 ms tick period. **5 consecutive missed ticks
+  (= 100 ms of consecutive late ticks)** → `fw_fault(loop_overrun)` → force IDLE
+  (zero PWM, relay off) + latch; a delta ≤ 20 breaks the streak. A single block
+  of any duration is streak 1 and cannot latch the fault alone.
 - **Near-miss:** main-loop gap > 50 ms without a missed-tick fault → counter only,
   reported in FAULT message, no fault.
 - Jitter budget: control task starts within 2 ms of its tick. Telemetry TX is
@@ -150,12 +169,29 @@ wire instead of silently resetting.
   (cal: 10 rows × 20 ms max) + verify, ACK budget 500 ms per nvram-blob A1;
   `NVM_ERASE` worst case ≈ 1.3 s (64 rows × 20 ms max, nvram-blob §4), but it
   runs only from IDLE (see IDLE gating below), so no driving robot is starved.
-- **Overrun monitor vs NVRAM commit / `NVM_ERASE`:** the `loop_overrun` detector
-  is suspended while a commit or an `NVM_ERASE` erase loop is in flight (bounded,
-  sanctioned, feeds the WDT between rows per §2); near-miss counters still
-  increment for visibility. Without this rule a legitimate worst-case
-  `CAL_WRITE_TABLE` (≈ 200 ms) or `NVM_ERASE` (≈ 1.3 s) would falsely trip
-  `fw_fault`. Motors hold their last PWM for the commit window — acceptable: the
+- **Overrun monitor vs NVRAM commit / `NVM_ERASE` — suspend/resume contract
+  (amended by C20, [ADR-0030](../adr/0030-loop-health-suspend-resume.md)):** the
+  `loop_overrun` detector is **suspended** while a commit or an `NVM_ERASE` erase
+  loop is in flight (bounded, sanctioned, feeds the WDT between rows per §2);
+  near-miss counters still increment for visibility. Entering suspension
+  **breaks any partial missed-tick streak**, and on **resume** the blocker gap is
+  **absorbed**: it counts as a near-miss only (gap > 50 ms) and re-primes the
+  detector time base — so a sanctioned commit/erase window can **never
+  contribute a missed tick**: not before the block (streak broken), not across
+  it (gap absorbed), not after it (streak restarts from zero).
+  **Corrected rationale (C20):** the original text claimed an unsuspended
+  worst-case `CAL_WRITE_TABLE` (≈ 200 ms) or `NVM_ERASE` (≈ 1.3 s) "would
+  falsely trip `fw_fault`" — that holds only under gap/20 ms counting. Under the
+  implemented per-tick counting a single 200 ms gap is streak 1 and cannot latch
+  alone; the rule is nonetheless required because an unsuspended blocker would
+  contribute one missed tick to the streak — enough to complete a streak already
+  at 4 from preceding late ticks — and a pre-blocker partial streak could
+  combine with post-resume ticks to fault retroactively across a sanctioned
+  window. **Watchdog expectations are unchanged by this contract:** §2's feeding
+  rules (adapter feed gated on control liveness; commit/erase feed between rows,
+  every WDT gap ≤ 20 ms ≪ 200 ms) are independent of the loop-health monitor;
+  suspending the monitor never changes what the WDT sees.
+  Motors hold their last PWM for the commit window — acceptable: the
   issuing host is blocked on the save ACK anyway.
 - **`NVM_ERASE` IDLE gating (A4 decision):** the core **forces IDLE** (zero PWM,
   relay off) after the `NVM_ERASE` ACK and before the erase loop starts; the
@@ -360,8 +396,8 @@ these reports (ADR-0011).
 |---|---|---|
 | S1 | Link drop mid-`CMD_VEL` (PID) | ramp to zero at 2 s; `cmd_timeout_active` set; `cmd_age_ms` grows |
 | S2 | Link drop in RAW | 200 ms watchdog → zero motors → IDLE; late `RAW_MOTOR` rejected until RAW re-entry |
-| S3 | Block sim loop 150 ms | near-miss counter++ via FAULT message; no fault |
-| S4 | Block control task > 100 ms | `fw_fault(loop_overrun)`; forced IDLE; mode entry → `NACK(FW_FAULT)`; event-driven `FAULT` frame observed |
+| S3 | Block sim loop 150 ms in a **single** tick (one late tick) | near-miss counter++ via FAULT message; missed-tick streak 1; **no fault** — a single block cannot latch under per-tick counting (§4, C20) |
+| S4 | Sustain control-task starvation: ≥ 5 consecutive late ticks (smoke injects 6 × 25 ms per-tick blocks via `ARLO_SIM_LOOP_BLOCK_TICKS`, each gap > 20 ms, ≈ 150 ms total) | `fw_fault(loop_overrun)`; forced IDLE; mode entry → `NACK(FW_FAULT)`; event-driven `FAULT` frame observed |
 | S5 | Sim watchdog expiry (full hang) | sim "resets" to boot table; `fw_fault(wdt_reset)`; relay never closed at any point |
 | S6 | Hard-fault marker injection | boot reports `fw_fault(hard_fault)` |
 | S7 | Torn NVRAM | per frozen nvram-blob T7 (no corrupt acceptance) |
@@ -384,8 +420,9 @@ only other feeder (between rows, gap ≤ 20 ms ≪ 200 ms); LVD → interrupt no
 LVD interrupt forces IDLE (C18: frozen DLVI-on-VDDD config, `LVI_D_SEL = 0101b`,
 trip window 2.87/2.95/3.04 V, §2); unlocked; reset-cause + `.noinit` hard-fault reporting
 at boot; boot-state table with relay-open-until-mode-entry and 500 ms compile-time
-settle hold; overrun rule 5×20 ms → `fw_fault` → IDLE, monitor suspended during
-in-flight NVRAM commit; `fw_fault` = STATUS bit9, latched until `RESET`; additive
+settle hold; overrun rule 5 consecutive late ticks (per-tick counting, C20) →
+`fw_fault` → IDLE, monitor suspended during in-flight NVRAM commit/erase with
+streak-break on suspend and resume-gap absorption (§4, C20); `fw_fault` = STATUS bit9, latched until `RESET`; additive
 minor bump v0.2 (0x50 `FAULT` event-driven + 0x51 `FAULT_GET`, error code 11
 `FW_FAULT`); encoder substitute-previous + 8000 cps bound + 5-tick fault rule;
 ROM bounds table enforced at set/save/**load** (load violation ⇒ slot INVALID,
