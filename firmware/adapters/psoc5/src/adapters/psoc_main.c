@@ -1,16 +1,21 @@
-/* psoc_main.c — placeholder PSoC 5LP entry point (bead arlobot-v1o.1).
+/* psoc_main.c — placeholder PSoC 5LP entry point.
  *
- * F1 scaffold only: this gives the Creator project at least one
- * translation unit flowing through the sync pipeline (it lands in
- * ../src/adapters/ via sync-manifest.json). F2 replaces it with the real
- * boot sequence: clock/Pin/peripheral init, then the core superloop,
- * following the safety-spec init order and the watchdog feed gating.
+ * This placeholder gives the PSoC Creator project at least one
+ * translation unit flowing through the sync pipeline: the sources under
+ * adapters/ are copied into src/adapters/ via sync-manifest.json, and
+ * the Creator project builds the synced copy. The real boot sequence
+ * will replace it: clock, pin, and peripheral init, then the core
+ * superloop, following the init order and the watchdog feed gating in
+ * docs/specs/safety-v0.md.
  */
 
-int main(void);
-
+/* Placeholder entry point: spins forever so the synced tree links.
+ *
+ * Returns: never. Side effects: none. Precondition: called by the
+ * PSoC 5LP C startup code after reset.
+ */
 int main(void) {
     for (;;) {
-        /* F2: start peripherals, then run the core superloop here. */
+        /* Placeholder: peripheral startup and the core superloop will run here. */
     }
 }
