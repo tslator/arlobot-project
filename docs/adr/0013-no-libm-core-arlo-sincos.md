@@ -42,3 +42,30 @@ The implemented 9th-order polynomial measures a **float worst case of
 2.1e-7** over the full domain. The **5e-7 max absolute error bound remains
 the binding contract**; only the order used to meet it changed. Evidence:
 bead arlobot-x85.5.2 (commit 960d367).
+
+## Amendment (2026-12-25, independent review of the `arlo_sincos` wrap)
+
+Two clarifications to the Decision, each stating what the prescribed
+float-arithmetic wrap can actually guarantee:
+
+1. **The 5e-7 bound is specified over |θ| ≤ 2π.** "Full domain" was never
+   attainable by the prescribed float wrap: beyond 2π every reduction step
+   rounds, and the original repeated-subtraction loop measured ~3 rad error
+   at 1e6f (the current O(1) reduction measures ~0.017 rad — better, but
+   still unbounded). No float-only reduction can guarantee 5e-7 once
+   ulp(θ) approaches 2π. The odometry integrator only ever calls
+   `arlo_sincos` with θ normalized to (−π, π], so the tick-level
+   position-error rationale above is unchanged. For
+   2π < |θ| < 2^27 the wrap terminates in O(1) with finite,
+   gracefully-degrading output (no accuracy bound).
+2. **NaN, ±Inf, and every |θ| ≥ 2^27 return NaN for both components.** At
+   2^27 the float ulp is 16 > 2π: such inputs do not resolve an angle
+   modulo a full turn, and repeated subtraction provably stalls there
+   (t − 2π rounds back to t). The wrap is now a bounded O(1) reduction
+   (integer-rounded two-pi step plus ≤ 3 correction subtractions), so
+   **every input terminates** — a hard requirement for the fixed 20 ms
+   tick (B10). Operation count is O(1); wall-clock timing on the PSoC 5
+   target is not separately measured (soft-float, no libm call).
+
+Evidence: bead arlobot-bd4; `test_odom`
+`test_huge_finite_angle_returns_nan` / `test_large_finite_angle`.

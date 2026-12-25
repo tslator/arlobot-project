@@ -30,13 +30,14 @@
  * wrap terminates in bounded (O(1)) time but each reduction step rounds,
  * degrading accuracy gracefully with the input magnitude (no bound).
  *
- * Domain: NaN, ±Inf, and every |theta| >= 2^27 return NaN for both
- * components. At 2^27 the float ulp is 16 > 2*pi, so such inputs do not
- * resolve an angle modulo a full turn and no float reduction can recover
- * one (repeated subtraction provably stalls there); they are classified as
- * unusable instead of looping. The wrap is therefore guaranteed to
- * terminate for every input with a hard O(1) bound — safe for the fixed
- * 20 ms tick.
+ * Domain (ADR-0013 amendment 2026-12-25): NaN, ±Inf, and every
+ * |theta| >= 2^27 return NaN for both components. At 2^27 the float ulp
+ * is 16 > 2*pi, so such inputs do not resolve an angle modulo a full turn
+ * and no float reduction can recover one (repeated subtraction provably
+ * stalls there); they are classified as unusable instead of looping. The
+ * wrap is therefore guaranteed to terminate for every input with a hard
+ * O(1) bound — safe for the fixed 20 ms tick (op count is O(1); PSoC 5
+ * wall-clock timing is not separately measured).
  */
 /* design: arlobot-protocol-v0 §4.1 */
 #ifndef ARLOBOT_ODOM_H
@@ -81,7 +82,12 @@ void arlo_sincos(float theta, float *s, float *c);
  * cpr = kin.cpr) are caller-supplied; the config store (config.h) owns the
  * kin.* keys. L and cpr must be nonzero; the results with zero or
  * non-finite parameters are unspecified (no runtime diagnosis, matching
- * the module's no-libc discipline).
+ * the module's no-libc discipline). Within the config store's bounds
+ * (track_width >= 0.05 m, cpr >= 100) a NaN pose is unreachable from
+ * legal counts; a corrupted count delta large enough to push
+ * |dtheta| >= 2^27 propagates NaN into x, y, theta (sincos domain,
+ * above) with no diagnostic — arlo_odom_clear_pose recovers. Pinned by
+ * test_odom's huge-dtheta case.
  * ------------------------------------------------------------------------ */
 
 /* Fixed integration period per tick, ms (protocol §4.1(4), repo-plan B10). */

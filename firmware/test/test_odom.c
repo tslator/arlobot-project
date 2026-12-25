@@ -738,6 +738,30 @@ void test_odom_clears_independent(void) {
     arlo_odom_clear_counters(NULL);
 }
 
+/* Documented failure mode (ADR-0013 amendment 2026-12-25, review P2):
+ * a corrupted encoder delta large enough to push |dtheta| >= 2^27 (only
+ * possible with a ~2^30 count jump — the config store bounds
+ * track_width >= 0.05 m and cpr >= 100 make legal parameters unable to
+ * reach it with physical counts) propagates NaN into x, y, theta with no
+ * diagnostic. The call must RETURN (sincos is O(1) for every input — this
+ * is the no-hang guard) and arlo_odom_clear_pose must recover. Worst-case
+ * legal params r=0.5, L=0.05, cpr=100; +-2^30 count jump gives
+ * |dtheta| ~ 1.3e9 >= 2^27. */
+void test_odom_huge_dtheta_nan_pose_recovers(void) {
+    arlo_odom_t o;
+    arlo_odom_init(&o, &(arlo_odom_params_t){0.5f, 0.05f, 100.0f});
+    arlo_odom_update(&o, -1073741824, 1073741824); /* +-2^30 jump */
+    TEST_ASSERT_TRUE_MESSAGE(isnan(o.x), "huge dtheta: x is NaN");
+    TEST_ASSERT_TRUE_MESSAGE(isnan(o.y), "huge dtheta: y is NaN");
+    TEST_ASSERT_TRUE_MESSAGE(isnan(o.theta), "huge dtheta: theta is NaN");
+    /* Recovery: clear pose, then a normal tick integrates finite again. */
+    arlo_odom_clear_pose(&o);
+    arlo_odom_update(&o, -1073741814, 1073741834); /* +10 counts each */
+    TEST_ASSERT_FALSE_MESSAGE(isnan(o.x) || isinf(o.x), "recovered x finite");
+    TEST_ASSERT_FALSE_MESSAGE(isnan(o.y) || isinf(o.y), "recovered y finite");
+    TEST_ASSERT_FALSE_MESSAGE(isnan(o.theta) || isinf(o.theta), "recovered theta finite");
+}
+
 /* ------------------------------------------------------------- main ----- */
 
 #define RUN_CASE(t) UnityDefaultTestRun(t, #t, __LINE__)
@@ -765,5 +789,6 @@ int main(void) {
     RUN_CASE(test_odom_forward_conversion);
     RUN_CASE(test_odom_skipped_ticks);
     RUN_CASE(test_odom_clears_independent);
+    RUN_CASE(test_odom_huge_dtheta_nan_pose_recovers);
     return (int)UNITY_END();
 }

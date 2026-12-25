@@ -223,6 +223,9 @@ add_executable(test_odom test/test_odom.c)
 target_link_libraries(test_odom PRIVATE arlobot_core unity m)
 target_compile_options(test_odom PRIVATE -std=c11 -Wall -Wextra -Werror)
 add_test(NAME test_odom COMMAND test_odom)
+# Explicit timeout: the arlo_sincos wrap-stall regression (bead
+# arlobot-bd4) must fail as a CMake timeout, not hang the suite.
+set_tests_properties(test_odom PROPERTIES TIMEOUT 60)
 
 # test_pid — Unity suite for the core PID + accel limiter module (bead
 # arlobot-x85.5.5, E4-iii): §7 gain config applied live, §5.2 CMD_VEL
