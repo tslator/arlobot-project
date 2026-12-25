@@ -5,7 +5,7 @@
 #
 # NOTE: recipe lines below must be indented with TABs, not spaces.
 
-.PHONY: ci container-ci build test valgrind plt-scan sanitize codegen sim sync-check cal format docs build-clean toolchain-manifest image bridge shell help
+.PHONY: ci container-ci build test valgrind plt-scan sanitize codegen sim cal format docs build-clean toolchain-manifest image bridge shell help
 .DEFAULT_GOAL := ci
 
 ## ci: full §3.3 gate in the tools container (tools/make.sh)
@@ -43,10 +43,6 @@ codegen:
 ## sim: sim smoke in the tools container
 sim:
 	./tools/make.sh sim
-
-## sync-check: psoc source sync check in the tools container
-sync-check:
-	./tools/make.sh sync-check
 
 ## cal: cal-capture headless acceptance in the tools container
 cal:

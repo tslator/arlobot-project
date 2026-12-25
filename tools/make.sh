@@ -20,7 +20,6 @@
 #   sanitize            ASan+UBSan tree configure/build + ctest
 #   codegen             codegen regen-diff check only
 #   sim                 sim smoke (needs the build step's artifacts)
-#   sync-check          psoc source sync check only
 #   cal                 cal-capture headless acceptance
 #   format              ruff + black + clang-format only
 #   docs                doxygen API docs from docs/Doxyfile (output: build/doxygen)
@@ -52,7 +51,7 @@ if [ -z "$cli" ]; then
 fi
 
 usage() {
-  printf 'usage: tools/make.sh [ci|build|test|valgrind|plt-scan|sanitize|codegen|sim|sync-check|cal|format|docs|build-clean|toolchain-manifest|image|bridge|shell]\n'
+  printf 'usage: tools/make.sh [ci|build|test|valgrind|plt-scan|sanitize|codegen|sim|cal|format|docs|build-clean|toolchain-manifest|image|bridge|shell]\n'
   printf 'All gate commands run inside the tools container via tools/run.sh.\n'
 }
 
@@ -78,7 +77,6 @@ case "$cmd" in
   sanitize)            gate sanitize ;;
   codegen)             gate codegen ;;
   sim)                 gate sim ;;
-  sync-check)          gate sync-check ;;
   cal)                 gate cal ;;
   format)              gate format ;;
   docs)

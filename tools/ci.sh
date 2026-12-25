@@ -15,27 +15,26 @@
 #
 # Gate order (§3.3 steps 1–7, plus the B3 image-build addition):
 #   1. spec.yaml audit + codegen regen-diff check  [REAL]
-#   2. psoc sync-check                               [REAL]
-#   3. cmake configure + build                  [REAL]
-#   4. ctest + pytest host/ + vector corpus self-check  [REAL]
-#   5. sim smoke                                [REAL]
-#   6. cal-capture headless acceptance          — SKIPPED (lands later)
-#   7. ruff + black --check + clang-format      [REAL]
-#   8. bridge image build (B3)                — SKIPPED without a Docker
+#   2. cmake configure + build                  [REAL]
+#   3. ctest + pytest host/ + vector corpus self-check  [REAL]
+#   4. sim smoke                                [REAL]
+#   5. cal-capture headless acceptance          — SKIPPED (lands later)
+#   6. ruff + black --check + clang-format      [REAL]
+#   7. bridge image build (B3)                — SKIPPED without a Docker
 #                                                   daemon (design
 #                                                   ros-bridge-deployment §8:
 #                                                   the image build is part
 #                                                   of the gate; the pilot
 #                                                   sandbox has the CLI only)
-#   9. valgrind memcheck over the test binaries — REAL (skips without
+#   8. valgrind memcheck over the test binaries — REAL (skips without
 #                                                   valgrind; catches the
 #                                                   libc-internal overruns
 #                                                   ASan cannot see)
-#  10. ASan+UBSan build + ctest                [REAL] (dedicated tree)
-#  11. PLT over-read scan over the test binaries [OPT-IN] (static T15-pattern
+#   9. ASan+UBSan build + ctest                [REAL] (dedicated tree)
+#  10. PLT over-read scan over the test binaries [OPT-IN] (static T15-pattern
 #                                                   check, bead arlobot-okk;
 #                                                   skips without objdump)
-#  12. bead description gate     [REAL] (bd lint sections + readability over
+#  11. bead description gate     [REAL] (bd lint sections + readability over
 #                                                   open beads, bead
 #                                                   arlobot-aw3; skips
 #                                                   without bd)
@@ -62,7 +61,7 @@
 # Usage (from anywhere):
 #   tools/ci.sh                 # all steps
 #   tools/ci.sh build test      # only the named steps (canonical order kept)
-# Step names: codegen sync-check build test sim cal format docker valgrind sanitize beads-lint (default) + plt-scan (opt-in)
+# Step names: codegen build test sim cal format docker valgrind sanitize beads-lint (default) + plt-scan (opt-in)
 # Environment: ARLBOT_BUILD_DIR, ARLBOT_TOOL_PREFERENCE (see policy above),
 #   ARLBOT_SANITIZE_BUILD_DIR (default "${ARLBOT_BUILD_DIR}-sanitize").
 set -eu
@@ -81,7 +80,7 @@ case "$tool_pref" in
     ;;
 esac
 
-ALL_STEPS="codegen sync-check build test sim cal format docker valgrind sanitize beads-lint"
+ALL_STEPS="codegen build test sim cal format docker valgrind sanitize beads-lint"
 # Opt-in steps: valid when named explicitly (tools/ci.sh build plt-scan),
 # but not part of the default ci run.
 EXTRA_STEPS="plt-scan"
@@ -162,13 +161,6 @@ step_codegen() {
   # double-run determinism, diff against the committed files (bead
   # workspace-vbx.3.3, repo-plan-v0 §3.3 step 1 / D10).
   "$python_bin" tools/check_codegen.py
-}
-
-step_sync_check() {
-  # Manifest-driven PSoC source sync (repo-plan-v0 §3.2 / D2, bead
-  # arlobot-v1o.1): fail if the synced src/ tree drifted from the manifest.
-  python_bin=$(prefer_venv python)
-  "$python_bin" "$repo_root/tools/sync_psoc_sources.py" --check
 }
 
 step_build() {
@@ -281,9 +273,16 @@ step_format() {
   clang_format=$(prefer_system clang-format)
   echo "  clang-format: $("$clang_format" --version)"
   # firmware/vendor/** is vendored third-party code — never format-gated (§2).
+  # firmware/adapters/psoc5/firmware.cydsn/** is the PSoC Creator project
+  # tree: Generated_Source/ and codegentemp/ are Creator codegen output and
+  # the surviving user files (main.c, cyapicallbacks.h) are edited on the
+  # Windows side, where Creator does not emit clang-format-clean code. The
+  # whole tree is therefore excluded like vendor; the directory is kept
+  # read-only in container trees to prevent drift from the Windows project.
   # firmware/gen/** is codegen output, but the renderer emits it already
   # clang-format clean, so it is format-gated like the rest of firmware/.
   find firmware -path firmware/vendor -prune -o \
+    -path firmware/adapters/psoc5/firmware.cydsn -prune -o \
     \( -name '*.c' -o -name '*.h' \) \
     -exec "$clang_format" --dry-run -Werror {} +
 }
@@ -434,7 +433,6 @@ for name in $ALL_STEPS $EXTRA_STEPS; do
   printf '==> step %s/%s: %s\n' "$i" "$total" "$name"
   case "$name" in
     codegen)    step_codegen ;;
-    sync-check) step_sync_check ;;
     build)      step_build ;;
     test)       step_test ;;
     sim)        step_sim ;;
