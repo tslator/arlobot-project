@@ -33,7 +33,8 @@ L4 fires before L5 deliberately: a recoverable overrun is reported on the wire
 instead of silently resetting (safety §1). The L4 monitor is **suspended**
 during an in-flight NVRAM commit or `NVM_ERASE` (bounded, sanctioned blockers
 that feed the WDT between rows); near-miss loop gaps > 50 ms only increment a
-counter (safety §4, [E94]). The WDT is fed once per superloop by the adapter,
+counter, and on resume the blocker gap is **absorbed** — near-miss only, never a
+missed tick (safety §4 C20, [E94]). The WDT is fed once per superloop by the adapter,
 **gated on control-task liveness** (last 50 Hz pass within 50 ms), so a
 spinning-but-starved loop is not fed; it is not locked after enable [E95].
 Hard fault / NMI: the handler writes a `.noinit` marker and spins without

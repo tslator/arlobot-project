@@ -29,7 +29,7 @@ commit messages. Section citations point into [specs/](README.md#specs--specs-so
 | **PID ramp-to-zero** | 2 s command-timeout ramp: host silence ramps commanded velocity to zero rather than cutting (safety layer 2). |
 | **settle hold** | 500 ms compile-time hold at PWM center after relay close, before any off-center PWM — mitigation for undetectable PWM-init failure (safety §3). |
 | **ESTOP / estop latch** | Emergency stop, accepted in **every** mode including IDLE (v0.2 correction); in IDLE it latches. Cleared by explicit `ESTOP_CLEAR` (protocol §5.2, safety §8). |
-| **fw_fault** | Software loop-health fault (control-task starvation, 5×20 ms overrun rule): forces IDLE + latch, reported on the wire via 0x50 `FAULT` / 0x51 `FAULT_GET`, STATUS bit9 (safety §4–§6). |
+| **fw_fault** | Software loop-health fault (control-task starvation, 5-consecutive-late-tick overrun rule — per-tick counting, safety §4 C20): forces IDLE + latch, reported on the wire via 0x50 `FAULT` / 0x51 `FAULT_GET`, STATUS bit9 (safety §4–§6). |
 | **`.noinit` marker** | Magic word written to non-initialized RAM by the hard-fault/NMI handler before reset; presence at boot ⇒ `hard_fault` latch (safety §2). |
 | **boot table** | The HW-safe initial state after any reset (relay open, PWM center): the state a WDT reset returns the robot to (safety §2, S5). |
 | **LVD** | Low-voltage detect: interrupt (not reset) forces IDLE (safety §2). |
