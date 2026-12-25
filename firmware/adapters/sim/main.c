@@ -410,8 +410,16 @@ static void handle_cal_frame(const arlo_frame_t *frame) {
         return;
     }
     if (frame->msg_id == ARLO_MSG_CAL_WRITE_TABLE) {
+        /* Sanctioned blocker window (safety-v0 §4): the commit is synchronous
+         * and can outlast the overrun budget (worst case 64 rows × 20 ms), so
+         * suspend the loop-overrun detector around it. Resume immediately
+         * after the call — before any rc branch — so no result path (OK,
+         * BUSY, NVM_ERROR, BAD_PAYLOAD) can leak the suspended state and
+         * permanently disarm the detector. */
+        arlo_safety_set_suspend(&safety, 1U);
         arlo_nvm_commit_result_t rc =
             arlo_nvm_commit_cal(&g_nvm_core, frame->body, frame->body_len);
+        arlo_safety_set_suspend(&safety, 0U);
         if (rc == ARLO_NVM_COMMIT_OK) {
             memcpy(g_cal_body, arlo_nvm_cal_image(&g_nvm_core), sizeof g_cal_body);
             nvm_mirror_modectl_fault();
@@ -610,7 +618,13 @@ static void handle_config_frame(const arlo_frame_t *frame) {
             emit_nack(frame->msg_id, frame->seq, ARLO_NACK_BAD_PAYLOAD);
             return;
         }
+        /* Sanctioned blocker window (safety-v0 §4): suspend the loop-overrun
+         * detector around the synchronous commit (same reasoning as the
+         * CAL_WRITE_TABLE site); resume immediately after the call so no
+         * result path can leak the suspended state. */
+        arlo_safety_set_suspend(&safety, 1U);
         arlo_nvm_commit_result_t rc = arlo_nvm_commit_config(&g_nvm_core, &g_cfg);
+        arlo_safety_set_suspend(&safety, 0U);
         if (rc == ARLO_NVM_COMMIT_OK) {
             nvm_mirror_modectl_fault(); /* a good save clears the config fault */
             emit_ack(frame->msg_id, frame->seq);
