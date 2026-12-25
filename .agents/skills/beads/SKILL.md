@@ -47,11 +47,33 @@ bd show <id>
 bd update <id> --claim
 ```
 
-4. Create durable follow-up work when implementation reveals new tasks:
+4. Create durable follow-up work when implementation reveals new tasks. Write
+   the description to a file and pass it with `--body-file`; an inline
+   `--description="..."` string flattens into a run-on wall of text:
 
 ```bash
-bd create "Short title" --description="Why this exists and what needs to be done" --type=task --priority=2
+cat > /tmp/bead.md <<'EOF'
+## Summary
+
+What is wrong or missing, and why it matters. Cite file:line evidence.
+
+## Work items
+
+- Concrete change 1.
+- Concrete change 2.
+
+## Acceptance Criteria
+
+- Observable condition that proves the work is done.
+EOF
+bd create "Short title" --body-file /tmp/bead.md --type=task --priority=2
 ```
+
+   Use `-` to read from stdin (`--body-file -`). Required sections per type
+   are checked by `bd lint` and enforced by `tools/beads_lint.py`:
+   bug = Steps to Reproduce + Acceptance Criteria, task/feature = Acceptance
+   Criteria, epic = Success Criteria, decision = Decision + Rationale +
+   Alternatives Considered, spike = Goal.
 
 5. Close completed work:
 
@@ -73,6 +95,10 @@ Use agent-local planning tools only for the current turn's execution checklist. 
 
 ## Rules
 
+- Never create a bead with a flattened description: use `--body-file` with
+  sectioned, bulleted content (blank lines between paragraphs). The gate in
+  `tools/beads_lint.py` rejects descriptions over 400 characters with no
+  blank line or list marker.
 - Do not create markdown TODO files as the source of truth when Beads is available.
 - Do not use `bd edit`; it opens an interactive editor. Use `bd update` flags instead.
 - Prefer `--json` when parsing `bd` output programmatically.

@@ -35,6 +35,10 @@
 #  11. PLT over-read scan over the test binaries [OPT-IN] (static T15-pattern
 #                                                   check, bead arlobot-okk;
 #                                                   skips without objdump)
+#  12. bead description gate     [REAL] (bd lint sections + readability over
+#                                                   open beads, bead
+#                                                   arlobot-aw3; skips
+#                                                   without bd)
 #
 # Toolchain policy:
 #   * cmake/ctest and clang-format: prefer the system binaries (real machines,
@@ -58,7 +62,7 @@
 # Usage (from anywhere):
 #   tools/ci.sh                 # all steps
 #   tools/ci.sh build test      # only the named steps (canonical order kept)
-# Step names: codegen sync-check build test sim cal format docker valgrind sanitize (default) + plt-scan (opt-in)
+# Step names: codegen sync-check build test sim cal format docker valgrind sanitize beads-lint (default) + plt-scan (opt-in)
 # Environment: ARLBOT_BUILD_DIR, ARLBOT_TOOL_PREFERENCE (see policy above),
 #   ARLBOT_SANITIZE_BUILD_DIR (default "${ARLBOT_BUILD_DIR}-sanitize").
 set -eu
@@ -77,7 +81,7 @@ case "$tool_pref" in
     ;;
 esac
 
-ALL_STEPS="codegen sync-check build test sim cal format docker valgrind sanitize"
+ALL_STEPS="codegen sync-check build test sim cal format docker valgrind sanitize beads-lint"
 # Opt-in steps: valid when named explicitly (tools/ci.sh build plt-scan),
 # but not part of the default ci run.
 EXTRA_STEPS="plt-scan"
@@ -328,6 +332,19 @@ step_valgrind() {
   fi
 }
 
+step_beads_lint() {
+  # Step 12 — bead description gate (bead arlobot-aw3): type-required
+  # sections (bd lint is advisory and always exits 0, so tools/beads_lint.py
+  # parses its JSON and gates) plus the readability rule — no open bead may
+  # carry a >400-char flattened description. Closed beads are historical
+  # records and are not gated.
+  if ! command -v bd >/dev/null 2>&1; then
+    skip beads-lint "bd not installed"
+    return 0
+  fi
+  python3 tools/beads_lint.py
+}
+
 step_plt_scan() {
   # Step 11 — PLT over-read scan (bead arlobot-okk): disassemble every Unity
   # test binary from the step-3 build and recover the constant byte-count of
@@ -426,6 +443,7 @@ for name in $ALL_STEPS $EXTRA_STEPS; do
     docker)     step_docker ;;
     valgrind)   step_valgrind ;;
     sanitize)   step_sanitize ;;
+    beads-lint) step_beads_lint ;;
     plt-scan)   step_plt_scan ;;
   esac
 done
