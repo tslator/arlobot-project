@@ -154,9 +154,17 @@ static bool slot_bytes_valid(arlo_nvm_blob_id_t blob, const uint8_t *hdr, const 
  * (PSoC factory state) or all 0xFF (defensive alias, T8b). seq_out
  * (optional) receives 0 when the header row cannot be read, otherwise
  * the raw header seq — even for slots that end up INVALID, so callers
- * can apply the equal-seq belt-and-braces rule. */
+ * can apply the equal-seq belt-and-braces rule.
+ * read_ok (optional) receives false when a classification read itself
+ * failed — the header read or the payload read. A failed read is NOT
+ * evidence of invalidity: it returns the same SLOT_INVALID as corrupt
+ * bytes, so callers that act on the medium (commit, §4 step 2 / A4)
+ * must consult read_ok and not treat the slot as genuinely INVALID.
+ * Boot classification (§5) consults it too (A6 / ADR-0037): a failed
+ * classification read sets the blob fault even when the sibling slot
+ * classifies VALID. */
 static arlo_nvm_slot_state_t classify_slot(const arlo_nvm_t *n, arlo_nvm_blob_id_t blob,
-                                           uint8_t slot, uint32_t *seq_out) {
+                                           uint8_t slot, uint32_t *seq_out, bool *read_ok) {
     uint8_t hdr[ARLO_NVM_HEADER_SIZE];
     uint8_t payload[ARLO_NVM_CAL_PAYLOAD];
     uint16_t base = SLOT_BASE(blob, slot);
@@ -168,7 +176,13 @@ static arlo_nvm_slot_state_t classify_slot(const arlo_nvm_t *n, arlo_nvm_blob_id
     if (seq_out != NULL) {
         *seq_out = 0;
     }
+    if (read_ok != NULL) {
+        *read_ok = true;
+    }
     if (!n->ops.read(n->ops.user, base, hdr, sizeof hdr)) {
+        if (read_ok != NULL) {
+            *read_ok = false; /* failed read ≠ INVALID (§4 step 2 / A4) */
+        }
         return ARLO_NVM_SLOT_INVALID;
     }
     for (i = 0; i < ARLO_NVM_HEADER_SIZE; i++) {
@@ -188,6 +202,9 @@ static arlo_nvm_slot_state_t classify_slot(const arlo_nvm_t *n, arlo_nvm_blob_id
         return ARLO_NVM_SLOT_INVALID; /* wrong/absurd size: never read payload */
     }
     if (!n->ops.read(n->ops.user, (uint16_t)(base + ARLO_NVM_HEADER_SIZE), payload, expected)) {
+        if (read_ok != NULL) {
+            *read_ok = false; /* payload read is a classification read too (A4) */
+        }
         return ARLO_NVM_SLOT_INVALID;
     }
     if (seq_out != NULL) {
@@ -225,15 +242,26 @@ static void load_slot_image(arlo_nvm_t *n, arlo_nvm_blob_id_t blob, uint8_t slot
 
 /* Derive one blob's state from its two slot states and load the RAM
  * image (§5 table). fresh = true at boot: faults are set per the table
- * (boot-INVALID sets, everything else starts clear). */
+ * (boot-INVALID sets, everything else starts clear) — and per A6
+ * (ADR-0037), a classification read failure sets the fault even when
+ * the other slot classifies VALID and loads cleanly. */
 static void derive_blob(arlo_nvm_t *n, arlo_nvm_blob_id_t blob, bool fresh) {
     arlo_nvm_blob_id_t b = blob;
     arlo_nvm_blob_t *bl = &n->blob[b];
     uint32_t seq[2] = {0, 0};
+    bool read_failed = false;
     uint8_t s;
 
     for (s = 0; s < 2; s++) {
-        bl->slot[s] = classify_slot(n, b, s, &seq[s]);
+        bool read_ok = true;
+        bl->slot[s] = classify_slot(n, b, s, &seq[s], &read_ok);
+        if (!read_ok) {
+            /* A failed read is not evidence of invalidity; the slot is
+             * still reported INVALID (no READ_ERROR state, §5 A6), but
+             * the fault below surfaces the degraded medium instead of
+             * swallowing it alongside a VALID sibling. */
+            read_failed = true;
+        }
     }
     /* Equal seq on two VALID slots is impossible by construction; if ever
      * observed treat both as INVALID (§3 belt-and-braces). */
@@ -256,7 +284,11 @@ static void derive_blob(arlo_nvm_t *n, arlo_nvm_blob_id_t blob, bool fresh) {
         bl->seq = seq[best];
         load_slot_image(n, b, best);
         if (fresh) {
-            bl->fault = 0u;
+            /* A6 (ADR-0037): the readable slot still loads (robot stays
+             * usable), but a classification read failure is a fault
+             * condition — set the fault so STATUS.nvm_error surfaces the
+             * degraded medium instead of silently accepting it. */
+            bl->fault = read_failed ? 1u : 0u;
         }
     } else if (bl->slot[0] == ARLO_NVM_SLOT_ERASED && bl->slot[1] == ARLO_NVM_SLOT_ERASED) {
         bl->state = ARLO_NVM_BLOB_FACTORY;
@@ -391,9 +423,22 @@ static arlo_nvm_commit_result_t commit_blob(arlo_nvm_t *n, arlo_nvm_blob_id_t bl
 
     /* Step 2: read both slot headers; target = the non-VALID slot, else
      * the lower-seq VALID slot. Never erase the only VALID copy: with one
-     * VALID slot the target is the other one by construction. */
+     * VALID slot the target is the other one by construction.
+     * A4 (§4 step 2, ADR-0036): a failed classification read is NOT
+     * INVALID. If either slot's header or payload read fails, abort
+     * before any write — target selection and step-3 seq derivation must
+     * not run on misclassified state: a transient read failure would
+     * make the only intact copy look non-VALID and become the overwrite
+     * target, and an interrupted overwrite of it can lose the saved data
+     * (no FACTORY safety net). */
     for (i = 0; i < 2U; i++) {
-        st[i] = classify_slot(n, blob, (uint8_t)i, &seq[i]);
+        bool read_ok = true;
+        st[i] = classify_slot(n, blob, (uint8_t)i, &seq[i], &read_ok);
+        if (!read_ok) {
+            n->blob[blob].fault = 1u;
+            n->busy = 0u; /* clear the in-flight commit flag (§4 step 2 / A4) */
+            return ARLO_NVM_COMMIT_NVM_ERROR;
+        }
     }
     if (st[0] == ARLO_NVM_SLOT_VALID && st[1] == ARLO_NVM_SLOT_VALID) {
         target = (seq[1] < seq[0]) ? 1u : 0u;
@@ -431,10 +476,19 @@ static arlo_nvm_commit_result_t commit_blob(arlo_nvm_t *n, arlo_nvm_blob_id_t bl
         }
     }
 
-    /* Step 5: read back, recompute CRC; mismatch → fault + NVM_ERROR. */
+    /* Step 5 (§4 step 5, Amendment A3 / ADR-0035): byte-exact identity check —
+     * the full 16-byte header and exactly payload_size payload bytes must
+     * match the intended image. slot_bytes_valid() alone only proves the
+     * read-back is self-consistent, so a no-op write over a stale VALID slot
+     * would ACK with the new data silently discarded; identity closes that.
+     * Padding/trailing rows are ignored (§3.1). CRC validation is kept as
+     * belt-and-braces. Any read failure, mismatch, or invalid slot takes the
+     * same fault + NVM_ERROR path as a write failure. */
     if (!n->ops.read(n->ops.user, base, rb_hdr, sizeof rb_hdr) ||
         !n->ops.read(n->ops.user, (uint16_t)(base + ARLO_NVM_HEADER_SIZE), rb_payload,
                      payload_size) ||
+        memcmp(rb_hdr, image, ARLO_NVM_HEADER_SIZE) != 0 ||
+        memcmp(rb_payload, image + ARLO_NVM_HEADER_SIZE, payload_size) != 0 ||
         !slot_bytes_valid(blob, rb_hdr, rb_payload)) {
         derive_blob(n, blob, false);
         n->blob[blob].fault = 1u;

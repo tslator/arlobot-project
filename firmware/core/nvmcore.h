@@ -124,7 +124,17 @@ typedef enum {
 /* Port operations table: exactly the three ports/nvm.h operations with a
  * user pointer. Same contracts: read len bytes at off; write/erase whole
  * 16 B rows at row-aligned off; erase fills 0x00. Each returns false on
- * out-of-bounds or an underlying I/O failure. */
+ * out-of-bounds or an underlying I/O failure. Durability (ports/nvm.h,
+ * nvram §9 amendment A3 / ADR-0035): a write_rows/erase_rows that returns
+ * true is durable with respect to storage-subsystem reset — subsequent
+ * read results reflect the completed operation; an implementation may
+ * serve reads from a cache only if the cache is coherent with the medium
+ * and the write was durable before the call returned (write-through), and
+ * write-back caching that defers persistence past the return is
+ * nonconforming. The commit's read-back verify and ACK-means-durable
+ * promise (§4 steps 5–6) presuppose this contract. Sim host-crash
+ * fidelity is out of scope (sim tier guarantee: pwrite page-cache
+ * visibility across processes and process restarts). */
 typedef struct arlo_nvm_ops {
     bool (*read)(void *user, uint16_t off, uint8_t *buf, uint16_t len);
     bool (*write_rows)(void *user, uint16_t off, const uint8_t *buf, uint16_t n_rows);

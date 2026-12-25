@@ -18,6 +18,18 @@
  * on PSoC 5LP is ~10 ms typical / 20 ms max, so long multi-row runs are
  * watchdog-relevant: a full 128-row erase takes roughly 0.6–2 s and the
  * caller must feed the watchdog around it.
+ *
+ * Durability contract (nvram §9, amendment A3 / ADR-0035): a
+ * write_rows/erase_rows that returns true is durable with respect to
+ * storage-subsystem reset — subsequent nvm_read results reflect the
+ * completed operation. An adapter may serve reads from a cache only if
+ * the cache is coherent with the medium and the write was durable before
+ * the call returned (write-through); write-back caching that defers
+ * persistence past the return is nonconforming. Host-crash/power-loss
+ * fidelity of the sim backing file is out of scope: nvram §12 T7 models
+ * MCU power loss at the ops level, and pwrite already gives the sim its
+ * page-cache visibility across processes and process restarts (no
+ * fsync/O_DSYNC is required of the sim).
  */
 #ifndef ARLO_PORTS_NVM_H
 #define ARLO_PORTS_NVM_H
@@ -38,14 +50,16 @@ bool nvm_read(uint16_t off, uint8_t *buf, uint16_t len);
  * n_rows*NVM_ROW_SIZE bytes. Each row write is a blocking erase+program
  * (~10 ms typ / 20 ms max per row), so callers need not erase first.
  * Returns false on out-of-bounds/unaligned requests, a NULL buf, or an
- * underlying I/O failure. */
+ * underlying I/O failure. A true return is durable per the header's
+ * durability contract (nvram §9, A3). */
 bool nvm_write_rows(uint16_t off, const uint8_t *buf, uint16_t n_rows);
 
 /* Erase full rows starting at row-aligned byte offset off: fills each row
  * with 0x00 (the PSoC 5LP erased state), blocking ~10 ms typ / 20 ms max
  * per row (feed the watchdog around large erases). Same bounds rules as
  * nvm_write_rows. Returns false on out-of-bounds/unaligned requests or an
- * underlying I/O failure. */
+ * underlying I/O failure. A true return is durable per the header's
+ * durability contract (nvram §9, A3). */
 bool nvm_erase_rows(uint16_t off, uint16_t n_rows);
 
 #endif /* ARLO_PORTS_NVM_H */
