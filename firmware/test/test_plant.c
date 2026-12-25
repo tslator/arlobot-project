@@ -1,5 +1,5 @@
-/* test_plant.c — Unity suite for the sim motor plant (bead
- * arlobot-v71.1.4.1, S1-iv-a; cal-capture-v0 §10): the first-order step
+/* test_plant.c — Unity suite for the sim motor plant (cal-capture-v0
+ * §10): the first-order step
  * response converges to the ground-truth PWM->CPS curve within tolerance,
  * and the encoder quantization floor behaves per §10 (30-cps absolute
  * floor: sub-floor rates never advance the counters).

@@ -1,18 +1,20 @@
-/* test_faultinj.c — Unity suite for the sim fault-injection hooks (bead
- * arlobot-v71.1.4.2, S1-iv-b; cal-capture-v0 §10 fault case). Built only
+/* test_faultinj.c — Unity suite for the sim fault-injection hooks
+ * (cal-capture-v0 §10 fault case). Built only
  * with -DARLO_FAULT_INJECTION=1 (see firmware/CMakeLists.txt): the seeded
  * plant stall reproduces deterministically from the seed — same seed =>
  * same derived schedule and bit-identical plant replay — and the stall
  * window freezes the stalled wheel (omega/enc) while the PWM stays applied.
  * The default-binary symbol check is a separate CTest (faultinj_symbol_check).
  *
- * The plant-stall-only env pins (bead arlobot-za9, ARLO_SIM_STALL_START_MS
+ * The plant-stall-only env pins (ARLO_SIM_STALL_START_MS
  * / ARLO_SIM_STALL_DURATION_MS) are covered here for parsing, precedence
- * and the unchanged seed envelope. The "pins alone do not arm the S5
- * superloop hang" leg is not observable from this unit test (the S5 hang
- * lives in main.c), so test/test_fi_stall_pin.py covers it end-to-end:
- * the fi build with only the pins set keeps its link up past the pinned
- * window with no wdt_reset FAULT frame.
+ * and the unchanged seed envelope. The "pins alone do not arm the
+ * superloop-hang fault" leg is not observable from this unit test (the
+ * hang lives in main.c), so test/test_fi_stall_pin.py covers it
+ * end-to-end: the fi build with only the pins set keeps its link up past
+ * the pinned window with no wdt_reset FAULT frame.
+ *
+ * Spec scenario IDs: S5
  */
 #define _POSIX_C_SOURCE 200809L
 
@@ -65,7 +67,7 @@ static void replay(uint32_t seed, int n, int pwm_us, int32_t *enc_l, int32_t *en
     *cps_r = p.right.cps;
 }
 
-/* AC1: the same seed derives the same stall schedule, run after run. */
+/* The same seed derives the same stall schedule, run after run. */
 void test_same_seed_same_schedule(void) {
     int w1, w2;
     uint32_t s1, d1, s2, d2;
@@ -84,7 +86,7 @@ void test_same_seed_same_schedule(void) {
     TEST_ASSERT_TRUE(d1 >= 200u && d1 <= 1000u);
 }
 
-/* AC1: the same seed replays bit-identically (encoders and lag states). */
+/* The same seed replays bit-identically (encoders and lag states). */
 void test_same_seed_bit_identical_replay(void) {
     int32_t a_l, a_r, b_l, b_r;
     float a_cl, a_cr, b_cl, b_cr;
@@ -171,12 +173,16 @@ void test_disarmed_hook_is_noop(void) {
     TEST_ASSERT_TRUE(reference.right.cps == plant.right.cps);
 }
 
-/* ---- plant-stall-only env pins (bead arlobot-za9) ---------------------
+/* ---- plant-stall-only env pins ----------------------------------------
  * ARLO_SIM_STALL_START_MS (0..10000) / ARLO_SIM_STALL_DURATION_MS
- * (0..5000) pin the stall window without arming the S5 hang. The S5 leg
- * itself is covered by test/fi_stall_pin_smoke.py (not observable here). */
+ * (0..5000) pin the stall window without arming the superloop-hang
+ * fault. That leg is covered by test/test_fi_stall_pin.py (not
+ * observable here).
+ *
+ * Spec scenario IDs: S5
+ */
 
-/* AC: pinned start and duration override the seed-derived envelope. */
+/* Pinned start and duration override the seed-derived envelope. */
 void test_env_pins_override_seed_envelope(void) {
     int wheel;
     uint32_t start, dur;
@@ -254,7 +260,10 @@ void test_env_pin_range_bounds(void) {
 }
 
 /* The explicit start pin beats the legacy ARLO_SIM_STALL_AFTER_MS start
- * pin (which stays the S5-arming path, unchanged). */
+ * pin (which stays the superloop-hang arming path, unchanged).
+ *
+ * Spec scenario IDs: S5
+ */
 void test_env_pin_beats_stall_after_ms_start(void) {
     int wheel;
     uint32_t start, dur;
@@ -267,7 +276,7 @@ void test_env_pin_beats_stall_after_ms_start(void) {
     TEST_ASSERT_EQUAL_UINT32(300u, start);
 }
 
-/* AC: with the new vars unset (or empty), the seed envelope is unchanged —
+/* With the new vars unset (or empty), the seed envelope is unchanged —
  * identical to the direct arm() derivation. */
 void test_env_pins_unset_keep_seed_envelope(void) {
     int w_env, w_ref;

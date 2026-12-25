@@ -1,12 +1,13 @@
-/* test_safety.c — Unity suite for the core safety monitor (bead
- * arlobot-x85.7.1, E6-i; safety-v0 §4–§7): latch semantics with
+/* test_safety.c — Unity suite for the core safety monitor (safety-v0
+ * §4–§7): latch semantics with
  * RESET-only recovery, the 5-consecutive-missed-tick loop_overrun rule
  * and the near-miss counter (incl. the sanctioned-blocker suspend
  * behavior), §6 encoder substitute-previous + spike counting + the
  * 5-consecutive fault, §7 command-reject bookkeeping, and the since-boot
  * counter accumulation. Protocol wiring (NaN/inf payload detection, the
- * cmd_age_ms non-refresh, force-IDLE handover) is x85.7.2 — the module-
- * side contracts are what this suite pins.
+ * cmd_age_ms non-refresh, force-IDLE handover) is the dispatcher
+ * integration's contract — the module-side contracts are what this suite
+ * pins.
  */
 #include <stdint.h>
 #include <stdio.h>
@@ -122,7 +123,10 @@ void test_loop_overrun_five_ticks(void) {
 
 /* §4 near-miss: a gap > 50 ms without a missed-tick fault counts once;
  * a gap of exactly 50 ms does not; a single long stall is one near-miss
- * and one missed tick (S3), not a fault. */
+ * and one missed tick, not a fault.
+ *
+ * Spec scenario IDs: S3
+ */
 void test_near_miss_counters(void) {
     uint32_t now = 0;
 
@@ -137,7 +141,7 @@ void test_near_miss_counters(void) {
     TEST_ASSERT_EQUAL_UINT16(0, saf.latched_mask);
 
     now += 150;
-    arlo_safety_tick(&saf, now); /* S3: 150 ms block → one more */
+    arlo_safety_tick(&saf, now); /* 150 ms block → one more */
     TEST_ASSERT_EQUAL_UINT16(2, saf.near_miss_count);
     TEST_ASSERT_EQUAL_UINT16(0, saf.latched_mask);
 }
@@ -146,7 +150,10 @@ void test_near_miss_counters(void) {
  * loop_overrun detector is inert even for a 1.3 s erase gap, but the
  * near-miss counter still increments; a partial pre-suspend streak is
  * broken (no retroactive fault on resume), and normal operation after
- * resume is clean. */
+ * resume is clean.
+ *
+ * Spec scenario IDs: S17, S18
+ */
 void test_suspend_behavior(void) {
     uint32_t now = 0;
 
@@ -156,11 +163,11 @@ void test_suspend_behavior(void) {
     TEST_ASSERT_EQUAL_UINT16(0, saf.latched_mask);
 
     arlo_safety_set_suspend(&saf, 1U);
-    now += 1300; /* NVM_ERASE worst case (S18) */
+    now += 1300; /* NVM_ERASE worst case */
     arlo_safety_tick(&saf, now);
     TEST_ASSERT_EQUAL_UINT16(0, saf.latched_mask);
     TEST_ASSERT_EQUAL_UINT16(1, saf.near_miss_count); /* still counted */
-    now += 200;                                       /* CAL_WRITE_TABLE worst case (S17) */
+    now += 200;                                       /* CAL_WRITE_TABLE worst case */
     arlo_safety_tick(&saf, now);
     TEST_ASSERT_EQUAL_UINT16(0, saf.latched_mask);
     TEST_ASSERT_EQUAL_UINT16(2, saf.near_miss_count);
@@ -182,9 +189,12 @@ void test_suspend_behavior(void) {
 
 /* §6: a plausible sample passes through and becomes the substitute
  * baseline; a single implausible sample returns the previous rate and
- * bumps enc_spike_count (S9: motion unaffected); the bound is inclusive
+ * bumps enc_spike_count (motion unaffected); the bound is inclusive
  * at +-8000; dt_ms == 0 and extreme i32 deltas are implausible, never
- * UB (64-bit intermediate). */
+ * UB (64-bit intermediate).
+ *
+ * Spec scenario IDs: S9
+ */
 void test_encoder_substitute_and_spikes(void) {
     /* 100 counts / 20 ms = 5000 cps: plausible, becomes the baseline. */
     TEST_ASSERT_EQUAL_INT32(5000, arlo_safety_enc_sample(&saf, ARLO_SAFETY_WHEEL_LEFT, 100, 20));
@@ -192,7 +202,7 @@ void test_encoder_substitute_and_spikes(void) {
     TEST_ASSERT_EQUAL_INT32(8000, arlo_safety_enc_sample(&saf, ARLO_SAFETY_WHEEL_LEFT, 160, 20));
     TEST_ASSERT_EQUAL_UINT16(0, saf.enc_spike_count);
 
-    /* S9 spike: 1000 counts / 20 ms = 50000 cps → substitute 8000 (the
+    /* Spike: 1000 counts / 20 ms = 50000 cps → substitute 8000 (the
      * last plausible rate), spike counter++, no fault. */
     TEST_ASSERT_EQUAL_INT32(8000, arlo_safety_enc_sample(&saf, ARLO_SAFETY_WHEEL_LEFT, 1000, 20));
     TEST_ASSERT_EQUAL_UINT16(1, saf.enc_spike_count);
@@ -260,7 +270,7 @@ void test_encoder_five_consecutive_fault(void) {
 
 /* §7: every rejected NaN/inf CMD_VEL bumps cmd_reject_count and nothing
  * else — no fault, no mask change (the NACK + cmd_age_ms non-refresh are
- * the dispatcher's contract, x85.7.2). */
+ * the dispatcher's contract). */
 void test_cmd_reject_bookkeeping(void) {
     for (unsigned i = 1; i <= 3; i++) {
         arlo_safety_cmd_reject(&saf);

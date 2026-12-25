@@ -1,6 +1,5 @@
-/* test_config.c — Unity suite for the core config store (bead
- * arlobot-x85.6.1, E5-i; protocol §7, safety-v0 §7 ROM bounds, S14
- * store-level cases).
+/* test_config.c — Unity suite for the core config store (protocol §7,
+ * safety-v0 §7 ROM bounds, store-level scenario cases).
  *
  * The edge cases iterate the generated arlo_config_keys[] table itself,
  * so the suite cannot drift from the spec table: for every one of the 19
@@ -16,8 +15,11 @@
  * reset-to-defaults restores all 19 ROM defaults after arbitrary writes;
  * NULL-safety contract.
  *
- * Links libm ("m") for nextafterf only — host test binaries may link it
- * (decision A6); arlobot_core itself never does.
+ * Links libm ("m") for nextafterf only — host test binaries may link it;
+ * arlobot_core itself never does.
+ *
+ * Spec scenario IDs: S14
+ * Plan/decision IDs: A6
  */
 #include <math.h>
 #include <stdint.h>

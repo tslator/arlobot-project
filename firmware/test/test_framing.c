@@ -1,10 +1,10 @@
-/* test_framing.c — Unity suite for the core framing reader (beads
- * workspace-x85.2.1 + workspace-x85.2.2, protocol §1.1–§1.3).
+/* test_framing.c — Unity suite for the core framing reader (protocol
+ * §1.1–§1.3).
  *
  * Covers: valid frame (incl. empty body), bad CRC, undecodable garbage
  * before a frame, frames split across feeds, the 160-byte max-payload
  * bound (accepted at the bound, resync above it), delimiter flood, and
- * explicit flush. E1b adds the §1.3 desync timing suite: the 50 ms
+ * explicit flush. The §1.3 desync timing suite adds: the 50 ms
  * byte-gap flush (boundary, wrap, exactly-once counting) and the
  * delimiter-flood threshold that collapses a flood run into one resync.
  */
@@ -38,6 +38,9 @@ void setUp(void) {
 
 void tearDown(void) {}
 
+/* Framing sink: appends each delivered frame's msg_id, seq and body to
+ * the capture passed as user. count keeps incrementing past CAP_MAX, so
+ * a test can observe (not silently drop) deliveries beyond the cap. */
 static void sink(void *user, const arlo_frame_t *f) {
     capture *c = (capture *)user;
     if (c->count < CAP_MAX) {
@@ -52,6 +55,8 @@ static void sink(void *user, const arlo_frame_t *f) {
     c->count++;
 }
 
+/* Re-initializes the shared reader with sink bound to the global cap;
+ * call at the start of any test that expects delivered frames. */
 static void reader_with_sink(void) {
     arlo_framing_init(&reader, sink, &cap);
 }
@@ -173,7 +178,7 @@ static void test_split_across_feeds(void) {
     expect_frame(0, ARLO_MSG_CMD_VEL, 200, body, sizeof body);
     TEST_ASSERT_EQUAL_UINT_MESSAGE(0, (unsigned)reader.resync_count, "resync_count");
     TEST_ASSERT_EQUAL_UINT_MESSAGE((unsigned)(n - 1), (unsigned)reader.last_byte_ms,
-                                   "now_ms recorded for E1b");
+                                   "now_ms recorded per byte");
 }
 
 static void test_split_midframe_between_two_frames(void) {
@@ -259,10 +264,9 @@ static void test_runaway_segment_without_delimiter(void) {
     expect_frame(0, ARLO_MSG_PING, 5, NULL, 0);
 }
 
-/* E1b redefines the E1a delimiter-flood semantics: E1a counted every empty
- * segment as a resync; the flood threshold collapses a run of
- * ARLO_FRAMING_FLOOD_THRESHOLD consecutive empty segments into exactly one
- * resync, and a shorter run (e.g. a single stray delimiter) counts none. */
+/* Delimiter-flood semantics: a run of ARLO_FRAMING_FLOOD_THRESHOLD
+ * consecutive empty segments collapses into exactly one resync, and a
+ * shorter run (e.g. a single stray delimiter) counts none. */
 static void test_delimiter_flood(void) {
     uint8_t wire[64];
     size_t n = build_frame(wire, sizeof wire, ARLO_MSG_PING, 1, NULL, 0);
@@ -327,7 +331,7 @@ static void test_now_ms_recorded(void) {
     TEST_ASSERT_EQUAL_UINT_MESSAGE(10100U, (unsigned)reader.last_byte_ms, "now_ms stored");
 }
 
-/* ------------------------------------------- E1b: §1.3 desync timing --- */
+/* ---------------------------------------------- §1.3 desync timing --- */
 
 /* Flood recovery: an N-byte 0x00 flood (N well above the threshold) then a
  * valid frame — the flood collapses to one resync and the frame decodes

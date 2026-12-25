@@ -1,8 +1,7 @@
-/* test_odom.c — Unity suite for the core odom module (beads arlobot-x85.5.2
- * + arlobot-x85.5.4, E4-i/E4-ii; ADR-0013 decision A6, ADR-0019,
+/* test_odom.c — Unity suite for the core odom module (ADR-0013, ADR-0019,
  * protocol §4.1).
  *
- * Part 1 (E4-i) enforces the ADR-0013 accuracy bound — max absolute error
+ * Part 1 enforces the ADR-0013 accuracy bound — max absolute error
  * <= 5e-7 per component — against libm, which is linked in THIS test binary
  * only (the core stays libm-free):
  *  - dense sweep of [-pi, pi] at 0.0005 rad (half the ADR's 0.001 max step),
@@ -12,7 +11,7 @@
  *  - quadrant monotonicity of the computed sin/cos,
  *  - exact structural properties: odd/even symmetry, NULL-output guards.
  *
- * Part 2 (E4-ii) exercises the fixed-dt (20 ms, B10) integrator against a
+ * Part 2 exercises the fixed-dt (20 ms) integrator against a
  * double + libm ground-truth integration of the same §4.1(4) midpoint
  * model, with the protocol §4.1(5) pose bound (max abs error <= 1e-3 m per
  * x, y and <= 1e-3 rad for theta): the five required case classes
@@ -24,6 +23,8 @@
  *
  * The coefficients deviate from the ADR's 7th-order prescription (9th
  * order) — see odom.h for the proof summary and approval record.
+ *
+ * Plan/decision IDs: A6, B10
  */
 #include <math.h>
 #include <stdint.h>
@@ -41,7 +42,7 @@
 
 static double worst_sin_err;
 static double worst_cos_err;
-static double worst_pose_err; /* E4-ii: worst pose error vs ground truth */
+static double worst_pose_err; /* worst pose error vs ground truth */
 
 /* One bound check: compare arlo_sincos against libm evaluated on the
  * exact float value of theta (the ADR-0013 comparison basis). */
@@ -274,7 +275,7 @@ void test_large_finite_angle(void) {
     TEST_ASSERT_FALSE_MESSAGE(isnan(c) || isinf(c), "cos(-1e6) finite");
 }
 
-/* ==================== Part 2: fixed-dt integrator (E4-ii) ================ */
+/* ==================== Part 2: fixed-dt integrator ======================== */
 
 /* Protocol §4.1(5) pose bound for the circular reference trajectory and
  * every case class: max abs error <= 1e-3 m per x, y and <= 1e-3 rad for
@@ -600,12 +601,15 @@ void test_odom_forward_conversion(void) {
 
 /* ------------------------------------------------ fixed-dt skipped ticks -- */
 
-/* B10 fixed dt: a stall is N zero-count integrations, never one giant
+/* Fixed-dt: a stall is N zero-count integrations, never one giant
  * step. Run A drives 100 ticks; run B drives 50, then receives NO new
  * counts for 7 ticks (the skipped-tick pattern), then the same remaining
  * 50 ticks. B's pose must not move at all during the stall (no giant
  * step), and the final poses must be bit-identical: N skipped ticks are
- * exactly N zero-count ticks. */
+ * exactly N zero-count ticks.
+ *
+ * Plan/decision IDs: B10
+ */
 void test_odom_skipped_ticks(void) {
     arlo_odom_t a;
     arlo_odom_t b;

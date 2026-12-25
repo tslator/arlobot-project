@@ -1,6 +1,6 @@
-/* test_wdt.c — Unity suite for the sim WDT monitor (bead arlobot-v71.1.3,
- * S1-iii): feeding prevents expiry; a silent loop expires exactly once and
- * fires the callback; restart clears the latch.
+/* test_wdt.c — Unity suite for the sim WDT monitor: feeding prevents
+ * expiry; a silent loop expires exactly once and fires the callback;
+ * restart clears the latch.
  */
 #define _POSIX_C_SOURCE 200809L
 
@@ -15,11 +15,16 @@
 
 static volatile int g_cb_count;
 
+/* Sleeps ms milliseconds via nanosleep; used to advance past a watchdog
+ * timeout window. Touches no test state. */
 static void sleep_ms(uint32_t ms) {
     struct timespec ts = {(time_t)(ms / 1000U), (long)(ms % 1000U) * 1000000L};
     nanosleep(&ts, NULL);
 }
 
+/* Watchdog expiry callback: increments g_cb_count so tests can count
+ * firings. Runs on the monitor thread (see wdt.h), so it touches only the
+ * one volatile counter. */
 static void expiry_cb(void *user) {
     (void)user;
     g_cb_count++;

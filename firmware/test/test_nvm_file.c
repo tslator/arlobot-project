@@ -1,7 +1,6 @@
-/* test_nvm_file.c — Unity suite for the sim file-NVRAM adapter (bead
- * arlobot-v71.1.2, S1-ii): the nvram-blob-v0 §9 file policy (T15) plus
- * row read/write/erase semantics, bounds, and the ports/nvm.h global
- * delegation.
+/* test_nvm_file.c — Unity suite for the sim file-NVRAM adapter: the
+ * nvram-blob-v0 §9 file policy (T15) plus row read/write/erase
+ * semantics, bounds, and the ports/nvm.h global delegation.
  */
 #define _POSIX_C_SOURCE 200809L
 
@@ -48,12 +47,15 @@ static void plant_file(const char *path, long size, uint8_t fill) {
     fclose(f);
 }
 
+/* Returns the file's size in bytes; fails the test if stat fails. */
 static long file_size(const char *path) {
     struct stat st;
     TEST_ASSERT_EQUAL_INT_MESSAGE(0, stat(path, &st), "stat failed");
     return (long)st.st_size;
 }
 
+/* Fills buf[0..len) with a deterministic pattern (seed + 7 per byte) so
+ * offset and byte-swap bugs show up as mismatches. */
 static void fill_pattern(uint8_t *buf, size_t len, uint8_t seed) {
     for (size_t i = 0; i < len; i++) {
         buf[i] = (uint8_t)(seed + i * 7U);

@@ -1,25 +1,28 @@
-/* test_caltab.c — Unity suite for the cal table module (bead
- * arlobot-x85.4.3.2, E3c-ii; protocol §6 + B4 amendment, cal-capture §2).
+/* test_caltab.c — Unity suite for the cal table module (protocol §6 +
+ * the calibration pwm-domain amendment, cal-capture §2).
  *
- * Covers the mirror-reverse lookup (cal-capture §2 + B4): symmetry for
+ * Covers the mirror-reverse lookup (cal-capture §2): symmetry for
  * every magnitude incl. zero and the curve extremes (pwm(+m) + pwm(-m) =
  * 3000), exact interpolated points, clamping beyond the curve ends, the
  * monotonic forward/reverse sweeps, the single-point degenerate table, and
  * the n = 0 identity fallback (§6).
  *
- * Covers the CAL_WRITE_TABLE validator (§6 + B4): valid tables accepted
+ * Covers the CAL_WRITE_TABLE validator (§6): valid tables accepted
  * (incl. the [1500, 2000] domain boundaries and the n = 0 identity
- * payload), sub-1500 pwm points rejected (the B4 rule), pwm above 2000
- * rejected, non-monotonic pwm rejected, cps outside [0, 8000] rejected,
- * table_crc mismatch rejected, n > 16 rejected, NULL rejected — and the
- * golden codec vector's pre-B4 table (pwm from 1000) rejected by the B4
- * domain even though its CRC is valid.
+ * payload), sub-1500 pwm points rejected (the pwm-domain rule), pwm
+ * above 2000 rejected, non-monotonic pwm rejected, cps outside [0, 8000]
+ * rejected, table_crc mismatch rejected, n > 16 rejected, NULL rejected —
+ * and the golden codec vector's legacy table (pwm from 1000, predating
+ * the domain rule) rejected even though its CRC is valid.
  *
  * Covers the session.c wiring: a valid CAL_WRITE_TABLE payload falls
  * through to the dispatcher (pending slot occupied, nothing emitted); a
  * decodable-but-invalid payload is NACK(BAD_PAYLOAD) (err 2) inside the
- * session and never occupies the slot; an undecodable body keeps the E2c
- * contract (dispatcher owns it); the pre-HELLO gate still wins.
+ * session and never occupies the slot; an undecodable body stays the
+ * dispatcher's concern (it owns the malformed-body NACK); the pre-HELLO
+ * gate still wins.
+ *
+ * Plan/decision IDs: B4
  */
 #include <stdint.h>
 #include <stdio.h>
@@ -42,6 +45,8 @@ static const int16_t ref_cps[ARLO_CALTAB_MAX_POINTS] = {0,    40,   90,   150, 4
 
 static arlo_caltab_t ref_tab;
 
+/* Loads the reference curve (ref_pwm/ref_cps above) into ref_tab; call
+ * before any lookup test that uses ref_tab. */
 static void load_ref(void) {
     arlo_caltab_load(&ref_tab, REF_N, ref_pwm, ref_cps);
 }
@@ -122,6 +127,9 @@ static const arlo_session_init_t test_id = {TEST_BOARD_ID,
                                             {'c', 'a', 'f', 'e', 'b', 'a', 'b', 'e'},
                                             TEST_BUILD_DATE};
 
+/* Session emit sink: stores each emitted frame's full wire bytes, in
+ * arrival order, into the capture passed as user; count keeps
+ * incrementing past CAP_MAX so overflow is observable, not dropped. */
 static void sink(void *user, const uint8_t *frame, size_t frame_len) {
     capture *c = (capture *)user;
     if (c->count < CAP_MAX && frame_len <= CAP_WIRE_MAX) {
@@ -176,6 +184,8 @@ static void expect_nack(unsigned i, uint8_t ref_id, uint8_t ref_seq, uint8_t err
     TEST_ASSERT_EQUAL_UINT_MESSAGE(err_code, n.err_code, "NACK err_code");
 }
 
+/* Asserts the session holds no pending reply slot; where names the
+ * call site in the failure message. */
 static void expect_no_pending(const char *where) {
     TEST_ASSERT_EQUAL_INT_MESSAGE(0, arlo_session_pending(&session, NULL, NULL), where);
 }
@@ -291,7 +301,7 @@ static void test_load_guards(void) {
 
 static void test_validator_accepts_valid_tables(void) {
     arlo_cal_write_table_fields_t f;
-    /* Asymmetric sides, both inside the B4 domain. */
+    /* Asymmetric sides, both inside the [1500, 2000] domain. */
     build_payload(&f, REF_N, ref_pwm, ref_cps, 3, ref_pwm, ref_cps);
     TEST_ASSERT_EQUAL_INT_MESSAGE(1, arlo_caltab_validate_write_table(&f), "valid table");
     /* Domain boundaries 1500 and 2000 are accepted. */
@@ -316,8 +326,11 @@ static void test_validator_accepts_identity_payload(void) {
     TEST_ASSERT_EQUAL_INT_MESSAGE(1, arlo_caltab_validate_write_table(&f), "identity accepted");
 }
 
-/* B4 core rule: any pwm point below 1500 µs is rejected — on either
- * side, at any index. */
+/* Core pwm-domain rule: any pwm point below 1500 µs is rejected — on
+ * either side, at any index.
+ *
+ * Plan/decision IDs: B4
+ */
 static void test_validator_rejects_sub_1500(void) {
     arlo_cal_write_table_fields_t f;
     build_payload(&f, REF_N, ref_pwm, ref_cps, REF_N, ref_pwm, ref_cps);
@@ -408,8 +421,11 @@ static void test_validator_rejects_bad_n_and_null(void) {
 }
 
 /* The golden codec vector (protocol/vectors/cal_write_table.json) is a
- * pre-B4 table: pwm starts at 1000 with a valid table_crc. The B4
- * validator domain must reject it on the pwm rule alone. */
+ * legacy table: pwm starts at 1000 with a valid table_crc. The validator
+ * domain must reject it on the pwm rule alone.
+ *
+ * Plan/decision IDs: B4
+ */
 static void test_validator_rejects_golden_pre_b4_table(void) {
     arlo_cal_write_table_fields_t f;
     static const int16_t p_l[16] = {1000, 1066, 1133, 1200, 1266, 1333, 1400, 1466,
@@ -422,7 +438,8 @@ static void test_validator_rejects_golden_pre_b4_table(void) {
                                     3840, 4320, 4800, 5280, 5760, 6240, 6720, 7200};
     build_payload(&f, 16, p_l, c_l, 16, p_r, c_r);
     TEST_ASSERT_EQUAL_UINT_MESSAGE(26377U, f.table_crc, "golden CRC reproduced");
-    TEST_ASSERT_EQUAL_INT_MESSAGE(0, arlo_caltab_validate_write_table(&f), "pre-B4 table rejected");
+    TEST_ASSERT_EQUAL_INT_MESSAGE(0, arlo_caltab_validate_write_table(&f),
+                                  "legacy pre-domain table rejected");
 }
 
 /* --------------------------------------------------- session wiring ----- */
@@ -456,7 +473,7 @@ static void test_session_rejects_invalid_table(void) {
     size_t n;
     session_hello();
     build_payload(&f, REF_N, ref_pwm, ref_cps, REF_N, ref_pwm, ref_cps);
-    f.pwm_l_us[0] = 1499; /* sub-1500: B4 rejection */
+    f.pwm_l_us[0] = 1499; /* sub-1500: domain rejection */
     n = encode_payload(&f, body, sizeof body);
     TEST_ASSERT_EQUAL_INT_MESSAGE(
         ARLO_SESSION_HANDLED,
@@ -483,9 +500,9 @@ static void test_session_rejects_bad_crc_table(void) {
     expect_nack(0, ARLO_MSG_CAL_WRITE_TABLE, 0x44, ARLO_NACK_BAD_PAYLOAD);
 }
 
-/* An undecodable body keeps the E2c contract: the session does not
- * inspect dispatcher payloads it cannot parse — the dispatcher owns the
- * malformed-body NACK. */
+/* An undecodable body keeps the dispatcher-ownership contract: the
+ * session does not inspect dispatcher payloads it cannot parse — the
+ * dispatcher owns the malformed-body NACK. */
 static void test_session_undecodable_body_passthrough(void) {
     session_hello();
     TEST_ASSERT_EQUAL_INT_MESSAGE(

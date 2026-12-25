@@ -1,5 +1,4 @@
-/* test_vectors.c — C replay of the protocol/vectors golden corpus (bead
- * workspace-x85.1.2, plan §7 C1b).
+/* test_vectors.c — C replay of the protocol/vectors golden corpus.
  *
  * For every golden vector (the per-message files listed by index.json, plus
  * the envelope_edge.json groups):
@@ -21,6 +20,8 @@
  *
  * The vectors directory is injected as ARLO_VECTORS_DIR by
  * firmware/CMakeLists.txt.
+ *
+ * Plan/decision IDs: C1b
  */
 #include <stddef.h>
 #include <stdint.h>

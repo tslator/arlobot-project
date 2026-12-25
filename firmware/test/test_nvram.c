@@ -1,5 +1,5 @@
 /* test_nvram.c — Unity tests for the NVRAM blob core (nvram-blob-v0 §12
- * T1-T13/T15/T17; bead arlobot-dvz.1, N1).
+ * T1-T13/T15/T17).
  *
  * The rig runs the blob core over the sim file adapter (adapters/sim/
  * nvm_file.c) through an injected arlo_nvm_ops_t, so torn writes (T7),
@@ -7,10 +7,12 @@
  * in the write hook without touching the adapter's §9 file policy. A
  * reboot is modelled by re-initialising the core over the same file.
  *
- * The message-level half (bead arlobot-dvz.2, N2) mirrors the sim
+ * The message-level half mirrors the sim
  * adapter's CFG_SAVE/CFG_LOAD frame contract (magic gate + §10 ACK/NACK
  * mapping) for T10's mid-save retry and the T12 matrix; the full binary
  * path runs over TCP in test/sim_smoke.py.
+ *
+ * Plan/decision IDs: N1, N2
  */
 #include <sys/stat.h>
 #include <unistd.h>
@@ -285,6 +287,9 @@ typedef struct {
 
 static sink_t g_sink;
 
+/* Modectl emit sink: keeps the last emitted frame (wire bytes + length)
+ * and counts every emission, so tests can assert "exactly one reply" and
+ * then decode it via reply_decode. */
 static void sink_cb(void *user, const uint8_t *frame, size_t frame_len) {
     sink_t *s = (sink_t *)user;
     if (frame_len <= sizeof s->frame) {
@@ -306,6 +311,9 @@ static uint8_t reply_decode(uint8_t *body, size_t body_cap, size_t *body_len_out
     return msg_id;
 }
 
+/* Drive one SET_MODE(mode) through modectl (seq 7) and assert it was
+ * consumed and produced exactly one reply of want_msg (resetting g_sink
+ * first). */
 static void modectl_set_mode_expect(arlo_modectl_t *m, uint8_t mode, uint8_t want_msg) {
     g_sink.count = 0;
     arlo_modectl_result_t res = arlo_modectl_command(m, ARLO_MSG_SET_MODE, 7, &mode, 1);
@@ -795,7 +803,7 @@ void test_t12_cfg_load_matrix(void) {
     TEST_ASSERT_EQUAL_FLOAT(-7.0f, live.values[0]);
 }
 
-/* ---- Message-level CFG_* dispatcher contract (bead arlobot-dvz.2, N2) ---
+/* ---- Message-level CFG_* dispatcher contract ----------------------------
  * The CFG_SAVE/CFG_LOAD branch of adapters/sim/main.c handle_config_frame,
  * mirrored here as in the T11 integration half above: magic-gated decode
  * → blob-core commit/load → exactly one ACK/NACK per the nvram §10
@@ -803,7 +811,10 @@ void test_t12_cfg_load_matrix(void) {
  * NACK(NVM_ERROR), BUSY → NACK(BUSY)). The full binary path over TCP is
  * exercised by test/sim_smoke.py; this section pins the frame-level
  * mapping — including the T10 mid-save retry, which the sim's synchronous
- * commit can never expose on the wire (window-1 + serial dispatch). */
+ * commit can never expose on the wire (window-1 + serial dispatch).
+ *
+ * Plan/decision IDs: N2
+ */
 
 static arlo_config_t g_live_cfg; /* the dispatcher's "live store" (g_cfg) */
 static struct {

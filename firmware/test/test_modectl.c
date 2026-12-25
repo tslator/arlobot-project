@@ -1,5 +1,5 @@
-/* test_modectl.c — Unity suite for the core mode FSM module (bead
- * workspace-x85.4.1, protocol §5.2/§5.3, safety-v0 §3/§8).
+/* test_modectl.c — Unity suite for the core mode FSM module (protocol
+ * §5.2/§5.3, safety-v0 §3/§8).
  *
  * Covers the full §5.2 transition matrix (IDLE->PID, IDLE->RAW,
  * PID/RAW->IDLE, idempotent same-mode SET_MODE, the rejected direct
@@ -15,22 +15,25 @@
  * classification of System/Config/Calibration ids, force-IDLE semantics,
  * the tick(now_ms) entry point, and null-argument safety.
  *
- * E3b (bead workspace-x85.4.2) adds the RAW two-step arm + watchdog +
- * settle-hold cases encoding sim cases S2/S12/S13 (safety-v0 §9):
+ * The RAW two-step arm + watchdog +
+ * settle-hold cases encode the sim cases (safety-v0 §9):
  * arm-then-energize, watchdog expiry at the 200 ms boundary (exactly-once
  * IDLE transition), liveness refresh by RAW_MOTOR/PING, post-expiry
  * RAW_MOTOR rejection + RAW re-entry, the malformed-PING case (a garbage
  * body does not feed the watchdog), and the 500 ms settle hold that
- * blocks then releases off-center PWM. Sim-level execution of S2/S12/S13
+ * blocks then releases off-center PWM. Sim-level execution of these cases
  * is deferred to the Z1 slice gate.
  *
- * E3c-i (bead workspace-x85.4.3.1) adds the PID CMD_VEL 2 s timeout +
- * ramp-to-zero stub cases encoding sim case S1 (§3.2 PID timeout row,
+ * The PID CMD_VEL 2 s timeout +
+ * ramp-to-zero stub cases encode the sim case (§3.2 PID timeout row,
  * §5.2 PID bullet): expiry at the 2000 ms boundary ramps through the
  * injectable limiter stub and auto-exits to IDLE exactly once, CMD_VEL
  * refreshes the timer, no timeout runs in IDLE/RAW or before the first
  * CMD_VEL, a CMD_VEL during the ramp cancels and re-arms, and the
  * no-callback default exits on the spot.
+ *
+ * Spec scenario IDs: S1, S2, S12, S13
+ * Plan/decision IDs: B2
  */
 #include <stdint.h>
 #include <stdio.h>
@@ -58,6 +61,7 @@ static capture cap;
 static char evt[32];
 static unsigned evt_n;
 
+/* Appends an event char to the evt log above (dropped once full). */
 static void evt_push(char c) {
     if (evt_n + 1U < sizeof evt) {
         evt[evt_n++] = c;
@@ -65,6 +69,9 @@ static void evt_push(char c) {
     }
 }
 
+/* Modectl emit sink: stores each emitted frame's full wire bytes in
+ * arrival order (count keeps growing past CAP_MAX so overflow is
+ * observable) and logs 'A' for ACK-then-act order checks. */
 static void sink(void *user, const uint8_t *frame, size_t frame_len) {
     capture *c = (capture *)user;
     evt_push('A');
@@ -76,18 +83,20 @@ static void sink(void *user, const uint8_t *frame, size_t frame_len) {
     c->count++;
 }
 
+/* Mode entry hook: logs the entered mode ('P' PID, 'R' RAW, 'i' other). */
 static void hook_entry(void *user, uint8_t mode) {
     (void)user;
     evt_push(mode == ARLO_MODE_PID ? 'P' : (mode == ARLO_MODE_RAW ? 'R' : 'i'));
 }
 
+/* Mode exit hook: logs 'x' regardless of the mode left. */
 static void hook_exit(void *user, uint8_t mode) {
     (void)user;
     (void)mode;
     evt_push('x');
 }
 
-/* Injectable accel-limiter stub (E3c-i): counts calls and reports the
+/* Injectable accel-limiter stub: counts calls and reports the
  * ramp complete once ramp_calls exceeds ramp_holdoff (0 = completes on
  * the first call). */
 static unsigned ramp_calls;
@@ -133,6 +142,7 @@ static void expect_msg(unsigned i, uint8_t msg_id, uint8_t *body, size_t body_ca
     }
 }
 
+/* Decode captured frame #i as an ACK and assert its ref_id/ref_seq. */
 static void expect_ack(unsigned i, uint8_t ref_id, uint8_t ref_seq) {
     uint8_t body[ARLO_FRAME_MAX_BODY_BYTES];
     arlo_ack_fields_t a;
@@ -144,6 +154,8 @@ static void expect_ack(unsigned i, uint8_t ref_id, uint8_t ref_seq) {
     TEST_ASSERT_EQUAL_UINT_MESSAGE(ref_seq, a.ref_seq, "ACK ref_seq");
 }
 
+/* Decode captured frame #i as a NACK and assert its ref_id/ref_seq/
+ * err_code. */
 static void expect_nack(unsigned i, uint8_t ref_id, uint8_t ref_seq, uint8_t err_code) {
     uint8_t body[ARLO_FRAME_MAX_BODY_BYTES];
     arlo_nack_fields_t n;
@@ -161,6 +173,8 @@ static void expect_single(const char *what) {
     TEST_ASSERT_EQUAL_UINT_MESSAGE(1, cap.count, what);
 }
 
+/* Asserts the FSM sits in IDLE with the safe outputs: relay off, PWM at
+ * center. where names the call site. */
 static void expect_idle_outputs(const char *where) {
     TEST_ASSERT_EQUAL_UINT_MESSAGE(ARLO_MODE_IDLE, mc.mode, where);
     TEST_ASSERT_EQUAL_UINT_MESSAGE(0, mc.relay_on, "relay off in IDLE");
@@ -183,10 +197,12 @@ static arlo_modectl_result_t send_set_mode_raw(const uint8_t *body, size_t len, 
     return arlo_modectl_command(&mc, ARLO_MSG_SET_MODE, seq, body, len);
 }
 
+/* Send ESTOP (empty body) with seq and return the module result. */
 static arlo_modectl_result_t send_estop(uint8_t seq) {
     return arlo_modectl_command(&mc, ARLO_MSG_ESTOP, seq, NULL, 0);
 }
 
+/* Send ESTOP_CLEAR(magic) with seq and return the module result. */
 static arlo_modectl_result_t send_estop_clear(uint32_t magic, uint8_t seq) {
     arlo_estop_clear_fields_t f;
     uint8_t body[ARLO_ESTOP_CLEAR_BODY_BYTES];
@@ -197,6 +213,7 @@ static arlo_modectl_result_t send_estop_clear(uint32_t magic, uint8_t seq) {
     return arlo_modectl_command(&mc, ARLO_MSG_ESTOP_CLEAR, seq, body, n);
 }
 
+/* Send CMD_VEL(v, w) with seq and return the module result. */
 static arlo_modectl_result_t send_cmd_vel(float v, float w, uint8_t seq) {
     arlo_cmd_vel_fields_t f;
     uint8_t body[ARLO_CMD_VEL_BODY_BYTES];
@@ -216,7 +233,8 @@ static void enter_mode(uint8_t mode) {
     TEST_ASSERT_EQUAL_UINT_MESSAGE(mode, mc.mode, "mode entered");
 }
 
-/* Put the FSM into PID or RAW (via SET_MODE) for ESTOP-from-mode cases. */
+/* Latch ESTOP through the command path (seq 20, asserts the ACK),
+ * resetting the capture and event log first so the case starts clean. */
 static void latch_estop_via_command(void) {
     memset(&cap, 0, sizeof cap);
     evt_n = 0;
@@ -577,8 +595,8 @@ static void test_estop_clear_in_active_mode(void) {
      * it never changes the mode or the relay (safety-v0 §8: release does
      * not imply intent to move). */
     enter_mode(ARLO_MODE_PID);
-    /* Simulate the latched state while driving (setter stands in for the
-     * real source until the wiring beads). */
+    /* Simulate the latched state while driving (the setter stands in for
+     * the real source until that wiring lands). */
     arlo_modectl_set_estop_latched(&mc, 1);
     memset(&cap, 0, sizeof cap);
     TEST_ASSERT_EQUAL_INT_MESSAGE(ARLO_MODECTL_CONSUMED,
@@ -613,7 +631,7 @@ static void test_cmd_vel_gating(void) {
     expect_single("one response");
     expect_ack(0, ARLO_MSG_CMD_VEL, 101);
 
-    /* Malformed body in PID: BAD_PAYLOAD (E3c adds the NaN/inf guard). */
+    /* Malformed body in PID: BAD_PAYLOAD (incl. the NaN/inf guard). */
     memset(&cap, 0, sizeof cap);
     r = arlo_modectl_command(&mc, ARLO_MSG_CMD_VEL, 102, NULL, 0);
     TEST_ASSERT_EQUAL_INT_MESSAGE(ARLO_MODECTL_REJECTED, r, "short body");
@@ -652,7 +670,7 @@ static void test_odom_enc_clear_in_active(void) {
 static void test_not_control_classes(void) {
     /* System/Config/Calibration ids are NOT_CONTROL in every mode:
      * modectl emits nothing and changes nothing (IDLE accepts
-     * System/Config per §5.2; RAW_MOTOR is the session's, B2). */
+     * System/Config per §5.2; RAW_MOTOR is the session's). */
     const uint8_t ids[] = {ARLO_MSG_HELLO,         ARLO_MSG_PING,      ARLO_MSG_RESET,
                            ARLO_MSG_CFG_GET,       ARLO_MSG_CFG_SET,   ARLO_MSG_CFG_SAVE,
                            ARLO_MSG_CAL_GET_TABLE, ARLO_MSG_RAW_MOTOR, ARLO_MSG_FAULT_GET};
@@ -696,8 +714,8 @@ static void test_force_idle(void) {
 }
 
 static void test_tick_records_clock(void) {
-    /* tick(now_ms) is the E3b/E3c watchdog/timeout entry point; this
-     * bead records the clock and changes nothing else. */
+    /* tick(now_ms) is the watchdog/timeout entry point; this
+     * case records the clock and changes nothing else. */
     enter_mode(ARLO_MODE_PID);
     memset(&cap, 0, sizeof cap);
     evt_n = 0;
@@ -712,12 +730,15 @@ static void test_tick_records_clock(void) {
     TEST_ASSERT_EQUAL_UINT_MESSAGE(7U, mc.last_tick_ms, "wrapped clock stored");
 }
 
-/* ---- E3b: RAW two-step arm + watchdog + settle hold (S2/S12/S13) ----- */
+/* ---- RAW two-step arm + watchdog + settle hold ------------------------
+ *
+ * Spec scenario IDs: S2, S12, S13
+ */
 
 static void test_s2_raw_arm_then_energize(void) {
     /* §5.2 two-step arm: SET_MODE(RAW) only arms; the motors energize on
      * the first RAW_MOTOR with nonzero PWM. Zero PWM feeds the watchdog
-     * but leaves the sub-state armed. RAW_MOTOR is never answered (B2). */
+     * but leaves the sub-state armed. RAW_MOTOR is never answered. */
     arlo_modectl_set_mode_hooks(&mc, hook_entry, NULL, hook_exit, NULL);
     arlo_modectl_tick(&mc, 1000U);
     enter_mode(ARLO_MODE_RAW);
@@ -729,7 +750,7 @@ static void test_s2_raw_arm_then_energize(void) {
 
     memset(&cap, 0, sizeof cap);
     TEST_ASSERT_EQUAL_INT_MESSAGE(ARLO_MODECTL_RAW_MOTOR, send_raw_motor(0, 0, 5), "zero PWM");
-    TEST_ASSERT_EQUAL_UINT_MESSAGE(0, cap.count, "RAW_MOTOR is never answered (B2)");
+    TEST_ASSERT_EQUAL_UINT_MESSAGE(0, cap.count, "RAW_MOTOR is never answered");
     TEST_ASSERT_EQUAL_UINT_MESSAGE(1, mc.raw_armed, "zero PWM keeps the sub-state armed");
     TEST_ASSERT_EQUAL_UINT_MESSAGE(0, mc.raw_energized, "zero PWM does not energize");
 
@@ -744,7 +765,7 @@ static void test_s2_raw_arm_then_energize(void) {
     TEST_ASSERT_EQUAL_INT_MESSAGE(0, mc.pwm_r_us, "no off-center output yet");
 
     /* Leaving RAW clears the sub-state; outside RAW the dispatcher owns
-     * RAW_MOTOR again (the session's liveness accounting, B2). */
+     * RAW_MOTOR again (the session's liveness accounting). */
     memset(&cap, 0, sizeof cap);
     TEST_ASSERT_EQUAL_INT_MESSAGE(ARLO_MODECTL_CONSUMED, send_set_mode(ARLO_MODE_IDLE, 7),
                                   "back to IDLE");
@@ -758,8 +779,11 @@ static void test_s2_raw_arm_then_energize(void) {
 }
 
 static void test_s2_raw_watchdog_expiry(void) {
-    /* S2: 200 ms without RAW_MOTOR/PING while armed or energized → zero
-     * motors → IDLE, exactly once, observable via raw_expired. */
+    /* 200 ms without RAW_MOTOR/PING while armed or energized → zero
+     * motors → IDLE, exactly once, observable via raw_expired.
+     *
+     * Spec scenario IDs: S2
+     */
     arlo_modectl_set_mode_hooks(&mc, hook_entry, NULL, hook_exit, NULL);
     arlo_modectl_tick(&mc, 0U);
     enter_mode(ARLO_MODE_RAW);
@@ -858,9 +882,12 @@ static void test_s2_raw_ping_malformed_no_refresh(void) {
 }
 
 static void test_s2_raw_late_motor_rejected(void) {
-    /* S2 second half: any RAW_MOTOR after watchdog expiry is rejected
-     * (silently — B2 exempts it from ACK scope) until RAW is re-entered;
-     * re-entry clears the expiry and re-arms. */
+    /* Second half: any RAW_MOTOR after watchdog expiry is rejected
+     * (silently — it is exempt from ACK scope) until RAW is re-entered;
+     * re-entry clears the expiry and re-arms.
+     *
+     * Spec scenario IDs: S2
+     */
     arlo_modectl_tick(&mc, 0U);
     enter_mode(ARLO_MODE_RAW);
     TEST_ASSERT_EQUAL_INT(ARLO_MODECTL_RAW_MOTOR, send_raw_motor(150, -150, 12));
@@ -888,10 +915,13 @@ static void test_s2_raw_late_motor_rejected(void) {
 }
 
 static void test_s13_settle_hold_blocks_then_releases(void) {
-    /* S13: relay-on -> immediate off-center RAW_MOTOR: the output is
+    /* Relay-on -> immediate off-center RAW_MOTOR: the output is
      * held at the 1500 us center for the 500 ms settle window, then the
      * remembered request is applied. Afterwards RAW_MOTOR applies
-     * immediately. */
+     * immediately.
+     *
+     * Spec scenario IDs: S13
+     */
     arlo_modectl_tick(&mc, 0U);
     enter_mode(ARLO_MODE_RAW);
     TEST_ASSERT_EQUAL_UINT_MESSAGE(1, mc.settle_hold, "settle hold starts at relay-on");
@@ -937,9 +967,12 @@ static void test_s13_settle_hold_blocks_then_releases(void) {
 }
 
 static void test_s12_estop_raw_pre_arm(void) {
-    /* S12: ESTOP during the RAW pre-arm window (armed, not energized):
+    /* ESTOP during the RAW pre-arm window (armed, not energized):
      * latches, drops to IDLE, clears the sub-state; the latch blocks
-     * re-entry until ESTOP_CLEAR releases it, then RAW re-arms. */
+     * re-entry until ESTOP_CLEAR releases it, then RAW re-arms.
+     *
+     * Spec scenario IDs: S12
+     */
     arlo_modectl_tick(&mc, 0U);
     enter_mode(ARLO_MODE_RAW);
     TEST_ASSERT_EQUAL_UINT_MESSAGE(1, mc.raw_armed, "pre-arm: armed");
@@ -950,7 +983,7 @@ static void test_s12_estop_raw_pre_arm(void) {
     TEST_ASSERT_EQUAL_UINT_MESSAGE(0, mc.raw_armed, "sub-state cleared by ESTOP");
     TEST_ASSERT_EQUAL_UINT_MESSAGE(0, mc.settle_hold, "settle bookkeeping cleared");
 
-    /* Mode entry blocked while latched (S12). */
+    /* Mode entry blocked while latched. */
     memset(&cap, 0, sizeof cap);
     TEST_ASSERT_EQUAL_INT_MESSAGE(ARLO_MODECTL_REJECTED, send_set_mode(ARLO_MODE_RAW, 30),
                                   "re-entry blocked while latched");
@@ -966,8 +999,9 @@ static void test_s12_estop_raw_pre_arm(void) {
 }
 
 static void test_raw_malformed_dropped(void) {
-    /* A malformed RAW_MOTOR body in RAW is dropped silently (B2 exempts
-     * it from ACK scope): no response, no liveness refresh, no energize. */
+    /* A malformed RAW_MOTOR body in RAW is dropped silently (it is
+     * exempt from ACK scope): no response, no liveness refresh, no
+     * energize. */
     arlo_modectl_tick(&mc, 0U);
     enter_mode(ARLO_MODE_RAW);
     memset(&cap, 0, sizeof cap);
@@ -984,7 +1018,10 @@ static void test_raw_malformed_dropped(void) {
                                    "malformed frame did not feed the watchdog");
 }
 
-/* ---- E3c-i: PID CMD_VEL 2 s timeout + ramp-to-zero stub (S1) ----------- */
+/* ---- PID CMD_VEL 2 s timeout + ramp-to-zero stub ----------------------
+ *
+ * Spec scenario IDs: S1
+ */
 
 /* Arm the PID timeout: tick to t (stamps the clock), enter PID, and
  * send one accepted CMD_VEL; resets the capture/event log. */
@@ -1002,9 +1039,12 @@ static void arm_pid_timeout(uint32_t t) {
 }
 
 static void test_e3c_pid_timeout_ramp_then_idle(void) {
-    /* S1: 2 s without CMD_VEL in PID → ramp to zero through the limiter
+    /* 2 s without CMD_VEL in PID → ramp to zero through the limiter
      * stub → auto-exit to IDLE through the exit hook, exactly once,
-     * emitting nothing. */
+     * emitting nothing.
+     *
+     * Spec scenario IDs: S1
+     */
     arlo_modectl_set_mode_hooks(&mc, hook_entry, NULL, hook_exit, NULL);
     arlo_modectl_set_ramp_to_zero(&mc, ramp_stub, NULL);
     ramp_holdoff = 2U; /* stub: two ramping ticks, completes on the third */

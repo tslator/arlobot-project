@@ -1,6 +1,5 @@
-/* test_pid.c — Unity suite for the core PID + accel limiter module (bead
- * arlobot-x85.5.5, E4-iii; protocol §5.2 PID bullet, §7 pid.* and lim.*
- * keys, repo-plan §7 E4 / B10).
+/* test_pid.c — Unity suite for the core PID + accel limiter module
+ * (protocol §5.2 PID bullet, §7 pid.* and lim.* keys).
  *
  * Case classes (acceptance criteria):
  *  - §7 gain config applied live (CFG_SET semantics): set_params takes
@@ -17,13 +16,15 @@
  *  - Anti-windup: the integral contribution is clamped to the +-500 us
  *    full actuator offset (documented in pid.h), bounding the unwind
  *    after a long saturated error to PWM_MAX/(ki*|err|*dt) ticks.
- *  - B10 tick-based stall (sim CFG_SAVE during PID driving): a wall-clock
+ *  - Tick-based stall (sim CFG_SAVE during PID driving): a wall-clock
  *    stall with no calls is indistinguishable from a gap in the call
  *    sequence — the post-stall step is exactly one tick's worth for both
  *    the PID/limiter and the odom integrator (bit-identical to the
  *    uninterrupted run), never a giant jump.
  *  - Live lim.* updates (target re-clamp, smooth ramp down), ramp
  *    cancellation by a fresh CMD_VEL, reset semantics, null safety.
+ *
+ * Plan/decision IDs: B10
  */
 #include <stdint.h>
 #include <stdio.h>
@@ -65,6 +66,7 @@ static const arlo_pid_limits_t limits_instant = {
 
 static arlo_pid_t p;
 
+/* Local float absolute value (keeps the suite free of libm calls). */
 static float afabs(float x) {
     return x < 0.0f ? -x : x;
 }
@@ -162,7 +164,7 @@ static void test_gains_applied_live(void) {
                                      "one ki*err*dt step per tick");
 }
 
-/* ---- per-sample ramp bounds (B10: lim.accel / lim.accel_w per 20 ms) ----- */
+/* ---- per-sample ramp bounds (lim.accel / lim.accel_w per 20 ms) --------- */
 
 static void test_ramp_rate_bounds(void) {
     unsigned i;
@@ -231,10 +233,11 @@ static void test_anti_windup(void) {
      * it, exactly the full actuator offset. */
     TEST_ASSERT_EQUAL_FLOAT_MESSAGE(ARLO_PID_PWM_MAX_US, p.left.i_term, "clamped at +500");
     TEST_ASSERT_EQUAL_FLOAT_MESSAGE(ARLO_PID_PWM_MAX_US, p.left.out_us, "output at +500");
-    /* Error reversal: the bounded integral unwinds at 2 us/tick and the
-     * output returns to the error sign after PWM_MAX/(ki*|err|*dt) = 250
-     * ticks — the documented anti-windup recovery bound, not the 400+
-     * ticks an unclamped 800 us integral would need. */
+    /* Error reversal: the bounded integral unwinds at 2 us/tick and
+     * reaches zero after PWM_MAX/(ki*|err|*dt) = 250 ticks — the
+     * documented anti-windup recovery bound, not the 400+ ticks an
+     * unclamped 800 us integral would need. The output is zero at tick
+     * 250 and first strictly negative at tick 251. */
     arlo_pid_set_target(&p, -1.0f, 0.0f);
     for (i = 1; i <= 251; i++) {
         arlo_pid_update(&p, 0.0f, 0.0f);
@@ -293,10 +296,15 @@ static void test_ramp_to_zero_bounds(void) {
     }
 }
 
-/* ---- the real limiter behind the modectl ramp-to-zero seam (S1) ---------- */
+/* ---- the real limiter behind the modectl ramp-to-zero seam ------------
+ *
+ * Spec scenario IDs: S1
+ */
 
 static arlo_modectl_t mc;
 
+/* Drive modectl through an encoded SET_MODE(PID) command (seq 10) — the
+ * realistic entry path into PID mode. */
 static arlo_modectl_result_t mc_set_mode_pid(void) {
     arlo_set_mode_fields_t f;
     uint8_t body[ARLO_SET_MODE_BODY_BYTES];
@@ -307,6 +315,8 @@ static arlo_modectl_result_t mc_set_mode_pid(void) {
     return arlo_modectl_command(&mc, ARLO_MSG_SET_MODE, 10U, body, n);
 }
 
+/* Drive modectl through an encoded CMD_VEL command (seq 11) — the
+ * realistic entry path that starts the limiter ramping. */
 static arlo_modectl_result_t mc_cmd_vel(float v, float w) {
     arlo_cmd_vel_fields_t f;
     uint8_t body[ARLO_CMD_VEL_BODY_BYTES];
@@ -321,7 +331,7 @@ static arlo_modectl_result_t mc_cmd_vel(float v, float w) {
 static void test_modectl_seam_timeout_ramps_real_limiter(void) {
     /* Compile-time contract: the adapter has exactly the
      * arlo_modectl_ramp_fn signature, so the integrator binds it
-     * directly — this replaces the E3c-i stub with the real limiter. */
+     * directly — the real limiter replaces the earlier stub. */
     arlo_modectl_ramp_fn fn = arlo_pid_modectl_ramp_fn;
     (void)fn;
     arlo_modectl_init(&mc, NULL, NULL); /* pure state machine */
@@ -388,15 +398,18 @@ static void test_modectl_seam_timeout_ramps_real_limiter(void) {
     TEST_ASSERT_EQUAL_FLOAT_MESSAGE(limits_def.v_max, p.limits.v_max, "reset keeps limits");
 }
 
-/* ---- B10 stall: CFG_SAVE during PID driving (tick-based) ------------------ */
+/* ---- CFG_SAVE stall during PID driving (tick-based) ---------------------- */
 
 /* A wall-clock stall (a 120-200 ms NVRAM CFG_SAVE commit) means the 50 Hz
- * task is not called for those ticks; per the frozen E4-ii skipped-tick
+ * task is not called for those ticks; per the frozen skipped-tick
  * convention a skipped tick is a zero-count tick, so the call sequence
  * simply has a gap. Both modules read no clock, so the stalled run must
  * be bit-identical to the uninterrupted run at the same call count:
  * every post-stall step is exactly one tick's worth — never a giant
- * jump in the limiter, the integral, or the odometry pose. */
+ * jump in the limiter, the integral, or the odometry pose.
+ *
+ * Plan/decision IDs: B10
+ */
 static void test_stall_cfg_save_no_jump(void) {
     arlo_pid_t a;
     arlo_pid_t b;
