@@ -19,7 +19,8 @@
  * settle-hold cases encoding sim cases S2/S12/S13 (safety-v0 §9):
  * arm-then-energize, watchdog expiry at the 200 ms boundary (exactly-once
  * IDLE transition), liveness refresh by RAW_MOTOR/PING, post-expiry
- * RAW_MOTOR rejection + RAW re-entry, and the 500 ms settle hold that
+ * RAW_MOTOR rejection + RAW re-entry, the malformed-PING case (a garbage
+ * body does not feed the watchdog), and the 500 ms settle hold that
  * blocks then releases off-center PWM. Sim-level execution of S2/S12/S13
  * is deferred to the Z1 slice gate.
  *
@@ -237,9 +238,21 @@ static arlo_modectl_result_t send_raw_motor(int16_t l_us, int16_t r_us, uint8_t 
 }
 
 /* Send a PING (System class: modectl only refreshes the RAW watchdog
- * timestamp and still reports NOT_CONTROL — the session answers it). */
+ * timestamp and still reports NOT_CONTROL — the session answers it).
+ * PING carries a 4-byte body (§4), so build a valid one. */
 static arlo_modectl_result_t send_ping(uint8_t seq) {
-    return arlo_modectl_command(&mc, ARLO_MSG_PING, seq, NULL, 0);
+    arlo_ping_fields_t f;
+    uint8_t body[ARLO_PING_BODY_BYTES];
+    size_t n = 0;
+    f.t_ms = 1234U;
+    TEST_ASSERT_EQUAL_INT_MESSAGE(ARLO_OK, arlo_ping_encode(&f, body, sizeof body, &n),
+                                  "ping_encode");
+    return arlo_modectl_command(&mc, ARLO_MSG_PING, seq, body, n);
+}
+
+/* Send a PING with a raw (possibly malformed) body. */
+static arlo_modectl_result_t send_ping_raw(const uint8_t *body, size_t len, uint8_t seq) {
+    return arlo_modectl_command(&mc, ARLO_MSG_PING, seq, body, len);
 }
 
 /* ---- tests --------------------------------------------------------------- */
@@ -798,6 +811,52 @@ static void test_s2_raw_watchdog_refresh(void) {
     TEST_ASSERT_EQUAL_UINT_MESSAGE(1, mc.raw_expired, "expiry observable");
 }
 
+static void test_s2_raw_ping_malformed_no_refresh(void) {
+    /* §3.2: only a decodable PING feeds the RAW watchdog. A malformed
+     * PING (wrong body length) must NOT refresh the liveness stamp:
+     * modectl stays silent (the session NACKs it with BAD_PAYLOAD and
+     * owns the single response), and the watchdog still expires 200 ms
+     * from the last valid liveness. */
+    const uint8_t short_body[3] = {0x11, 0x22, 0x33};
+    const uint8_t long_body[5] = {0x11, 0x22, 0x33, 0x44, 0x55};
+    arlo_modectl_set_mode_hooks(&mc, hook_entry, NULL, hook_exit, NULL);
+    arlo_modectl_tick(&mc, 0U);
+    enter_mode(ARLO_MODE_RAW);
+    TEST_ASSERT_EQUAL_INT(ARLO_MODECTL_RAW_MOTOR, send_raw_motor(120, -80, 60));
+    TEST_ASSERT_EQUAL_UINT_MESSAGE(1, mc.raw_energized, "energized");
+
+    /* Valid PING at t=150: the last liveness refresh. */
+    arlo_modectl_tick(&mc, 150U);
+    TEST_ASSERT_EQUAL_INT_MESSAGE(ARLO_MODECTL_NOT_CONTROL, send_ping(61), "valid PING");
+
+    memset(&cap, 0, sizeof cap);
+    evt_n = 0;
+    evt[0] = '\0';
+    /* Garbage PINGs at t=300: NOT_CONTROL, no emission, no refresh. */
+    TEST_ASSERT_EQUAL_INT_MESSAGE(ARLO_MODECTL_NOT_CONTROL, send_ping_raw(NULL, 0, 62),
+                                  "empty PING body");
+    TEST_ASSERT_EQUAL_INT_MESSAGE(ARLO_MODECTL_NOT_CONTROL,
+                                  send_ping_raw(short_body, sizeof short_body, 63),
+                                  "3-byte PING body");
+    TEST_ASSERT_EQUAL_INT_MESSAGE(ARLO_MODECTL_NOT_CONTROL,
+                                  send_ping_raw(long_body, sizeof long_body, 64),
+                                  "5-byte PING body");
+    TEST_ASSERT_EQUAL_UINT_MESSAGE(0, cap.count, "modectl emits nothing (the session NACKs)");
+    TEST_ASSERT_EQUAL_UINT_MESSAGE(ARLO_MODE_RAW, mc.mode, "still RAW at 300 ms");
+    /* The boundary stays 200 ms from the t=150 PING: the garbage PINGs
+     * did not move it. */
+    arlo_modectl_tick(&mc, 349U);
+    TEST_ASSERT_EQUAL_UINT_MESSAGE(ARLO_MODE_RAW, mc.mode, "349 ms: still RAW");
+    TEST_ASSERT_EQUAL_UINT_MESSAGE(0, mc.raw_expired, "349 ms: not expired");
+    arlo_modectl_tick(&mc, 350U);
+    expect_idle_outputs("garbage PINGs did not feed the watchdog");
+    TEST_ASSERT_EQUAL_UINT_MESSAGE(1, mc.raw_expired, "expiry observable");
+    TEST_ASSERT_EQUAL_INT_MESSAGE(0, mc.pwm_l_us, "motors zeroed");
+    TEST_ASSERT_EQUAL_INT_MESSAGE(0, mc.pwm_r_us, "motors zeroed");
+    TEST_ASSERT_EQUAL_STRING_MESSAGE("x", evt, "exit hook fired exactly once");
+    TEST_ASSERT_EQUAL_UINT_MESSAGE(0, cap.count, "auto-exit emits nothing");
+}
+
 static void test_s2_raw_late_motor_rejected(void) {
     /* S2 second half: any RAW_MOTOR after watchdog expiry is rejected
      * (silently — B2 exempts it from ACK scope) until RAW is re-entered;
@@ -1171,6 +1230,7 @@ int main(void) {
     RUN_CASE(test_s2_raw_arm_then_energize);
     RUN_CASE(test_s2_raw_watchdog_expiry);
     RUN_CASE(test_s2_raw_watchdog_refresh);
+    RUN_CASE(test_s2_raw_ping_malformed_no_refresh);
     RUN_CASE(test_s2_raw_late_motor_rejected);
     RUN_CASE(test_s13_settle_hold_blocks_then_releases);
     RUN_CASE(test_s12_estop_raw_pre_arm);

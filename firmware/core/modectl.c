@@ -202,10 +202,15 @@ arlo_modectl_result_t arlo_modectl_command(arlo_modectl_t *m, uint8_t msg_id, ui
         return ARLO_MODECTL_NOT_CONTROL;
     }
     if (msg_id == ARLO_MSG_PING && m->mode == ARLO_MODE_RAW && !m->raw_expired) {
-        /* §3.2: PING feeds the RAW watchdog alongside RAW_MOTOR. PING
-         * itself stays NOT_CONTROL — the session answers it; modectl
-         * only refreshes its liveness stamp (taken from the last tick). */
-        m->raw_last_alive_ms = m->last_tick_ms;
+        /* §3.2: only a decodable PING feeds the RAW watchdog alongside
+         * RAW_MOTOR — a garbage-body PING must not hold the watchdog
+         * off. PING itself stays NOT_CONTROL — the session answers it
+         * (and NACKs malformed payloads); modectl only refreshes its
+         * liveness stamp (taken from the last tick) on a valid body. */
+        arlo_ping_fields_t p;
+        if (arlo_ping_decode(body, body_len, &p) == ARLO_OK) {
+            m->raw_last_alive_ms = m->last_tick_ms;
+        }
     }
     switch (msg_id) {
     case ARLO_MSG_SET_MODE: {
