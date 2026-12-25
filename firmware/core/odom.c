@@ -14,6 +14,11 @@
 #define ARLO_PI_2 1.57079637f   /* 1.5707963705062866 */
 #define ARLO_TWO_PI 6.28318548f /* 6.2831854820251465 */
 
+/* Wrap domain limit (odom.h): 2^27, exactly representable. At and beyond
+ * it a float angle cannot be reduced modulo a full turn (ulp >= 16 >
+ * 2*pi) and iterative subtraction stalls; arlo_wrap_pi returns NaN. */
+#define ARLO_WRAP_MAX 134217728.0f /* 2^27 */
+
 /* Odd minimax polynomial for sin on [0, pi/2], evaluated as
  *     sin(x) ~= x * (1 + x^2*(S3 + x^2*(S5 + x^2*(S7 + x^2*S9)))).
  * Coefficients from a Remez exchange in double precision (equioscillation
@@ -25,17 +30,50 @@
 #define ARLO_SIN_S7 (-0.000198008987f)
 #define ARLO_SIN_S9 2.5904892e-06f
 
-/* Wrap to [-pi, pi] by explicit two-pi subtraction (ADR-0013: no fmod).
- * For |theta| <= 2*pi at most one subtraction runs per side and it is
- * exact (Sterbenz); beyond that the loop still terminates for finite
- * inputs and degrades gracefully by at most ~1 ulp per wrap. Non-finite
- * inputs return NaN (odom.h): t != t is NaN, and a nonzero t with
- * t + t == t is ±Inf (inf + inf == inf, and no finite nonzero float
- * satisfies it) — arithmetic form on purpose, no libm here (A6). Without
- * the guard the ±Inf loop would never terminate. */
+/* NaN without <math.h> (A6): IEEE-754 quiet NaN bit pattern through a
+ * union (type-punning via union is defined; the module already relies on
+ * IEEE-754 float behavior, e.g. the Inf guard below). */
+static float arlo_nan(void) {
+    union {
+        uint32_t u;
+        float f;
+    } v;
+    v.u = 0x7FC00000U;
+    return v.f;
+}
+
+/* Wrap to [-pi, pi] with explicit arithmetic (ADR-0013: no fmod).
+ *
+ * Guards (all return NaN, see odom.h):
+ *  - Non-finite input: t != t is NaN, and a nonzero t with t + t == t is
+ *    ±Inf (inf + inf == inf, and no finite nonzero float satisfies it) —
+ *    arithmetic form on purpose, no libm here (A6). Without the guard the
+ *    ±Inf loop would never terminate.
+ *  - |t| >= 2^27 (ARLO_WRAP_MAX): at 2^27 the float ulp is 16 > 2*pi, so
+ *    the input no longer resolves an angle modulo a full turn, and
+ *    repeated subtraction stalls (t - 2*pi rounds back to t once
+ *    ulp(t) > 2*(2*pi), i.e. for every float above 2^27 + 16). Such
+ *    angles are classified as unusable rather than spun on forever.
+ *
+ * For |t| < 2^27 the reduction is O(1): k = round(t / 2*pi) as an integer
+ * (|k| <= 2.1e7, exactly representable), one multiply-subtract, then at
+ * most a few correction subtractions (the residual is within ~2 turns of
+ * [-pi, pi] because the float rounding of the quotient and product shifts
+ * k by less than 2). For |theta| <= 2*pi, k is in {-1, 0, 1} and the
+ * subtraction is exact (Sterbenz: operands within a factor of two), so
+ * the ADR-0013 accuracy bound is unaffected; beyond 2*pi accuracy
+ * degrades gracefully with the input magnitude (odom.h). */
 static float arlo_wrap_pi(float t) {
     if (t != t || (t != 0.0f && t + t == t)) {
         return t - t; /* NaN - NaN and Inf - Inf are both NaN */
+    }
+    if (t >= ARLO_WRAP_MAX || t <= -ARLO_WRAP_MAX) {
+        return arlo_nan();
+    }
+    {
+        float q = t / ARLO_TWO_PI;
+        int32_t k = (int32_t)(q + (q < 0.0f ? -0.5f : 0.5f));
+        t -= (float)k * ARLO_TWO_PI;
     }
     while (t > ARLO_PI) {
         t -= ARLO_TWO_PI;

@@ -7,7 +7,8 @@
  * be linked into host test binaries that verify the bound below.
  *
  * arlo_sincos(theta, &s, &c) computes sin and cos of a float angle:
- *   1. wrap θ to [-pi, pi] with explicit two-pi subtraction (no fmod),
+ *   1. wrap θ to [-pi, pi] with explicit arithmetic (no fmod): a bounded
+ *      one-step two-pi reduction (see odom.c),
  *   2. fold to [0, pi/2] by symmetry (sin odd, cos even),
  *   3. evaluate an odd minimax polynomial for sin in float; cos comes from
  *      sin(pi/2 - x) with the same polynomial (ADR-0013).
@@ -23,12 +24,19 @@
  *
  * Accuracy (the ADR-0013 bound, enforced by test_odom against libm):
  * max absolute error <= 5e-7 per component for every finite |theta| <=
- * 2*pi. Over that range at most one two-pi subtraction runs and it is
- * exact (Sterbenz: operands within a factor of two), so the bound is the
- * polynomial + float-evaluation error only. Beyond 2*pi the wrap loop
- * still terminates but each subtraction rounds, degrading accuracy
- * gracefully (~1 ulp of the running value per wrap). NaN and ±Inf inputs
- * return NaN (the wrap is guarded against non-finite input).
+ * 2*pi. Over that range the wrap reduces with a single exact subtraction
+ * (Sterbenz: operands within a factor of two), so the bound is the
+ * polynomial + float-evaluation error only. For 2*pi < |theta| < 2^27 the
+ * wrap terminates in bounded (O(1)) time but each reduction step rounds,
+ * degrading accuracy gracefully with the input magnitude (no bound).
+ *
+ * Domain: NaN, ±Inf, and every |theta| >= 2^27 return NaN for both
+ * components. At 2^27 the float ulp is 16 > 2*pi, so such inputs do not
+ * resolve an angle modulo a full turn and no float reduction can recover
+ * one (repeated subtraction provably stalls there); they are classified as
+ * unusable instead of looping. The wrap is therefore guaranteed to
+ * terminate for every input with a hard O(1) bound — safe for the fixed
+ * 20 ms tick.
  */
 /* design: arlobot-protocol-v0 §4.1 */
 #ifndef ARLOBOT_ODOM_H

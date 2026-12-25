@@ -6,7 +6,7 @@
  * only (the core stays libm-free):
  *  - dense sweep of [-pi, pi] at 0.0005 rad (half the ADR's 0.001 max step),
  *  - 100k seeded random angles over [-2pi, 2pi] (exercises the wrap path;
- *    the single two-pi subtraction is exact over this range),
+ *    the two-pi reduction is exact over this range),
  *  - edge cases: exact 0, +-pi/2, +-pi, +-2pi and values just past +-pi,
  *  - quadrant monotonicity of the computed sin/cos,
  *  - exact structural properties: odd/even symmetry, NULL-output guards.
@@ -259,20 +259,48 @@ void test_nonfinite_inputs(void) {
     TEST_ASSERT_TRUE_MESSAGE(isnan(c), "cos(NaN) is NaN");
 }
 
-/* A large finite angle terminates the wrap loop and degrades gracefully:
- * the components stay finite (no NaN, no Inf). 1e6f is the largest value
- * whose per-subtraction progress stays below the stall point: once
- * ulp(t) exceeds 2*pi (|t| >= 2^27) the subtraction stops changing t,
- * so huge finite angles like 1e30f spin the loop and are outside the
- * finite-input graceful-degradation claim. */
+/* A large finite angle below the domain limit terminates the wrap in
+ * bounded time and degrades gracefully: the components stay finite (no
+ * NaN, no Inf) and stay within [-1, 1]. */
 void test_large_finite_angle(void) {
     float s, c;
     arlo_sincos(1e6f, &s, &c);
     TEST_ASSERT_FALSE_MESSAGE(isnan(s) || isinf(s), "sin(1e6) finite");
     TEST_ASSERT_FALSE_MESSAGE(isnan(c) || isinf(c), "cos(1e6) finite");
+    TEST_ASSERT_TRUE_MESSAGE(fabsf(s) <= 1.0f && fabsf(c) <= 1.0f, "1e6 in range");
     arlo_sincos(-1e6f, &s, &c);
     TEST_ASSERT_FALSE_MESSAGE(isnan(s) || isinf(s), "sin(-1e6) finite");
     TEST_ASSERT_FALSE_MESSAGE(isnan(c) || isinf(c), "cos(-1e6) finite");
+    TEST_ASSERT_TRUE_MESSAGE(fabsf(s) <= 1.0f && fabsf(c) <= 1.0f, "-1e6 in range");
+}
+
+/* Regression (independent review, arlo_sincos stall): the old
+ * subtract-2*pi loop never terminated once ulp(t) > 2*(2*pi) — every
+ * float above 2^27 + 16, e.g. 1e30f — because the subtraction rounded
+ * back to t. The wrap now classifies |theta| >= 2^27 as unusable (ulp at
+ * 2^27 is 16 > 2*pi: no float reduction can resolve such an angle
+ * modulo a turn) and returns NaN immediately, so these inputs terminate
+ * in O(1) — this test is the timeout guard: it would hang forever on the
+ * pre-fix code. */
+void test_huge_finite_angle_returns_nan(void) {
+    float s, c;
+    const float huge[] = {134217728.0f,  /* 2^27: domain limit */
+                          134217744.0f,  /* 2^27 + 16: first old-code stall */
+                          268435456.0f,  /* 2^28 */
+                          1e30f, -1e30f, 3.40282347e+38f /* FLT_MAX */};
+    for (unsigned i = 0; i < sizeof huge / sizeof huge[0]; i++) {
+        arlo_sincos(huge[i], &s, &c);
+        TEST_ASSERT_TRUE_MESSAGE(isnan(s), "sin(huge) is NaN");
+        TEST_ASSERT_TRUE_MESSAGE(isnan(c), "cos(huge) is NaN");
+        arlo_sincos(-huge[i], &s, &c);
+        TEST_ASSERT_TRUE_MESSAGE(isnan(s), "sin(-huge) is NaN");
+        TEST_ASSERT_TRUE_MESSAGE(isnan(c), "cos(-huge) is NaN");
+    }
+    /* Just below the limit the wrap still terminates with finite output
+     * (old code: ~18M subtractions at 2^27; now O(1)). */
+    arlo_sincos(134217720.0f, &s, &c);
+    TEST_ASSERT_FALSE_MESSAGE(isnan(s) || isinf(s), "sin(2^27-8) finite");
+    TEST_ASSERT_FALSE_MESSAGE(isnan(c) || isinf(c), "cos(2^27-8) finite");
 }
 
 /* ==================== Part 2: fixed-dt integrator ======================== */
@@ -726,6 +754,7 @@ int main(void) {
     RUN_CASE(test_null_output_guards);
     RUN_CASE(test_nonfinite_inputs);
     RUN_CASE(test_large_finite_angle);
+    RUN_CASE(test_huge_finite_angle_returns_nan);
     RUN_CASE(test_odom_straight_line);
     RUN_CASE(test_odom_pure_rotation);
     RUN_CASE(test_odom_arc);
