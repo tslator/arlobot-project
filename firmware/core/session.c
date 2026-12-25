@@ -1,16 +1,17 @@
-/* session.c — session state + HELLO handshake (bead workspace-x85.3.1,
- * protocol §2/§2.1), the pre-HELLO gate + §3.3 unknown-ID NACK and the
- * §3.4 ACK-scope classifier (bead workspace-x85.3.2, E2b), the window-1
- * pending slot + RAW_MOTOR fire-and-forget (bead workspace-x85.3.3, E2c,
- * §3.1/§3.2/§3.4 + B2), and the §2.2 repeated-HELLO handover + §2 C7
- * controlling-client rule (bead workspace-x85.3.4, E2d).
+/* session.c — session state + HELLO handshake (protocol §2/§2.1), the
+ * pre-HELLO gate + §3.3 unknown-ID NACK and the
+ * §3.4 ACK-scope classifier, the window-1
+ * pending slot + RAW_MOTOR fire-and-forget
+ * (§3.1/§3.2/§3.4 + protocol B2), and the §2.2 repeated-HELLO handover +
+ * §2 C7 controlling-client rule.
  * See session.h for the rule summary and scope.
  *
- * Pure C11: codec calls only (arlo_* from gen/arlobot_codec.h), no libc
+ * Pure C11: codec calls (arlo_* from gen/arlobot_codec.h) plus the
+ * caltab validator and the odom clears, no libc
  * beyond string, no ports/ dependency. The §2.2 decoder flush is a callback
  * (the integrator wraps arlo_framing_flush from framing.h), so the session
  * stays independent of the framing reader. The session additionally owns
- * the odometry integrator state (bead arlobot-x85.5.4, E4-ii): the
+ * the odometry integrator state: the
  * ODOM_CLEAR/ENC_CLEAR dispatch applies the matching arlo_odom clear
  * (protocol §4.1(1)) before handing the command to the dispatcher.
  */
@@ -21,8 +22,8 @@
 #include "caltab.h"
 #include "odom.h"
 
-/* Worst-case encoded frame: COBS(160-byte payload) ≤ 161 bytes + the
- * 0x00 delimiter (§1.1). */
+/* Reply buffer size: COBS(160-byte payload) ≤ 161 bytes + the
+ * 0x00 delimiter (§1.1), plus one byte of headroom. */
 #define SESSION_WIRE_MAX (ARLO_FRAME_MAX_PAYLOAD_BYTES + 3U)
 
 void arlo_session_init(arlo_session_t *s, const arlo_session_init_t *id, arlo_session_sink sink,
@@ -112,7 +113,7 @@ static void emit_pong(arlo_session_t *s, uint32_t t_ms) {
     }
 }
 
-/* §3.4 ACK-scope classifier (E2b).
+/* §3.4 ACK-scope classifier.
  *
  * ACKed: the System commands HELLO/PING/RESET/NVM_ERASE (i.e. the 0x0 class
  * except ACK/NACK/PONG), all Control commands, the Calibration commands,
@@ -121,7 +122,7 @@ static void emit_pong(arlo_session_t *s, uint32_t t_ms) {
  * FAULT_GET is answered by the FAULT frame itself), and RAW_MOTOR 0x34
  * (B2 fire-and-forget).
  *
- * Interpretation (approved at the E2b gate): §3.4 enumerates *commands*,
+ * Interpretation: §3.4 enumerates *commands*,
  * and MCU->host responses are not commands — HELLO_ACK, CAL_TABLE and
  * CFG_SNAPSHOT classify NEVER, matching the per-id "not acked" comments in
  * gen/arlobot_codec.h. Unassigned ids get UNKNOWN: they take the §3.3
@@ -166,7 +167,7 @@ arlo_ack_scope_t arlo_session_ack_scope(uint8_t msg_id) {
     case ARLO_MSG_ENCODERS:
     case ARLO_MSG_SAMPLE:
         return ARLO_ACK_SCOPE_NEVER;
-    /* RAW_MOTOR: fire-and-forget (B2). */
+    /* RAW_MOTOR: fire-and-forget (protocol B2). */
     case ARLO_MSG_RAW_MOTOR:
         return ARLO_ACK_SCOPE_NEVER;
     /* Whole 0x5 FAULT class: never ACKed (v0.2). */
@@ -216,7 +217,7 @@ arlo_session_result_t arlo_session_handle_from(arlo_session_t *s, uint32_t clien
         /* §2.2: HELLO_ACK frees the window-1 slot (no command is pending
          * after the handshake). A first HELLO cannot have a command in
          * flight — the §2 gate rejected everything else pre-HELLO — so this
-         * is a no-op there (it preserves the E2c contract). */
+         * is a no-op there. */
         s->pending_valid = 0;
         if (repeated) {
             /* §2.2 handover effects (a successful HELLO after the first):
@@ -246,13 +247,13 @@ arlo_session_result_t arlo_session_handle_from(arlo_session_t *s, uint32_t clien
     }
     default:
         if (!arlo_msg_id_is_known(msg_id)) {
-            /* §3.3 (E2b): unknown ids are NACK'd deliberately loud, in
+            /* §3.3: unknown ids are NACK'd deliberately loud, in
              * BOTH states; the dispatcher never sees them. */
             emit_nack(s, msg_id, seq, ARLO_NACK_UNKNOWN_MSG);
             return ARLO_SESSION_HANDLED;
         }
         if (s->state == ARLO_SESSION_UNSYNC) {
-            /* §2: only HELLO and PING before a successful HELLO. The B2
+            /* §2: only HELLO and PING before a successful HELLO. The protocol B2
              * RAW_MOTOR exemption covers ACK scope and the §3.1 window,
              * not the §2 gate: pre-HELLO it is still NACK(NOT_READY) and
              * never feeds the liveness counter. The pre-HELLO gate
@@ -261,7 +262,7 @@ arlo_session_result_t arlo_session_handle_from(arlo_session_t *s, uint32_t clien
             return ARLO_SESSION_HANDLED;
         }
         if (client_id != s->controlling_client) {
-            /* C7 (E2d): commands from non-controlling clients are
+            /* C7: commands from non-controlling clients are
              * NACK(BUSY) (err 7) until they re-HELLO and become
              * controlling. HELLO is never gated here (it is the path to
              * control) and PING stays answered (§2 link liveness). */
@@ -275,23 +276,23 @@ arlo_session_result_t arlo_session_handle_from(arlo_session_t *s, uint32_t clien
             return ARLO_SESSION_HANDLED;
         }
         if (msg_id == ARLO_MSG_RAW_MOTOR) {
-            /* B2: fire-and-forget. No ACK, no window/pending interaction;
+            /* protocol B2: fire-and-forget. No ACK, no window/pending interaction;
              * it only feeds the RAW-watchdog liveness counter (§3.2). The
-             * PWM application itself is the motor path's job (later beads
-             * read the counter through the getter). */
+             * PWM application itself is the motor path's job (the watchdog
+             * owner reads the counter through the getter). */
             s->raw_motor_liveness++;
             return ARLO_SESSION_HANDLED;
         }
         if (msg_id == ARLO_MSG_CAL_WRITE_TABLE) {
-            /* §6/B4 (E3c-ii): single-shot validate-apply-persist gate. A
+            /* §6 / protocol B4: single-shot validate-apply-persist gate. A
              * well-formed payload that fails the §6 validator (pwm point
-             * outside the [1500, 2000] B4 domain, non-monotonic pwm or
-             * cps, cps out of [0, 8000], or table_crc mismatch) is NACK'd
+             * outside the [1500, 2000] protocol B4 domain, non-monotonic pwm
+             * or cps, cps out of [0, 8000], or table_crc mismatch) is NACK'd
              * here with NACK(BAD_PAYLOAD) (err 2) and never reaches the
              * apply/persist
              * path — the old table stays active. A body that does not even
              * decode (wrong length) is left to the dispatcher, matching the
-             * E2c contract that the session never inspects dispatcher
+             * contract that the session never inspects dispatcher
              * payloads it cannot parse. A valid payload falls through: the
              * dispatcher applies, persists, and ACKs. */
             arlo_cal_write_table_fields_t cal;
@@ -302,7 +303,7 @@ arlo_session_result_t arlo_session_handle_from(arlo_session_t *s, uint32_t clien
             }
         }
         if (msg_id == ARLO_MSG_ODOM_CLEAR || msg_id == ARLO_MSG_ENC_CLEAR) {
-            /* E4-ii (§4.1(1)): the session owns the odom integrator state
+            /* §4.1(1): the session owns the odom integrator state
              * and applies the clear effect here — ODOM_CLEAR zeroes the
              * pose (x, y, theta, v, w) and leaves the counters, ENC_CLEAR
              * zeroes the counters and leaves the pose; the two are
@@ -317,7 +318,7 @@ arlo_session_result_t arlo_session_handle_from(arlo_session_t *s, uint32_t clien
             }
         }
         if (arlo_session_ack_scope(msg_id) == ARLO_ACK_SCOPE_ACKED) {
-            /* §3.1/§3.4 (E2c): an ACKed-class command handed to the
+            /* §3.1/§3.4: an ACKed-class command handed to the
              * dispatcher occupies the single pending slot — the dispatcher
              * owes exactly one ACK or NACK for it, in arrival order. A
              * second command arriving before the first is answered simply

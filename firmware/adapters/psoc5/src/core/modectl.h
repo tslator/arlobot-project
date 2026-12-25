@@ -1,7 +1,7 @@
-/* modectl.h — mode FSM core + estop latch (bead workspace-x85.4.1,
- * protocol §5.2/§5.3, safety-v0 §3/§8) + RAW two-step arm, RAW watchdog
- * and settle hold (bead workspace-x85.4.2, §5.2 RAW bullet, §3.2 RAW
- * watchdog row, safety-v0 §3 settle hold: sim cases S2/S12/S13).
+/* modectl.h — mode FSM core + estop latch (protocol §5.2/§5.3,
+ * safety-v0 §3/§8) + RAW two-step arm, RAW watchdog and settle hold
+ * (§5.2 RAW bullet, §3.2 RAW watchdog row, safety-v0 §3 settle hold:
+ * sim cases S2/S12/S13).
  *
  * Pure-C11 module: owns the IDLE/PID/RAW mode state, the safety latches
  * (estop_latched, nvm_error, fw_fault), and the observable motor-enable
@@ -34,13 +34,13 @@
  *  - ACK-then-act (protocol §3 convention, as in session.c): the ACK is
  *    emitted BEFORE the state effect is applied.
  *
- * Latch inputs are plain state setters for now (approved at the E3 split
- * gate): the real sources — physical ESTOP input, NVRAM load fault,
- * loop_overrun fw_fault (safety-v0 §4/§5) — are wired by later beads and
- * additionally force IDLE when they fire while driving; the setters here
- * only record the latch state that gates mode entry.
+ * Latch inputs are plain state setters: the real sources — physical
+ * ESTOP input, NVRAM load fault, loop_overrun fw_fault (safety-v0
+ * §4/§5) — are wired by the integration layer, which additionally forces
+ * IDLE when they fire while driving; the setters here only record the
+ * latch state that gates mode entry.
  *
- * RAW two-step arm + watchdog + settle hold (E3b, §5.2 RAW bullet, §3.2
+ * RAW two-step arm + watchdog + settle hold (§5.2 RAW bullet, §3.2
  * RAW watchdog row, safety-v0 §3; sim cases S2/S12/S13):
  *  - SET_MODE(RAW) only ARMS (raw_armed); the motors energize on the
  *    first RAW_MOTOR with nonzero PWM (raw_energized). While armed or
@@ -51,7 +51,7 @@
  *    RAW clears it. RAW_MOTOR is never ACKed (B2: fire-and-forget),
  *    so handling it emits nothing and reports ARLO_MODECTL_RAW_MOTOR;
  *    outside RAW mode it stays NOT_CONTROL (the session owns its liveness
- *    accounting, B2 — modectl stays independent of session.c).
+ *    accounting, protocol B2 — modectl stays independent of session.c).
  *  - Settle hold (safety-v0 §3, S13): ARLO_SETTLE_HOLD_MS (500 ms,
  *    compile-time constant — deliberately not a config key) after relay
  *    energizes, off-center PWM output is refused: the RAW request is
@@ -63,14 +63,15 @@
  *    (last_tick_ms). The 50 Hz tick therefore quantizes the watchdog and
  *    settle windows by at most one tick period, early (safe) side.
  *
- * PID CMD_VEL timeout + ramp-to-zero (E3c-i, §3.2 "PID command timeout"
- * row, §5.2 PID bullet; sim case S1):
+ * PID CMD_VEL timeout + ramp-to-zero (§3.2 "PID command timeout"
+ * row, §5.2 PID bullet; safety-v0 sim case S1):
  *  - The first accepted CMD_VEL in PID arms a 2.0 s timeout (the
  *    tmo.cmd_s default, ARLO_PID_CMD_TIMEOUT_MS); every further accepted
  *    CMD_VEL refreshes it, stamped from the last tick exactly like the
  *    RAW watchdog. After the timeout elapses the commanded velocity
  *    ramps to zero through the injectable accel-limiter callback
- *    (arlo_modectl_set_ramp_to_zero — the real limiter lands in E4; the
+ *    (arlo_modectl_set_ramp_to_zero; arlo_pid_modectl_ramp_fn in pid.h
+ *    is the shipped limiter adapter — the
  *    callback runs once per tick and reports completion with its return
  *    value; NULL completes immediately), then the mode auto-exits to
  *    IDLE through the same exit path as force-IDLE (exit hook fires
@@ -80,21 +81,22 @@
  *    and none runs in PID before the first accepted CMD_VEL (there is
  *    no setpoint to time out yet).
  *
- * Scope boundaries (later beads slot in without restructuring):
+ * Scope boundaries (integration points):
  *  - CMD_VEL clamping to lim.v_max/lim.w_max, the NaN/inf payload guard
- *    and the real accel limiter remain E3c/E4 work (the dispatcher/PID
- *    owner); the settle_hold flag is shared (PID off-center output must
+ *    and the accel ramp are applied downstream of this module (the
+ *    dispatcher and the PID pipeline in pid.h); the settle_hold flag is
+ *    shared (PID off-center output must
  *    respect it too), and arlo_modectl_tick(now_ms) is the periodic
  *    entry point the timeout owner evaluates from.
  *  - arlo_modectl_force_idle() matches the session's §2.2 force-IDLE hook
  *    contract (applies only from PID/RAW; emits nothing) so the
  *    integrator can wire it directly.
  *  - RAW_MOTOR (0x34) is not Control-class: it reports NOT_CONTROL here;
- *    the session owns its liveness accounting (B2) and E3b owns its mode
- *    gating/watchdog.
+ *    the session owns its liveness accounting (protocol B2) and modectl
+ *    owns its mode gating/watchdog.
  *  - CMD_VEL/ODOM_CLEAR/ENC_CLEAR that pass the mode gate are ACKed here
  *    and reported ACCEPTED: the effects (PID setpoint, odom/encoder
- *    resets) belong to the dispatcher and the E3c/odometry paths.
+ *    resets) belong to the dispatcher and the PID/odometry paths.
  *
  * Emitted frames use envelope seq 0 (as in session.h): §1.2 reserves the
  * free-running seq for host commands; ACK/NACK carry ref_id/ref_seq.
@@ -102,6 +104,8 @@
  * No libc beyond stdint/stddef/string; time arrives only as the now_ms
  * parameter of arlo_modectl_tick.
  */
+/* design: arlobot-protocol-v0 §5.2/§5.3 */
+/* design: safety-v0 §3/§8 */
 #ifndef ARLOBOT_MODECTL_H
 #define ARLOBOT_MODECTL_H
 
@@ -142,20 +146,22 @@ typedef enum {
  * must outlive it. */
 typedef void (*arlo_modectl_sink)(void *user, const uint8_t *frame, size_t frame_len);
 
-/* Mode-transition hook (E3b/E3c slot-in points): fired with the mode being
+/* Mode-transition hook: fired with the mode being
  * entered (entry) or left (exit). Only active modes (PID/RAW) have hooks:
  * entry fires on IDLE -> PID/RAW (settle-hold start, RAW watchdog arm,
  * PID cmd-timeout start), exit fires on PID/RAW -> IDLE for ANY route
- * (SET_MODE(IDLE), ESTOP, force-IDLE, and the future watchdog/timeout
- * auto-exits). IDLE itself is the safe resting state and never fires. */
+ * (SET_MODE(IDLE), ESTOP, force-IDLE, and the RAW-watchdog and
+ * PID-timeout auto-exits). IDLE itself is the safe resting state and
+ * never fires. */
 typedef void (*arlo_modectl_mode_hook_fn)(void *user, uint8_t mode);
 
-/* Accel-limiter ramp-to-zero callback (E3c-i stub slot; the real limiter
- * lands in E4): while the PID CMD_VEL timeout ramp runs, arlo_modectl_tick
- * calls it once per tick. Return 0 while the ramp is still bringing the
- * commanded velocity down, 1 once it has reached zero — modectl then
- * auto-exits to IDLE through the mode-exit path. NULL means the ramp
- * completes immediately (the expiry drops straight to IDLE). */
+/* Accel-limiter ramp-to-zero callback: while the PID CMD_VEL timeout
+ * ramp runs, arlo_modectl_tick calls it once per tick. Return 0 while
+ * the ramp is still bringing the commanded velocity down, 1 once it has
+ * reached zero — modectl then auto-exits to IDLE through the mode-exit
+ * path. NULL means the ramp completes immediately (the expiry drops
+ * straight to IDLE). The shipped adapter is arlo_pid_modectl_ramp_fn
+ * (pid.h), bound with arlo_modectl_set_ramp_to_zero(). */
 typedef int (*arlo_modectl_ramp_fn)(void *user);
 
 /* RAW-mode watchdog (§3.2 row "RAW-mode watchdog", §5.2 RAW bullet):
@@ -198,7 +204,7 @@ typedef struct arlo_modectl {
      * exactly (pwm_l_us == 0 && pwm_r_us == 0). Entry into PID/RAW sets
      * relay_on and keeps pwm_center set through the settle hold; the RAW
      * path clears pwm_center only when it applies off-center PWM after
-     * the settle window elapses (safety-v0 §3, S13); the PID path (E3c)
+     * the settle window elapses (safety-v0 §3, S13); the PID path
      * must respect settle_hold the same way. ESTOP/IDLE/watchdog-expiry
      * always give relay_on = 0, pwm_center = 1, pwm_l_us = pwm_r_us = 0. */
     unsigned relay_on;
@@ -230,7 +236,7 @@ typedef struct arlo_modectl {
      * Compare with wrap-safe unsigned deltas against tick(now_ms). */
     uint32_t relay_on_ms;
     uint32_t raw_last_alive_ms;
-    /* PID CMD_VEL timeout (E3c-i, §3.2/§5.2, S1): pid_cmd_active is set
+    /* PID CMD_VEL timeout (§3.2/§5.2, safety-v0 S1): pid_cmd_active is set
      * by the first accepted CMD_VEL in PID and refreshed by each one
      * (pid_last_cmd_ms stamped from the last tick, like the RAW
      * watchdog). After ARLO_PID_CMD_TIMEOUT_MS without a refresh the
@@ -244,7 +250,7 @@ typedef struct arlo_modectl {
     unsigned cmd_timeout_active;
     uint32_t pid_last_cmd_ms;
     /* Last now_ms passed to arlo_modectl_tick (wrap-safe delta math per
-     * §9); recorded for the E3b/E3c watchdog/timeout owners. */
+     * protocol §9); recorded for the watchdog/timeout checks. */
     uint32_t last_tick_ms;
     arlo_modectl_mode_hook_fn on_mode_entry;
     void *on_mode_entry_user;
@@ -283,7 +289,7 @@ void arlo_modectl_set_ramp_to_zero(arlo_modectl_t *m, arlo_modectl_ramp_fn fn, v
 /* Handle one command from the dispatcher: classify it against §5.2 and
  * apply the mode/latch/RAW rules. Control-class (0x1) commands follow the
  * FSM rules; RAW_MOTOR (0x34) in RAW mode is handled here (two-step arm,
- * settle hold, watchdog refresh; never answered, B2) and reports
+ * settle hold, watchdog refresh; never answered, protocol B2) and reports
  * ARLO_MODECTL_RAW_MOTOR — outside RAW it stays NOT_CONTROL (the session
  * owns its liveness accounting). PING refreshes the RAW watchdog
  * timestamp while in RAW and still reports NOT_CONTROL (the session
@@ -296,8 +302,9 @@ void arlo_modectl_set_ramp_to_zero(arlo_modectl_t *m, arlo_modectl_ramp_fn fn, v
 arlo_modectl_result_t arlo_modectl_command(arlo_modectl_t *m, uint8_t msg_id, uint8_t seq,
                                            const uint8_t *body, size_t body_len);
 
-/* Latch input setters (plain state setters for now — see the header note;
- * the beads wiring real sources add the force-IDLE behavior on top).
+/* Latch input setters (plain state setters — see the header note;
+ * the integration layer wiring real sources adds the force-IDLE
+ * behavior on top).
  * Setting estop_latched directly models the latched outcome of ESTOP;
  * protocol-visible behavior is identical to the ESTOP command minus the
  * ACK. Clearing estop_latched this way bypasses the ESTOP_CLEAR magic

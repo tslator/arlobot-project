@@ -1,5 +1,4 @@
-/* framing.h — core framing reader (beads workspace-x85.2.1 + workspace-x85.2.2,
- * protocol §1.1–§1.3).
+/* framing.h — core framing reader (protocol §1.1–§1.3).
  *
  * Pure-C11 byte-feed reader: bytes arrive via arlo_framing_feed(), are
  * accumulated until the 0x00 delimiter, COBS-decoded (arlo_cobs_decode),
@@ -13,7 +12,7 @@
  * msg_id validity — unknown ids are the dispatcher's NACK(UNKNOWN_MSG) job
  * (§3.3).
  *
- * Timing rules (E1b): now_ms is the caller's millisecond clock at feed time.
+ * Timing rules: now_ms is the caller's millisecond clock at feed time.
  * If a feed arrives more than ARLO_FRAMING_GAP_TIMEOUT_MS after the previous
  * byte while a partial frame is in progress, the partial frame is flushed and
  * exactly one resync is counted before the new byte is accepted. A run of
@@ -23,6 +22,7 @@
  * No libc beyond stdint/stddef/string. No ports/ dependency: time is a
  * parameter, not a port call.
  */
+/* design: arlobot-protocol-v0 §1.1–§1.3 */
 #ifndef ARLOBOT_FRAMING_H
 #define ARLOBOT_FRAMING_H
 
@@ -93,17 +93,19 @@ typedef struct arlo_framing {
 } arlo_framing_t;
 
 /* Initialize (or reset) a reader. sink may be NULL to run the reader as a
- * pure validator/counter with no frame delivery. */
+ * pure validator/counter with no frame delivery. NULL r is a no-op. */
 void arlo_framing_init(arlo_framing_t *r, arlo_frame_sink sink, void *user);
 
 /* Flush the decoder: discard any partial frame without counting a resync
- * (the §1.3 flush primitive; also the §2.2 repeated-HELLO decoder flush). */
+ * (the §1.3 flush primitive; also the §2.2 repeated-HELLO decoder flush).
+ * NULL r is a no-op. */
 void arlo_framing_flush(arlo_framing_t *r);
 
 /* Feed len bytes of link RX. now_ms is the caller's millisecond clock at
  * the moment of the feed; the §1.3 byte-gap rule compares it (wrap-safe)
  * against the previous byte's timestamp. Each validated frame in the byte
- * stream is emitted to the sink in arrival order. */
+ * stream is emitted to the sink in arrival order. NULL r or NULL data
+ * drops the feed entirely (no-op); len == 0 changes no state. */
 void arlo_framing_feed(arlo_framing_t *r, const uint8_t *data, size_t len, uint32_t now_ms);
 
 #ifdef __cplusplus

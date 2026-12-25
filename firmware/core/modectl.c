@@ -1,8 +1,8 @@
-/* modectl.c — mode FSM core + estop latch (bead workspace-x85.4.1,
- * protocol §5.2/§5.3, safety-v0 §3/§8) + RAW two-step arm, RAW watchdog
- * and settle hold (bead workspace-x85.4.2, sim cases S2/S12/S13) + PID
- * CMD_VEL 2 s timeout with the injectable ramp-to-zero stub (bead
- * workspace-x85.4.3.1, §3.2/§5.2, sim case S1). See modectl.h for the
+/* modectl.c — mode FSM core + estop latch (protocol §5.2/§5.3,
+ * safety-v0 §3/§8) + RAW two-step arm, RAW watchdog
+ * and settle hold (safety-v0 sim cases S2/S12/S13) + PID
+ * CMD_VEL 2 s timeout with the injectable ramp-to-zero callback
+ * (§3.2/§5.2, safety-v0 sim case S1). See modectl.h for the
  * rule summary and scope boundaries.
  *
  * Pure C11: codec calls only (arlo_* from gen/arlobot_codec.h), no libc
@@ -14,8 +14,8 @@
 
 #include <string.h>
 
-/* Worst-case encoded frame: COBS(160-byte payload) ≤ 161 bytes + the
- * 0x00 delimiter (§1.1). */
+/* Reply buffer size: COBS(160-byte payload) ≤ 161 bytes + the
+ * 0x00 delimiter (§1.1), plus one byte of headroom. */
 #define MODECTL_WIRE_MAX (ARLO_FRAME_MAX_PAYLOAD_BYTES + 3U)
 
 /* Wrap-safe elapsed time between two tick-clock stamps. */
@@ -150,7 +150,7 @@ static void clear_raw_substate(arlo_modectl_t *m) {
     m->pwm_r_req_us = 0;
 }
 
-/* Clear the PID CMD_VEL timeout bookkeeping (E3c-i): the timeout is
+/* Clear the PID CMD_VEL timeout bookkeeping: the timeout is
  * armed only by an accepted CMD_VEL in PID, so leaving PID always
  * disarms it (and a fresh entry starts clean). */
 static void clear_pid_substate(arlo_modectl_t *m) {
@@ -162,7 +162,8 @@ static void clear_pid_substate(arlo_modectl_t *m) {
 
 /* Drop to IDLE: exit hook for the active mode being left (IDLE never
  * fires), relay cut, PWM centered. Shared by SET_MODE(IDLE), ESTOP,
- * force-IDLE, and the RAW-watchdog auto-exit. */
+ * force-IDLE, the RAW-watchdog auto-exit, and the PID-timeout
+ * auto-exit (once the ramp callback reports completion). */
 static void exit_to_idle(arlo_modectl_t *m) {
     if (is_active_mode(m->mode)) {
         if (m->on_mode_exit != NULL) {
@@ -250,7 +251,7 @@ arlo_modectl_result_t arlo_modectl_command(arlo_modectl_t *m, uint8_t msg_id, ui
         m->raw_expired = 0U;
         /* Defensive: the timeout bookkeeping is already clear on every
          * exit_to_idle; a fresh entry starts disarmed until the first
-         * accepted CMD_VEL arms it (E3c-i). */
+         * accepted CMD_VEL arms it. */
         clear_pid_substate(m);
         if (f.mode == ARLO_MODE_RAW) {
             /* Two-step arm: entry only arms; the first nonzero
@@ -313,8 +314,9 @@ arlo_modectl_result_t arlo_modectl_command(arlo_modectl_t *m, uint8_t msg_id, ui
         }
         /* Accepted: refresh the 2 s CMD_VEL timeout (stamped from the
          * last tick, like the RAW watchdog) and cancel any ramp the
-         * expiry had started (§5.2 PID bullet, E3c-i). The PID path
-         * (E4) applies clamping and the accel ramp to the setpoint. */
+         * expiry had started (§5.2 PID bullet). The PID pipeline
+         * (pid.h) applies clamping and the accel ramp to the
+         * setpoint. */
         emit_ack(m, msg_id, seq);
         m->pid_cmd_active = 1U;
         m->pid_ramping = 0U;
@@ -340,12 +342,12 @@ arlo_modectl_result_t arlo_modectl_command(arlo_modectl_t *m, uint8_t msg_id, ui
         if (m->mode != ARLO_MODE_RAW) {
             /* RAW_MOTOR is RAW-mode only and not Control-class: outside
              * RAW modectl leaves it to the dispatcher (the session owns
-             * its liveness accounting, B2). Never answered. */
+             * its liveness accounting, protocol B2). Never answered. */
             return ARLO_MODECTL_NOT_CONTROL;
         }
         if (arlo_raw_motor_decode(body, body_len, &f) != ARLO_OK) {
             /* Malformed frame: dropped silently — RAW_MOTOR is exempt
-             * from ACK scope (B2), so there is nothing to answer. */
+             * from ACK scope (protocol B2), so there is nothing to answer. */
             return ARLO_MODECTL_RAW_MOTOR;
         }
         if (m->raw_expired) {
@@ -380,7 +382,8 @@ arlo_modectl_result_t arlo_modectl_command(arlo_modectl_t *m, uint8_t msg_id, ui
          * everything else are not Control-class: IDLE accepts
          * System/Config (§5.2) and the dispatcher routes the rest.
          * RAW_MOTOR (0x34) is handled in its own case above while in
-         * RAW; elsewhere the session owns its liveness accounting (B2). */
+         * RAW; elsewhere the session owns its liveness accounting
+         * (protocol B2). */
         return ARLO_MODECTL_NOT_CONTROL;
     }
 }
@@ -412,7 +415,7 @@ void arlo_modectl_tick(arlo_modectl_t *m, uint32_t now_ms) {
     }
     /* Settle hold (safety-v0 §3, S13): once 500 ms have passed since the
      * relay energized, release the clamp and apply the RAW request the
-     * hold was blocking (if any). E3c reuses settle_hold for PID. */
+     * hold was blocking (if any). The PID path shares settle_hold. */
     if (m->settle_hold && elapsed_ms(now_ms, m->relay_on_ms) >= ARLO_SETTLE_HOLD_MS) {
         m->settle_hold = 0U;
         if (m->mode == ARLO_MODE_RAW && m->pwm_req_pending) {

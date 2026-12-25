@@ -1,12 +1,12 @@
-/* config.c — 19-key RAM config store core module (bead arlobot-x85.6.1,
- * E5-i; protocol §7, safety-v0 §7 ROM bounds). See config.h for the full
+/* config.c — 19-key RAM config store core module (protocol §7,
+ * safety-v0 §7 ROM bounds). See config.h for the full
  * contract: bounds come exclusively from the generated arlo_config_keys[]
  * table, validation is inclusive [min,max] with an atomic reject on any
  * violation, and telem.* violations report RATE_LIMIT per the §7 action
  * column.
  *
  * Pure C11: no libc beyond stddef (NULL), no libm (decision A6), no port
- * access — persistence (CFG_SAVE/CFG_LOAD) is E5-iii adapter work on top
+ * access — persistence (CFG_SAVE/CFG_LOAD) is adapter work on top
  * of this store.
  */
 #include "config.h"
@@ -18,6 +18,7 @@
 #define ARLO_CFG_TELEM_KEY_MASK 0xFF00U
 #define ARLO_CFG_TELEM_KEY_FAMILY 0x0500U
 
+/* Whether key id belongs to the telem.* family (high byte 0x05). */
 static int is_telem_key(uint16_t key) {
     return (key & ARLO_CFG_TELEM_KEY_MASK) == ARLO_CFG_TELEM_KEY_FAMILY;
 }

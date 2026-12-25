@@ -1,10 +1,10 @@
-/* pid.c — two-wheel PID + accel limiter core module (bead arlobot-x85.5.5,
- * E4-iii; protocol §5.2 PID bullet, §7 pid.* and lim.* keys, repo-plan
+/* pid.c — two-wheel PID + accel limiter core module (protocol
+ * §5.2 PID bullet, §7 pid.* and lim.* keys, repo-plan
  * B10 fixed dt). See pid.h for the full contract: fixed 20 ms samples
  * only (no clock reads), immediate lim clamp on the target with a
  * per-sample accel ramp on the applied velocity, per-wheel discrete PID
- * with an integral clamp for anti-windup, and the ramp-to-zero seam that
- * replaces the E3c-i stub behind arlo_modectl_set_ramp_to_zero.
+ * with an integral clamp for anti-windup, and the ramp-to-zero limiter
+ * behind arlo_modectl_set_ramp_to_zero (adapter: arlo_pid_modectl_ramp_fn).
  *
  * Pure C11: no libc beyond stddef (NULL), no libm (decision A6), no port
  * access (mcu-firmware.md pid.c row).

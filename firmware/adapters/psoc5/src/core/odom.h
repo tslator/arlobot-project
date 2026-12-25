@@ -1,6 +1,5 @@
-/* odom.h — odometry core module: core-internal float trig (bead
- * arlobot-x85.5.2, E4-i) + the fixed-dt odometry integrator (bead
- * arlobot-x85.5.4, E4-ii; ADR-0013 decision A6, ADR-0019,
+/* odom.h — odometry core module: core-internal float trig (arlo_sincos)
+ * + the fixed-dt odometry integrator (ADR-0013 decision A6, ADR-0019,
  * protocol §4.1 — frozen model).
  *
  * Pure-C11 module with NO libc and NO libm (decision A6 / ADR-0013):
@@ -13,7 +12,7 @@
  *   3. evaluate an odd minimax polynomial for sin in float; cos comes from
  *      sin(pi/2 - x) with the same polynomial (ADR-0013).
  *
- * Documented deviation from ADR-0013 (approved 2026-12-21 during E4-i):
+ * Documented deviation from ADR-0013 (approved 2026-12-21):
  * the ADR prescribes a 7th-order odd minimax polynomial on [0, pi/2], but
  * the true minimax error of ANY 7th-order odd polynomial on that interval
  * is 5.89e-7 (Remez fit equioscillates at 5 points — Chebyshev theorem),
@@ -28,9 +27,11 @@
  * exact (Sterbenz: operands within a factor of two), so the bound is the
  * polynomial + float-evaluation error only. Beyond 2*pi the wrap loop
  * still terminates but each subtraction rounds, degrading accuracy
- * gracefully (~1 ulp of the running value per wrap). NaN/Inf inputs
- * return NaN and are not diagnosed.
+ * gracefully (~1 ulp of the running value per wrap). NaN inputs return NaN;
+ * ±Inf inputs are not handled (the wrap loop never terminates) and must be
+ * rejected by the caller.
  */
+/* design: arlobot-protocol-v0 §4.1 */
 #ifndef ARLOBOT_ODOM_H
 #define ARLOBOT_ODOM_H
 
@@ -46,8 +47,8 @@ extern "C" {
 void arlo_sincos(float theta, float *s, float *c);
 
 /* ---------------------------------------------------------------------------
- * Fixed-dt odometry integrator (bead arlobot-x85.5.4, E4-ii; protocol §4.1
- * frozen model, ADR-0019; fixed dt per repo-plan B10).
+ * Fixed-dt odometry integrator (protocol §4.1 frozen model, ADR-0019;
+ * fixed dt per repo-plan B10).
  *
  * Differential-drive odometry in float32 (§4.1(5)): forward conversion
  * cps -> v/w (§4.1(2)) and per-tick midpoint integration (§4.1(4)):
@@ -59,8 +60,9 @@ void arlo_sincos(float theta, float *s, float *c);
  *
  * Per-tick encoder deltas are wrap-safe two's-complement i32 subtraction,
  * dN = (int32_t)(now - last) (computed via unsigned subtraction so the C
- * arithmetic is defined; the result is bit-identical on two's-complement
- * machines, which C11 mandates).
+ * arithmetic is defined; the result relies on two's-complement
+ * representation and arithmetic right shift, guaranteed by the toolchain
+ * and mandated by C23).
  *
  * The tick period is the compile-time constant ARLO_ODOM_DT_MS = 20 ms
  * (B10): the integrator NEVER derives dt from wall-clock time, so a stall
@@ -69,7 +71,7 @@ void arlo_sincos(float theta, float *s, float *c);
  * missed tick is simply a zero-count tick (dN = 0), never one giant step.
  *
  * Kinematic parameters (r = kin.wheel_radius, L = kin.track_width,
- * cpr = kin.cpr) are caller-supplied until E5's config store provides the
+ * cpr = kin.cpr) are caller-supplied; the config store (config.h) owns the
  * kin.* keys. L and cpr must be nonzero; the results with zero or
  * non-finite parameters are unspecified (no runtime diagnosis, matching
  * the module's no-libc discipline).
@@ -108,8 +110,8 @@ typedef struct arlo_odom {
 } arlo_odom_t;
 
 /* Initialize (or reset) the integrator: pose and v/w zero, counters zero,
- * params copied from params (NULL params leaves them zero). NULL o is a
- * no-op. */
+ * the params struct copied in verbatim, or left zeroed when params is
+ * NULL. NULL o is a no-op. */
 void arlo_odom_init(arlo_odom_t *o, const arlo_odom_params_t *params);
 
 /* Forward conversion cps -> chassis (§4.1(2)):

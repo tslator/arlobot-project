@@ -1,8 +1,8 @@
 /* odom.c — odometry core module: core-internal float trig (arlo_sincos)
- * (bead arlobot-x85.5.2, E4-i) + the fixed-dt odometry integrator (bead
- * arlobot-x85.5.4, E4-ii; protocol §4.1 frozen model, ADR-0019,
- * repo-plan B10). See odom.h for the contracts, the accuracy bound, and
- * the documented 9th-order deviation from the ADR's 7th-order prescription.
+ * + the fixed-dt odometry integrator (protocol §4.1 frozen model,
+ * ADR-0019, repo-plan B10). See odom.h for the contracts, the accuracy
+ * bound, and the documented 9th-order deviation from the ADR's 7th-order
+ * prescription.
  *
  * No libc and no libm (decision A6): <math.h> must never be included here.
  */
@@ -27,8 +27,9 @@
 
 /* Wrap to [-pi, pi] by explicit two-pi subtraction (ADR-0013: no fmod).
  * For |theta| <= 2*pi at most one subtraction runs per side and it is
- * exact (Sterbenz); beyond that the loop still terminates and degrades
- * gracefully by at most ~1 ulp per wrap. */
+ * exact (Sterbenz); beyond that the loop still terminates for finite
+ * inputs and degrades gracefully by at most ~1 ulp per wrap. ±Inf never
+ * terminates here — callers must reject non-finite angles (odom.h). */
 static float arlo_wrap_pi(float t) {
     while (t > ARLO_PI) {
         t -= ARLO_TWO_PI;
@@ -81,7 +82,7 @@ void arlo_sincos(float theta, float *s, float *c) {
     }
 }
 
-/* ------------------------- fixed-dt odometry integrator (E4-ii) ---------- */
+/* ------------------------- fixed-dt odometry integrator ------------------ */
 
 /* Measured cps per count observed over one fixed tick: cps = dN / dt_s,
  * with dt_s = ARLO_ODOM_DT_MS/1000 exactly representable (20 ms -> 0.05 s,
@@ -141,7 +142,8 @@ void arlo_odom_update(arlo_odom_t *o, int32_t enc_l, int32_t enc_r) {
      * (§4.1(1)): the subtraction runs in uint32_t so the C arithmetic is
      * defined for every count pair; the cast back is implementation-defined
      * only above INT32_MAX and yields the intended signed delta on every
-     * two's-complement target (C11 mandates two's-complement int32_t). */
+     * two's-complement target (guaranteed by the toolchain; mandated by
+     * C23). */
     int32_t dn_l;
     int32_t dn_r;
     float dl;

@@ -1,5 +1,4 @@
-/* framing.c — core framing reader (beads workspace-x85.2.1 + workspace-x85.2.2,
- * protocol §1.1–§1.3).
+/* framing.c — core framing reader (protocol §1.1–§1.3).
  *
  * See framing.h for the contract. Validation order per closed segment:
  * COBS decode → minimum envelope length → CRC-16/CCITT-FALSE (§1.2);

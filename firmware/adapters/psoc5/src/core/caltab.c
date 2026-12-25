@@ -1,5 +1,5 @@
 /* caltab.c — CAL_WRITE_TABLE validator + mirror-reverse lookup
- * (bead arlobot-x85.4.3.2, E3c-ii; protocol §6 + B4, cal-capture §2).
+ * (protocol §6 + protocol B4, cal-capture §2).
  * See caltab.h for the rule summary.
  */
 #include "caltab.h"
@@ -9,13 +9,14 @@
 /* §6: table_crc covers the four point arrays — 16 i16 LE entries each. */
 #define CALTAB_CRC_BYTES (4U * ARLO_CALTAB_MAX_POINTS * 2U)
 
+/* Write v little-endian into p (2 bytes). */
 static void put_i16_le(uint8_t *p, int16_t v) {
     p[0] = (uint8_t)((uint16_t)v & 0xFFU);
     p[1] = (uint8_t)(((uint16_t)v >> 8) & 0xFFU);
 }
 
 /* One side of the payload: n = 0 is the identity fallback (nothing to
- * check); otherwise every pwm point must sit in the B4 domain [1500,
+ * check); otherwise every pwm point must sit in the protocol B4 domain [1500,
  * 2000] strictly increasing and every cps point in [0, 8000] (§6).
  * Both arrays must be STRICTLY monotonic increasing: the stored table is
  * read back through inverse interpolation (CPS→PWM), which is only
@@ -111,7 +112,9 @@ void arlo_caltab_load(arlo_caltab_t *t, uint8_t n, const int16_t pwm_us[ARLO_CAL
 
 /* f(m): interpolated inverse of the stored magnitude curve — commanded
  * |cps| magnitude m → forward PWM. Clamped at both curve ends; linear
- * between bracketing points (round-to-nearest). */
+ * between bracketing points (round-to-nearest). Precondition: t->n >= 1
+ * (the n = 0 identity fallback is handled by arlo_caltab_pwm_for_cps
+ * before this is reached). */
 static int16_t magnitude_pwm(const arlo_caltab_t *t, int32_t m) {
     uint8_t i;
     if (m <= t->cps[0]) {
@@ -160,6 +163,6 @@ int16_t arlo_caltab_pwm_for_cps(const arlo_caltab_t *t, int16_t cmd_cps) {
     if (cmd_cps >= 0) {
         return (int16_t)fwd;
     }
-    /* Mirror-reverse (cal-capture §2 + B4): sign applied on output. */
+    /* Mirror-reverse (cal-capture §2 + protocol B4): sign applied on output. */
     return (int16_t)(2 * ARLO_CALTAB_PWM_CENTER_US - fwd);
 }

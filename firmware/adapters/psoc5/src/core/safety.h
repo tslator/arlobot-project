@@ -1,6 +1,5 @@
 /* safety.h — core safety monitor: fault latch + loop-overrun detection +
- * encoder sanity + command-guard bookkeeping (bead arlobot-x85.7.1, E6-i;
- * safety-v0 §4–§7).
+ * encoder sanity + command-guard bookkeeping (safety-v0 §4–§7).
  *
  * Pure-C11 module: no libc beyond stdint/stddef, no libm (decision A6), no
  * port access, no wall clock — time arrives only as the now_ms parameter of
@@ -10,12 +9,12 @@
  * cmd_reject_count, §5.1) that the 0x50 FAULT frame carries. Protocol
  * wiring (FAULT/FAULT_GET framing, the event-driven push, the force-IDLE
  * handover to arlo_modectl_force_idle, and the CMD_VEL NaN/inf payload
- * check) is the follow-up bead x85.7.2 — this module only computes and
- * records the state those paths consume.
+ * check) is owned by the protocol integration layer — this module only
+ * computes and records the state those paths consume.
  *
  * Fault taxonomy (§5). Codes 1–4 are the v0 set (code 5 is unused in v0);
  * code c occupies mask bit (c - 1) in both masks — the module-level
- * convention x85.7.2 mirrors on the wire:
+ * convention the protocol layer mirrors on the wire:
  *  - 1 loop_overrun         — §4, raised by arlo_safety_tick
  *  - 2 wdt_reset            — boot after WDT reset (§2); the boot path
  *                             reports it via arlo_safety_boot_latch
@@ -27,7 +26,7 @@
  * cause faults (2/3) have no runtime condition to un-fire, so they stay
  * active as long as they are latched. Any latched fault forces IDLE and
  * blocks PID/RAW entry with NACK(FW_FAULT) — that enforcement lives in
- * modectl (arlo_modectl_set_fw_fault + err 11, landed in E3); x85.7.2
+ * modectl (arlo_modectl_set_fw_fault + err 11); the protocol layer
  * mirrors latched_mask into it.
  *
  * Recovery (§5): latches clear only through arlo_safety_reset, the
@@ -41,6 +40,7 @@
  * NVRAM-blob fault owned by the boot/config paths, and this module never
  * references it.
  */
+/* design: safety-v0 §4–§7 */
 #ifndef ARLOBOT_SAFETY_H
 #define ARLOBOT_SAFETY_H
 
@@ -91,7 +91,7 @@ typedef struct arlo_safety {
     uint16_t near_miss_count;  /* §4 near-miss gaps */
     uint16_t enc_spike_count;  /* §6 substituted samples */
     uint16_t cmd_reject_count; /* §7 rejected CMD_VEL frames */
-    /* One-shot "mask changed" flag (x85.7.2 seam): set whenever
+    /* One-shot "mask changed" flag: set whenever
      * active_mask or latched_mask changes (set or clear); the protocol
      * owner takes-and-clears it with arlo_safety_take_mask_changed to
      * drive the event-driven FAULT push. */
@@ -139,7 +139,7 @@ void arlo_safety_boot_latch(arlo_safety_t *s, unsigned code);
  *    tick; a gap <= it resets the streak. Streak >=
  *    ARLO_SAFETY_OVERRUN_TICKS latches loop_overrun (active while the
  *    streak holds, latched until reset) — the caller owns the force-IDLE
- *    handover (x85.7.2 wires arlo_modectl_force_idle).
+ *    handover (the integration layer wires arlo_modectl_force_idle).
  *  - otherwise gap > ARLO_SAFETY_NEAR_MISS_MS increments near_miss_count
  *    (a gap that produced the missed-tick fault is not also a near-miss).
  * While suspended the overrun detector is inert (no streak accounting, no
@@ -170,8 +170,8 @@ void arlo_safety_set_suspend(arlo_safety_t *s, unsigned suspended);
 int32_t arlo_safety_enc_sample(arlo_safety_t *s, unsigned wheel, int32_t delta, uint32_t dt_ms);
 
 /* §7 command-guard bookkeeping: the dispatcher calls this once per
- * CMD_VEL rejected for a NaN/inf payload. Contract (caller-owned,
- * x85.7.2): the frame is NACK(BAD_PAYLOAD), the command is untouched,
+ * CMD_VEL rejected for a NaN/inf payload. Contract (caller-owned):
+ * the frame is NACK(BAD_PAYLOAD), the command is untouched,
  * and cmd_age_ms is NOT refreshed — a NaN-flooding host still times out
  * at 2 s. This module only counts (cmd_reject_count++). NULL module is
  * a no-op. */

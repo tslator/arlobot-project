@@ -1,6 +1,6 @@
-/* pid.h — two-wheel PID + accel limiter core module (bead arlobot-x85.5.5,
- * E4-iii; protocol §5.2 PID bullet, §7 pid.* and lim.* config keys,
- * repo-plan §7 E4 / B10 fixed-dt discipline).
+/* pid.h — two-wheel PID + accel limiter core module (protocol
+ * §5.2 PID bullet, §7 pid.* and lim.* config keys,
+ * repo-plan B10 fixed-dt discipline).
  *
  * Pure-C11 computation on the 50 Hz tick: no port access, no libc beyond
  * stdint/stddef, no wall clock (mcu-firmware.md pid.c row: "pure
@@ -17,8 +17,8 @@
  * sample's worth and the integral by at most one ki*err*dt step — never
  * one giant jump.
  *
- * Config keys (protocol §7; the caller owns the store — E5 lands the
- * pid.* and lim.* keys, so params and limits are caller-supplied and
+ * Config keys (protocol §7; the config store (config.h) owns the pid.* and
+ * lim.* keys, so params and limits are caller-supplied and
  * applied live through the setters):
  *  - pid.kp_l/ki_l/kd_l and pid.kp_r/ki_r/kd_r — per-wheel gains, ROM
  *    bounds [0, 100] (safety-v0 §7). arlo_pid_set_params applies a gain
@@ -34,12 +34,12 @@
  * Units: the limiter works in the chassis frame (v m/s forward, w rad/s
  * CCW — the CMD_VEL domain). Each tick converts the applied (v_cmd, w_cmd)
  * to wheel setpoints v_l = v - w*L/2, v_r = v + w*L/2 (m/s at the wheel
- * center, L = params.track_width = kin.track_width, caller-supplied until
- * E5 like the odom kinematic params), and each wheel PID tracks that
+ * center, L = params.track_width = kin.track_width, owned by the config
+ * store like the odom kinematic params), and each wheel PID tracks that
  * setpoint against the caller-measured wheel velocity (m/s, e.g. from the
  * §4.1 forward conversion). The gains are unit-carrying constants: the
  * §7 defaults are the legacy compiled-in values, and loop-gain
- * verification on the real plant is E6 sim work.
+ * verification on the real plant is simulation work.
  *
  * Per-wheel PID (independent left/right, discrete, fixed dt):
  *   err    = setpoint - input
@@ -61,7 +61,7 @@
  * ARLO_PID_PWM_CENTER_US to drive the PWM port, and mirrors the offsets
  * into the modectl outputs. While modectl reports settle_hold the PID
  * output must be gated to center by the integrator (safety-v0 §3) — the
- * same boundary modectl.h documents for the E3c PID path.
+ * same boundary modectl.h documents for the PID path.
  *
  * CMD_VEL timeout ramp-to-zero (§3.2 "PID command timeout" row, §5.2 PID
  * bullet, sim case S1): arlo_pid_ramp_to_zero is the real limiter behind
@@ -78,14 +78,15 @@
  * (a fresh CMD_VEL means the host is alive again — modectl cancels its
  * side the same way).
  *
- * Scope boundaries (later beads slot in without restructuring):
- *  - the config store and pid.* / lim.* key plumbing are E5; this module
+ * Scope boundaries (integration points):
+ *  - the config store (config.h) owns the pid.* / lim.* keys; this module
  *    only consumes the values through init/setters.
  *  - measuring wheel velocity from encoder counts and writing the PWM
  *    ports are adapter work; update() takes the measured velocities.
  *  - the integrator should call arlo_pid_reset() from its PID mode-exit
  *    hook so a re-entry starts from a zeroed limiter/integrator.
  */
+/* design: arlobot-protocol-v0 §5.2/§7 */
 #ifndef ARLOBOT_PID_H
 #define ARLOBOT_PID_H
 
@@ -108,8 +109,8 @@ extern "C" {
 #define ARLO_PID_PWM_MAX_US 500.0f
 
 /* Gains + the one kinematic the wheel-setpoint conversion needs.
- * Caller-supplied until E5's config store provides the pid.* keys
- * (kin.track_width likewise until the kin.* keys land). */
+ * Caller-supplied from the config store's pid.* keys (kin.track_width
+ * likewise from the kin.* keys). */
 typedef struct arlo_pid_params {
     float kp_l;        /* pid.kp_l */
     float ki_l;        /* pid.ki_l */

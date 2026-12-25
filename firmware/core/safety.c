@@ -1,5 +1,5 @@
-/* safety.c — core safety monitor implementation (bead arlobot-x85.7.1,
- * E6-i; safety-v0 §4–§7). See safety.h for the full contract: latch
+/* safety.c — core safety monitor implementation (safety-v0 §4–§7).
+ * See safety.h for the full contract: latch
  * semantics (RESET-only recovery), §4 loop health with the sanctioned-
  * blocker suspend rule, §6 encoder substitute-previous sanity, and §7
  * command-reject bookkeeping.
@@ -16,9 +16,11 @@ static int code_valid(unsigned code) {
     return code >= ARLO_FAULT_LOOP_OVERRUN && code <= ARLO_FAULT_ENCODER_IMPLAUSIBLE;
 }
 
-/* Latch a fault: set the latched bit (once — a re-fire of an already
- * latched code is not a new event), mark the condition active, bump
- * event_count on the transition, and raise the mask-changed flag. */
+/* Latch a fault code: set the latched bit (once — a re-fire of an
+ * already latched code is not a new event), bump event_count on the
+ * transition, and raise the mask-changed flag. Does NOT mark the
+ * condition active — each check site sets activity via
+ * safety_set_active(). */
 static void safety_latch(arlo_safety_t *s, unsigned code) {
     uint16_t bit = ARLO_FAULT_BIT(code);
     if (s->latched_mask & bit) {
@@ -110,7 +112,8 @@ void arlo_safety_tick(arlo_safety_t *s, uint32_t now_ms) {
     if (s->missed_streak >= ARLO_SAFETY_OVERRUN_TICKS) {
         /* 5 consecutive missed ticks (= 100 ms) → loop_overrun: latch
          * once, stay active while the streak holds. The caller owns the
-         * force-IDLE handover (x85.7.2). */
+         * force-IDLE handover (the integration layer wires
+         * arlo_modectl_force_idle). */
         safety_latch(s, ARLO_FAULT_LOOP_OVERRUN);
         safety_set_active(s, ARLO_FAULT_LOOP_OVERRUN, 1U);
     } else {

@@ -1,5 +1,5 @@
 /* nvmcore.h — NVRAM blob core: slot layout, state machines, commit
- * algorithm (bead arlobot-dvz.1, N1; nvram-blob-v0 §2–§8, §10).
+ * algorithm (nvram-blob-v0 §2–§8, §10).
  *
  * Pure-C11 core on top of the minimal nvm port (ports/nvm.h): all blob
  * logic — 16-byte header, per-slot ERASED/VALID/INVALID states, per-blob
@@ -49,6 +49,7 @@
  * No libc beyond stdint/stddef/string; no libm (A6). The bounds test is
  * NaN-safe by construction (min <= v && v <= max is false for NaN).
  */
+/* design: nvram-blob-v0 §2–§8, §10 */
 #ifndef ARLOBOT_NVMCORE_H
 #define ARLOBOT_NVMCORE_H
 
@@ -161,10 +162,15 @@ void arlo_nvm_init(arlo_nvm_t *n, const arlo_nvm_ops_t *ops);
 
 /* Boot validation (§5): classify every slot, derive both blob states,
  * load the highest-seq VALID slot (or defaults on FACTORY/INVALID) into
- * the RAM images, and set each blob's fault per the §5 table. */
+ * the RAM images, and set each blob's fault per the §5 table. Clears any
+ * in-flight commit flag. NULL n is a no-op. */
 void arlo_nvm_boot(arlo_nvm_t *n);
 
-/* Blob state / fault queries (§5, §10). */
+/* Blob state / fault queries (§5, §10). Degenerate inputs are safe:
+ * blob_state returns INVALID and slot_state returns SLOT_INVALID for a
+ * NULL n or an out-of-range selector (slot: 0 = A, 1 = B); blob_fault,
+ * nvm_error and cal_tables_present return false for a NULL n or an
+ * out-of-range blob selector. */
 arlo_nvm_blob_state_t arlo_nvm_blob_state(const arlo_nvm_t *n, arlo_nvm_blob_id_t blob);
 arlo_nvm_slot_state_t arlo_nvm_slot_state(const arlo_nvm_t *n, arlo_nvm_blob_id_t blob,
                                           uint8_t slot /* 0=A, 1=B */);
@@ -177,7 +183,9 @@ bool arlo_nvm_cal_tables_present(const arlo_nvm_t *n);
 /* RAM images loaded by boot/commit. config_image is always a valid
  * arlo_config_t (defaults when no VALID config slot). cal_image is the
  * raw 134 B §6 body; on FACTORY/INVALID it is the identity fallback
- * (n_left = n_right = 0, arrays and table_crc zeroed). */
+ * (n_left = n_right = 0, arrays and table_crc zeroed). Both images are
+ * populated from arlo_nvm_init onward (defaults pre-boot); each returns
+ * NULL only for a NULL n. */
 const arlo_config_t *arlo_nvm_config_image(const arlo_nvm_t *n);
 const uint8_t *arlo_nvm_cal_image(const arlo_nvm_t *n);
 
@@ -185,17 +193,20 @@ const uint8_t *arlo_nvm_cal_image(const arlo_nvm_t *n);
  * first (reject → ARLO_NVM_COMMIT_REJECT, NVRAM untouched), then the A/B
  * ping-pong write + read-back verify. On success the config image is the
  * committed payload and the config-blob fault clears; on verify/write
- * failure the fault is set and the old copy stays authoritative. */
+ * failure the fault is set and the old copy stays authoritative.
+ * NULL n or NULL cfg → REJECT without touching NVRAM. */
 arlo_nvm_commit_result_t arlo_nvm_commit_config(arlo_nvm_t *n, const arlo_config_t *cfg);
 
 /* CAL_WRITE_TABLE commit (§4): body is the 134 B §6 body verbatim,
- * validated with arlo_caltab_validate_body before any NVRAM access. */
+ * validated with arlo_caltab_validate_body before any NVRAM access
+ * (NULL body or body_len != 134 → REJECT, NVRAM untouched).
+ * NULL n → REJECT. */
 arlo_nvm_commit_result_t arlo_nvm_commit_cal(arlo_nvm_t *n, const uint8_t *body, size_t body_len);
 
 /* CFG_LOAD (§10): VALID → copy the persisted image over *live and
  * return ARLO_NVM_LOAD_OK; FACTORY → load defaults into *live,
  * ARLO_NVM_LOAD_FACTORY; INVALID → *live untouched,
- * ARLO_NVM_LOAD_NVM_ERROR. */
+ * ARLO_NVM_LOAD_NVM_ERROR. NULL n or NULL live → NVM_ERROR. */
 arlo_nvm_load_result_t arlo_nvm_cfg_load(arlo_nvm_t *n, arlo_config_t *live);
 
 /* NVM_ERASE (§4): erase all 64 rows of both regions (config + cal, both

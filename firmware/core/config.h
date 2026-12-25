@@ -1,9 +1,9 @@
-/* config.h — 19-key RAM config store core module (bead arlobot-x85.6.1,
- * E5-i; protocol §7, safety-v0 §7 ROM bounds, repo-plan §7 E5 / S14 core).
+/* config.h — 19-key RAM config store core module (protocol §7,
+ * safety-v0 §7 ROM bounds, safety-v0 sim case S14).
  *
  * Pure-C11 RAM store: no port access, no libc beyond stdint/stddef, no
- * persistence (CFG_SAVE/CFG_LOAD to NVRAM is E5-iii; the dispatcher that
- * decodes CFG_SET payloads and maps results to ACK/NACK is E5-ii).
+ * persistence (CFG_SAVE/CFG_LOAD to NVRAM and the dispatcher that decodes
+ * CFG_SET payloads and maps results to ACK/NACK live outside this module).
  *
  * Single source of truth for keys and bounds: the generated table
  * arlo_config_keys[] (gen/arlobot_codec.c) already carries key id, frozen
@@ -12,7 +12,7 @@
  * arlo_config_keys[i]; a linear lookup over the 19 entries is fine at
  * CFG_SET rates.
  *
- * Apply-time validation (§7 "CFG_SET applies live", safety §7 action
+ * Apply-time validation (§7 "CFG_SET applies live", safety-v0 §7 action
  * column), atomic reject on any violation — the live value is untouched:
  *  - unknown key            -> ARLO_CFG_BAD_PAYLOAD
  *  - value outside [min,max] (inclusive bounds)
@@ -22,10 +22,12 @@
  *      - all other keys     -> ARLO_CFG_BAD_PAYLOAD
  *  - NaN fails the range test and is rejected like any out-of-range value
  *
- * The result enum is deliberately small so the E5-ii dispatcher maps it
+ * The result enum is deliberately small so the dispatcher maps it
  * straight onto the §4 NACK error codes (BAD_PAYLOAD = 2, RATE_LIMIT = 8)
  * or ACK on success.
  */
+/* design: arlobot-protocol-v0 §7 */
+/* design: safety-v0 §7 */
 #ifndef ARLOBOT_CONFIG_H
 #define ARLOBOT_CONFIG_H
 
@@ -61,7 +63,8 @@ void arlo_config_init(arlo_config_t *c);
  * ROM default exactly as at init. NULL c is a no-op. */
 void arlo_config_reset(arlo_config_t *c);
 
-/* Table index for a key id: 0..18 if the key exists, -1 if unknown. */
+/* Table index for a key id: an index in [0, ARLO_CFG_KEY_COUNT) if the
+ * key exists, -1 if unknown. */
 int arlo_config_index(uint16_t key);
 
 /* Read the live value for key. Unknown key, NULL c or NULL out return

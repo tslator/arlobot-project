@@ -1,5 +1,5 @@
-/* nvmcore.c — NVRAM blob core implementation (bead arlobot-dvz.1, N1;
- * nvram-blob-v0 §2–§8, §10). See nvmcore.h for the rule summary.
+/* nvmcore.c — NVRAM blob core implementation (nvram-blob-v0 §2–§8, §10).
+ * See nvmcore.h for the rule summary.
  */
 #include "nvmcore.h"
 
@@ -14,11 +14,13 @@
 
 #define ROW_SIZE 16U
 
+/* Exact payload size per blob (§3.1): config 76 B, cal 134 B. */
 static uint16_t blob_payload_size(arlo_nvm_blob_id_t blob) {
     return blob == ARLO_NVM_BLOB_CONFIG ? (uint16_t)ARLO_NVM_CONFIG_PAYLOAD
                                         : (uint16_t)ARLO_NVM_CAL_PAYLOAD;
 }
 
+/* Expected header magic per blob (§3). */
 static uint32_t blob_magic(arlo_nvm_blob_id_t blob) {
     return blob == ARLO_NVM_BLOB_CONFIG ? ARLO_NVM_MAGIC_CONFIG : ARLO_NVM_MAGIC_CAL;
 }
@@ -107,6 +109,9 @@ static uint16_t slot_crc(const uint8_t *hdr, const uint8_t *payload, uint16_t pa
     return arlo_crc16_ccitt_false(buf, (size_t)12U + payload_size);
 }
 
+/* Build a 16 B slot header (§3) for payload (payload_size bytes):
+ * magic, fmt_version, exact payload_size, seq, and the CRC over header
+ * bytes 0..11 + payload; reserved = 0. */
 static void header_build(uint8_t *hdr, uint32_t magic, uint16_t payload_size, uint32_t seq,
                          const uint8_t *payload) {
     put_u32_le(hdr + 0, magic);
@@ -146,7 +151,10 @@ static bool slot_bytes_valid(arlo_nvm_blob_id_t blob, const uint8_t *hdr, const 
 }
 
 /* Classify one slot on the medium (§5). ERASED = header row all 0x00
- * (PSoC factory state) or all 0xFF (defensive alias, T8b). */
+ * (PSoC factory state) or all 0xFF (defensive alias, T8b). seq_out
+ * (optional) receives 0 when the header row cannot be read, otherwise
+ * the raw header seq — even for slots that end up INVALID, so callers
+ * can apply the equal-seq belt-and-braces rule. */
 static arlo_nvm_slot_state_t classify_slot(const arlo_nvm_t *n, arlo_nvm_blob_id_t blob,
                                            uint8_t slot, uint32_t *seq_out) {
     uint8_t hdr[ARLO_NVM_HEADER_SIZE];

@@ -11,6 +11,13 @@
  * Geometry (nvram §2, datasheet A1): total size 2048 B, organized as 128
  * rows of 16 B; the row is the write/erase granularity, and the erased
  * state is 0x00 (PSoC 5LP factory/erased state).
+ *
+ * Blocking semantics (nvram §9): every operation completes inline before
+ * returning. nvm_write_rows performs a blocking erase+program of each
+ * whole row — callers never need to erase before writing. Per-row cost
+ * on PSoC 5LP is ~10 ms typical / 20 ms max, so long multi-row runs are
+ * watchdog-relevant: a full 128-row erase takes roughly 0.6–2 s and the
+ * caller must feed the watchdog around it.
  */
 #ifndef ARLO_PORTS_NVM_H
 #define ARLO_PORTS_NVM_H
@@ -23,17 +30,20 @@
 #define NVM_NUM_ROWS 128U /* NVM_SIZE / NVM_ROW_SIZE */
 
 /* Read len bytes at byte offset off (off + len <= NVM_SIZE). Returns false
- * on out-of-bounds requests or an underlying I/O failure. */
+ * on out-of-bounds requests, a NULL buf, or an underlying I/O failure. */
 bool nvm_read(uint16_t off, uint8_t *buf, uint16_t len);
 
 /* Write full rows starting at row-aligned byte offset off (off %
  * NVM_ROW_SIZE == 0, off + n_rows*NVM_ROW_SIZE <= NVM_SIZE). buf holds
- * n_rows*NVM_ROW_SIZE bytes. Returns false on out-of-bounds/unaligned
- * requests or an underlying I/O failure. */
+ * n_rows*NVM_ROW_SIZE bytes. Each row write is a blocking erase+program
+ * (~10 ms typ / 20 ms max per row), so callers need not erase first.
+ * Returns false on out-of-bounds/unaligned requests, a NULL buf, or an
+ * underlying I/O failure. */
 bool nvm_write_rows(uint16_t off, const uint8_t *buf, uint16_t n_rows);
 
 /* Erase full rows starting at row-aligned byte offset off: fills each row
- * with 0x00 (the PSoC 5LP erased state). Same bounds rules as
+ * with 0x00 (the PSoC 5LP erased state), blocking ~10 ms typ / 20 ms max
+ * per row (feed the watchdog around large erases). Same bounds rules as
  * nvm_write_rows. Returns false on out-of-bounds/unaligned requests or an
  * underlying I/O failure. */
 bool nvm_erase_rows(uint16_t off, uint16_t n_rows);

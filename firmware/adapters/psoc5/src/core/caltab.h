@@ -1,14 +1,13 @@
 /* caltab.h — calibration table validator + mirror-reverse lookup
- * (bead arlobot-x85.4.3.2, E3c-ii; protocol §6 + B4 amendment,
- * cal-capture-v0 §2).
+ * (protocol §6 + protocol B4 amendment, cal-capture-v0 §2).
  *
  * Pure-C11 module: no libc beyond stdint/stddef/string, no ports/
  * dependency. Two independent jobs:
  *
- * 1. CAL_WRITE_TABLE validator (§6, B4 2026-12-20): a decoded payload is
+ * 1. CAL_WRITE_TABLE validator (§6, protocol B4 2026-12-20): a decoded payload is
  *    accepted only when
  *      - n_left and n_right are each 0..16 (0 = identity fallback, §6),
- *      - every stored pwm point lies in the B4 validator domain
+ *      - every stored pwm point lies in the protocol B4 validator domain
  *        [1500, 2000] µs — points below 1500 µs are ambiguous under the
  *        mirror-reverse convention and are NEVER stored,
  *      - the pwm points of each side are strictly monotonic increasing,
@@ -24,7 +23,7 @@
  *    active (§6 single-shot validate-apply-persist); the wiring lives in
  *    session.c's CAL_WRITE_TABLE path.
  *
- * 2. Mirror-reverse lookup (cal-capture §2 + B4): the stored table is a
+ * 2. Mirror-reverse lookup (cal-capture §2 + protocol B4): the stored table is a
  *    magnitude curve |pwm−1500| ↔ |cps|. A signed commanded CPS searches
  *    the magnitude table by |cps| (linear interpolation of the CPS→PWM
  *    inverse, clamped at both ends) and the command sign is applied on
@@ -39,7 +38,7 @@
  *    "empty/never-calibrated tables fall back to a linear identity
  *    mapping").
  *
- * Scope boundaries (later beads):
+ * Scope boundaries (integration points):
  *  - Applying/persisting an accepted table (RAM copy + NVRAM commit +
  *    ACK) is the dispatcher/NVRAM path; this module only decides
  *    accept/reject and answers the magnitude-curve lookup.
@@ -48,6 +47,8 @@
  *    anchor, monotonic medians); the validator enforces the §6 rules
  *    verbatim (pwm monotonicity, ranges, CRC) and nothing more.
  */
+/* design: arlobot-protocol-v0 §6 */
+/* design: cal-capture-v0 §2 */
 #ifndef ARLOBOT_CALTAB_H
 #define ARLOBOT_CALTAB_H
 
@@ -63,9 +64,9 @@ extern "C" {
 /* Table geometry (§6): 16 points per side. */
 #define ARLO_CALTAB_MAX_POINTS 16U
 
-/* PWM center (neutral) and the B4 validator domain [1500, 2000] µs. The
+/* PWM center (neutral) and the protocol B4 validator domain [1500, 2000] µs. The
  * physical layout bound is [1000, 2000] µs (§6) — the identity fallback
- * clamps to that, the validator accepts only the B4 domain. */
+ * clamps to that, the validator accepts only the protocol B4 domain. */
 #define ARLO_CALTAB_PWM_CENTER_US 1500
 #define ARLO_CALTAB_PWM_MIN_US 1500
 #define ARLO_CALTAB_PWM_MAX_US 2000
@@ -74,7 +75,7 @@ extern "C" {
 /* Stored cps magnitude bound (§6: cps within [0, 8000]). */
 #define ARLO_CALTAB_CPS_MAX 8000
 
-/* Validate a decoded CAL_WRITE_TABLE payload (§6 + B4). Returns 1 when
+/* Validate a decoded CAL_WRITE_TABLE payload (§6 + protocol B4). Returns 1 when
  * the table may be applied, 0 when it must be rejected with
  * NACK(BAD_PAYLOAD). Pure: touches nothing but its argument. NULL is a
  * rejection. */
@@ -84,7 +85,8 @@ int arlo_caltab_validate_write_table(const arlo_cal_write_table_fields_t *fields
  * four i16 arrays, table_crc little-endian): decode + validate without
  * the caller staging a fields struct. Used by the NVRAM commit path
  * (nvram-blob-v0 §4 step 1), which holds the wire bytes verbatim.
- * Returns 1 accept / 0 reject; NULL or a short buffer reject. */
+ * Returns 1 accept / 0 reject. Rejection is exact: NULL body or
+ * body_len != 134 (the §6 body size) rejects before any rule check. */
 int arlo_caltab_validate_body(const uint8_t *body, size_t body_len);
 
 /* One motor's stored magnitude curve (|pwm−1500| ↔ |cps|), the first n
@@ -102,7 +104,7 @@ typedef struct arlo_caltab {
 void arlo_caltab_load(arlo_caltab_t *t, uint8_t n, const int16_t pwm_us[ARLO_CALTAB_MAX_POINTS],
                       const int16_t cps[ARLO_CALTAB_MAX_POINTS]);
 
-/* Mirror-reverse inverse lookup (cal-capture §2 + B4): signed commanded
+/* Mirror-reverse inverse lookup (cal-capture §2 + protocol B4): signed commanded
  * CPS → absolute PWM in µs. Positive commands read the stored curve
  * directly; negative commands take the mirrored point (sign applied on
  * output, pwm(+m) + pwm(−m) = 3000). Out-of-range magnitudes clamp to
