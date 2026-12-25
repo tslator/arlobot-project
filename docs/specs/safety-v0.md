@@ -50,6 +50,24 @@ match: S3 is a single block (near-miss, no fault), S4 is sustained starvation
 (≥ 5 consecutive late ticks, as the smoke injects). No protocol, format, or
 firmware-behavior change — the amendment codifies the implemented detector
 semantics.
+**Amendment C21 (2026-12-25):** RESET/NVM_ERASE contract decisions ([ADR-0033](../adr/0033-reset-nvm-erase-contracts.md), companion nvram-blob **A5**):
+(1) the §3/S17 mid-commit `RESET` response conflict with nvram-blob §4 req. 7 /
+T16 is resolved in favor of **deferral** — a `RESET` or `NVM_ERASE` arriving
+while an NVRAM commit is in flight is queued and answered after the commit
+returns (exactly one response per frame, arrival order), **not** `NACK(BUSY)`;
+`BUSY` stays reserved for reentrant save commits (nvram §4 step 6). The
+`NVM_ERASE` mid-commit response, previously unspecified, is the same deferral.
+(2) The **post-ACK erase-failure contract** is frozen (§4): the erase loop
+checks each row result, latches a `.noinit` marker on failure, and reboots
+anyway; boot classification (§5) reports the torn region and a new `fw_fault`
+code 6 `nvm_erase_failed` tells the host the erase did not complete.
+(3) The **magic-mismatch / malformed-body rejection rule** is stated for the
+safety-owned magic commands (`RESET`, `NVM_ERASE`, `ESTOP_CLEAR`):
+`NACK(BAD_PAYLOAD)`, no effect, checked after the pre-HELLO and
+non-controlling-client gates (§7). (4) "ACK, then reboot" now states the ACK
+must be **fully transmitted** (adapter drains the UART TX FIFO) before the
+reset acts (§3). Items (1)–(2) are behavioral decisions; (3) codifies uniform
+implemented behavior; (4) is editorial for the sim, binding for PSoC.
 **Companions:** `arlobot-protocol-v0.md` (frozen), `nvram-blob-v0.md` (frozen,
 incl. A1 datasheet corrections: erased state 0x00, row write 10/20 ms, 500 ms
 save-ACK timeout, reset-during-write prohibition).
@@ -147,9 +165,19 @@ wire instead of silently resetting.
 - **RESET (0x08) while driving:** immediate reboot (frozen "ACK, then reboot"
   confirmed as *immediate*). Relay opens via reset pin states — instant power cut,
   no ramp-down. RESET must remain trustworthy as an escape hatch when the loop is
-  wedged. **Exception:** while an NVRAM commit is in flight, `RESET` is
-  `NACK(BUSY)` — the reset-during-write prohibition (nvram-blob §4 req. 7)
-  outranks immediacy; commits are bounded ≤ ~250 ms so the deferral is short.
+  wedged. **TX drain (C21):** "ACK, then reboot" means the ACK is **fully
+  transmitted** before the reset acts — the adapter drains/flushes the UART TX
+  FIFO, then resets; a reboot that discards untransmitted ACK bytes violates the
+  spec (invisible in the sim, where writes complete synchronously; binding on
+  PSoC). **Exception (C21, replaces the former `NACK(BUSY)` rule):** while an
+  NVRAM commit is in flight, `RESET` is **deferred** — the frame is queued and
+  handled after the commit returns: ACK (drained), then reboot. The
+  reset-during-write prohibition (nvram-blob §4 req. 7) outranks immediacy;
+  commits are bounded ≤ ~250 ms so the deferral is short. Exactly one response
+  per received frame, in arrival order, after the commit's own response;
+  `NACK(BUSY)` is **not** the mid-commit `RESET` response (it stays reserved for
+  reentrant save commits, nvram-blob §4 step 6). `NVM_ERASE` arriving mid-commit
+  follows the same deferral (§4, nvram-blob §4 req. 7 A5).
 
 ## 4. Control-loop health
 
@@ -200,7 +228,27 @@ wire instead of silently resetting.
   and then hard-relay-cut at the reboot is exactly the hazard this gating removes.
   Protocol ACK-then-act order is preserved (ACK, force IDLE, erase, reboot —
   nvram-blob §4). An in-flight
-  commit is never preempted (nvram-blob §4 req. 7).
+  commit is never preempted (nvram-blob §4 req. 7). A `NVM_ERASE` arriving
+  mid-commit is **deferred** exactly like `RESET` (§3, C21).
+- **Post-ACK erase-failure contract (C21, [ADR-0033](../adr/0033-reset-nvm-erase-contracts.md)):**
+  the frozen order is ACK → force IDLE → erase → reboot, so a row failure
+  discovered during the erase occurs **after** the only permitted response —
+  a `NACK(NVM_ERROR)` after the ACK is impossible and must not be attempted.
+  The erase loop checks each row result (port status; where the backend
+  reports none, read-back that the row reads all-`0x00`) and stops at the
+  first failed row; on failure it writes an **erase-fault marker** to a
+  `.noinit` RAM word (same channel as the hard-fault marker, §2) and
+  **proceeds to reboot anyway** — IDLE is already forced, and boot
+  re-validation is the safe recovery. At boot the marker latches
+  `fw_fault(nvm_erase_failed)` (code 6, §5) and normal nvram-blob §5
+  classification reports the torn region (erased header → ERASED with payload
+  residue ignored; untouched slot → old VALID data restored; torn slot →
+  INVALID → blob fault). The host learns after re-HELLO via `STATUS` bit9
+  (and bit3 where classification produced a blob fault) and the event-driven
+  `FAULT` frame, and recovers by `RESET` (clears the latch) then re-issuing
+  `NVM_ERASE` or accepting the boot-classified state. Frames arriving during
+  the erase window go unanswered — the reboot follows and the host re-HELLOes
+  (nvram-blob §4 tolerates ~2 s offline).
 - **Commit-blocking semantics (B10, 2026-12-20):** the nvram-blob §1 datasheet
   quote ("CPU code execution can continue from flash during EEPROM writes") is
   about the flash bus, not the control loop: the EEPROM write API is blocking,
@@ -237,6 +285,7 @@ and `nvm_error` (bit3). Any latched fault forces IDLE and blocks PID/RAW entry w
 | 3 | `hard_fault` | `.noinit` marker present at boot | IDLE at boot, latch |
 | 4 | `encoder_implausible` | §6 rule | force IDLE, latch |
 | 5 | `config_out_of_range` | not used in v0 — load-time range violations invalidate the slot instead (§7), surfacing as `nvm_error` | — |
+| 6 | `nvm_erase_failed` | `.noinit` erase-fault marker present at boot — an `NVM_ERASE` row failed after the ACK (§4 C21) | IDLE at boot, latch |
 
 **Recovery:** latched until `RESET` (magic). No live clear command, no auto-clear.
 Boot re-validates everything; a persistent fault produces a visible boot loop with
@@ -273,6 +322,15 @@ the relay open between attempts.
 - **`CMD_VEL` NaN/inf:** `NACK(BAD_PAYLOAD)`; command untouched; `cmd_age_ms`
   **not** refreshed (a NaN-flooding host still times out at 2 s). Rejection
   counted in `cmd_reject_count`.
+- **Magic-mismatch / malformed body (C21):** the magic-bearing commands —
+  `RESET`, `NVM_ERASE`, `ESTOP_CLEAR` here; `CFG_SAVE`, `CFG_LOAD`, `CFG_CLEAR`,
+  `CAL_CLEAR` per nvram-blob §10 — reject a magic mismatch or malformed body
+  (wrong body length) with `NACK(BAD_PAYLOAD)` and **no effect**: no state
+  change, no RAM change, no NVRAM touch, no reboot. Fixed precedence: the
+  pre-HELLO gate (`NACK(NOT_READY)`, protocol §2) and the non-controlling-client
+  gate (`NACK(BUSY)`, protocol §2 C7) run **before** the magic/body check;
+  command state gates (e.g. `CFG_LOAD` on an INVALID blob → `NACK(NVM_ERROR)`)
+  run after it.
 - **Absurd finite values:** clamped to `lim.v_max` / `lim.w_max` (frozen); the
   accel limiter bounds the ramp. Clamping *is* the guard.
 - **Hard per-key bounds table in ROM**, enforced at three points: `CFG_SET` apply,
@@ -410,8 +468,9 @@ these reports (ADR-0011).
 | S14 | `CFG_SET` at each bound edge (in/out) | in-range applies + ACK; out-of-range `NACK(BAD_PAYLOAD)`, live config untouched |
 | S15 | `RESET` while PID driving at speed | ACK, immediate reboot, relay opens instantly, boot state table holds |
 | S16 | `FAULT_GET` against pre-bump firmware model | `NACK(UNKNOWN_MSG)` (probe behavior) |
-| S17 | `CAL_WRITE_TABLE` with worst-case row timing (10 × 20 ms) | no `fw_fault(loop_overrun)` (monitor suspended during commit); ACK ≤ 500 ms; `RESET` mid-commit → `NACK(BUSY)` |
+| S17 | `CAL_WRITE_TABLE` with worst-case row timing (10 × 20 ms) | no `fw_fault(loop_overrun)` (monitor suspended during commit); ACK ≤ 500 ms; `RESET` mid-commit → **deferred**: queued, ACKed after the commit's own response, then reboot (C21 — **not** `NACK(BUSY)`) |
 | S18 | `NVM_ERASE` with worst-case row timing (64 × 20 ms), issued from IDLE and from PID | erase completes with **no WDT reset** (fed between rows, §2) and no `fw_fault(loop_overrun)` (monitor suspended, §4); FACTORY reboot after ≈ 1.3 s. When issued in PID: IDLE forced **before** the erase starts (relay off, PWM centered) — no last-PWM hold through the erase, no hold-then-cut (§4) |
+| S19 | `NVM_ERASE` with injected mid-erase row failure (sim file backend) | the ACK is still the only response; the reboot still happens (§4 C21); boot latches `fw_fault(nvm_erase_failed)` (code 6) and nvram-blob §5 classification reports the torn region (ERASED / old VALID / INVALID per rows reached); host sees STATUS bit9 (and bit3 where a blob fault resulted) after re-HELLO; `RESET` clears the latch, re-erase recovers |
 
 ## 10. Frozen decisions of record
 
@@ -429,7 +488,10 @@ ROM bounds table enforced at set/save/**load** (load violation ⇒ slot INVALID,
 mirrored as nvram-blob T17); NaN/inf rejection without timeout refresh;
 `/emergency_stop` `std_msgs/Bool` rising edge; uniform ESTOP in all states
 (protocol amendment v0.2 adds `ESTOP` to the IDLE-accepted set, protocol §5.2);
-immediate RESET except `NACK(BUSY)` during in-flight commit; no PWM output
+immediate RESET except **deferral** behind an in-flight commit (C21: queued,
+answered after the commit's own response, then act; `BUSY` reserved for
+reentrant saves); ACK fully transmitted (TX FIFO drained) before any reset
+acts (C21); no PWM output
 verify in v0; physical ESTOP interlock and motor-driver overcurrent cutoff are
 **F4 hardware requirements** with relay/motor-driver verification criteria
 R1–R4 (§8.1, C12; ADR-0017); F4 report content for T14/T16/S15, the measured

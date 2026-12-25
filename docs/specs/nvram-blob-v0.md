@@ -18,6 +18,18 @@ Two corrections: erased state is **0x00** (not 0xFF), and row write time is
 `arlobot-protocol-v0.md` §1.4 to **CRC-16/CCITT-FALSE** (poly 0x1021, init 0xFFFF,
 refin/refout false, xorout 0x0000; KAT: ASCII `123456789` → 0x29B1). No format,
 size, or protocol change.
+**Amendment A5 (2026-12-25):** RESET/NVM_ERASE contract decisions ([ADR-0033](../adr/0033-reset-nvm-erase-contracts.md), companion safety-v0 **C21**):
+§4 req. 7's "never preempts" is pinned to **deferral** — a `RESET`/`NVM_ERASE`
+arriving mid-commit is queued and answered after the commit returns (exactly
+one response per frame, arrival order), never `NACK(BUSY)` (reserved for
+reentrant saves, step 6); the **post-ACK erase-failure contract** is frozen
+(§4: per-row result check, `.noinit` erase-fault marker, reboot anyway, boot
+classification + safety-v0 `fw_fault` code 6 `nvm_erase_failed`); the
+**magic/body rejection rule** is stated for this doc's magic commands (§10,
+T19); "ACK, then reboot" requires the ACK **fully transmitted** (UART TX FIFO
+drained) before the reset acts. Letter note: beads arlobot-54n.1/.2 informally
+reserved A3/A4 but had not executed at amendment time — this amendment takes
+A5 so those reservations stay intact (no renumbering).
 **Scope:** persistent storage on PSoC5LP emulated EEPROM (and its sim file twin) for the
 clean-slate `arlobot_freesoc` reimplementation. Companion to `arlobot-protocol-v0.md`
 (frozen); this document requires **no protocol changes** — all interactions map onto
@@ -128,6 +140,15 @@ under a valid header are ignored (CRC covers `payload_size` bytes only).
    no reset source can fire mid-row-write — watchdog timeout ≫ 20 ms (and serviced
    around row ops), low-voltage detect configured to **interrupt, not reset**, and
    `RESET`/`NVM_ERASE` handling never preempts an in-flight commit.
+   **Deferral rule (A5, [ADR-0033](../adr/0033-reset-nvm-erase-contracts.md)):**
+   "never preempts" means **deferred, not rejected** — a `RESET` or `NVM_ERASE`
+   frame arriving while a commit is in flight is queued and handled after the
+   commit returns, answered in arrival order with exactly one response per
+   frame (the commit's own ACK/NACK first, then the deferred command's ACK,
+   then its action: deferred `RESET` → ACK, TX drain, reboot; deferred
+   `NVM_ERASE` → ACK, force IDLE, erase, reboot). `NACK(BUSY)` is reserved for
+   reentrant save commits (step 6) and is **not** the mid-commit response for
+   `RESET`/`NVM_ERASE` (safety-v0 §3/§4 C21; T16).
 
 Power loss anywhere in steps 4–5 leaves at most one torn slot; boot (§5) falls back
 to the intact copy or FACTORY state.
@@ -146,6 +167,23 @@ and the `loop_overrun` monitor is suspended for its duration — same inter-row
 feeding rule as the commit algorithm above (safety-v0 §2, §4 A4), so the 200 ms
 WDT never fires mid-erase despite the ≥ 0.6 s total. Result: guaranteed true
 FACTORY state (rows read 0x00), no `nvm_error`.
+
+**TX drain (A5):** the `NVM_ERASE` ACK (and the `RESET` ACK) must be **fully
+transmitted** — the adapter drains/flushes the UART TX FIFO — before the erase
+or the reboot acts (safety-v0 §3 C21). **Post-ACK erase-failure contract
+(A5, [ADR-0033](../adr/0033-reset-nvm-erase-contracts.md)):** because the
+frozen order is ACK → force IDLE → erase → reboot, a row failure discovered
+during the erase occurs **after** the only permitted response — a
+`NACK(NVM_ERROR)` is impossible and must not be attempted. The erase loop
+checks each row result (port status; where the backend reports none, read-back
+that the row reads all-`0x00`), stops at the first failed row, writes an
+erase-fault marker to a `.noinit` RAM word, and **reboots anyway**. Boot
+latches `fw_fault(nvm_erase_failed)` from the marker (safety-v0 §5 code 6) and
+classifies the region normally per §5 — erased header → ERASED (payload
+residue ignored), untouched slot → old VALID data restored, torn slot →
+INVALID → blob fault — so the host learns via `STATUS`/`FAULT` after re-HELLO
+and recovers by `RESET` + re-erase (safety-v0 §4 C21). Frames arriving during
+the erase window go unanswered: the reboot follows and the host re-HELLOes.
 
 ## 5. Boot validation & state machines
 
@@ -230,7 +268,8 @@ for this write pattern. **No wear leveling.** Reserved region untouched.
 | `CFG_SAVE` / `CAL_WRITE_TABLE` ACK | commit + read-back verify complete (§4); **host ACK timeout extended to 500 ms for these two commands only** (protocol v0.1 clarification); mid-save retry → `NACK(BUSY)` |
 | `CFG_LOAD` | reload persisted blob over RAM config. FACTORY → load defaults, ACK. INVALID → `NACK(NVM_ERROR)`, running config untouched |
 | `CFG_SET` / `CAL_CLEAR` / `CFG_CLEAR` | RAM-only; persistence only via SAVE |
-| `NVM_ERASE` | full erase of both regions (64 rows), then reboot → FACTORY; host tolerates MCU offline up to ~2 s before re-HELLO (§4) |
+| `NVM_ERASE` | full erase of both regions (64 rows), then reboot → FACTORY; host tolerates MCU offline up to ~2 s before re-HELLO (§4); mid-commit arrival → **deferred** (req. 7 A5); post-ACK row failure → marker + reboot anyway + boot `fw_fault(nvm_erase_failed)` (§4 A5); ACK fully transmitted before erase/reboot acts (A5) |
+| Magic mismatch / malformed body (A5) | `CFG_SAVE`/`CFG_LOAD`/`CFG_CLEAR`/`CAL_CLEAR` (and `RESET`/`NVM_ERASE`/`ESTOP_CLEAR`, safety-v0 §7): magic mismatch or wrong body length → `NACK(BAD_PAYLOAD)`, **no effect** — no NVRAM touch, no RAM change, no reboot; checked **after** the pre-HELLO gate (`NACK(NOT_READY)`, protocol §2) and the non-controlling-client gate (`NACK(BUSY)`, protocol §2 C7), **before** command state gates (e.g. `CFG_LOAD` on an INVALID blob → `NACK(NVM_ERROR)`) |
 | Per-blob fault diagnosis by host | `CFG_LOAD` NACKs `NVM_ERROR` only for a bad config blob; `caps` bit1 / `CAL_GET_TABLE` reveal cal-blob state — no new protocol surface needed |
 | Config FACTORY vs VALID indistinguishable to host (C8, 2026-12-20) | `CFG_LOAD` ACKs identically whether the config blob was FACTORY (in-code defaults loaded) or VALID (saved values reloaded), so the host cannot tell "never saved" from "saved values" without reading all 19 keys; unlike cal (`caps` bit1), config has no capability bit. **Accepted for v0** — no new protocol surface; revisit if a host need emerges |
 
@@ -268,8 +307,10 @@ for this write pattern. **No wear leveling.** Reserved region untouched.
 | T13 | NVM_ERASE → reboot | FACTORY, no fault, both regions all 0x00 |
 | T14 | Sim↔PSoC parity: golden blob images byte-identical for the same command sequence (shared core code, shared codec) | identical bytes |
 | T15 | Sim file policy: missing → created 0x00; wrong size → refuse start | as specified §9 |
-| T16 | Reset-during-write guard (PSoC): watchdog period ≫ 20 ms row write; LVD → interrupt not reset; RESET command deferred while commit in flight | no torn row from any reset source (§4 req. 7) |
+| T16 | Reset-during-write guard (PSoC): watchdog period ≫ 20 ms row write; LVD → interrupt not reset; RESET command deferred while commit in flight (**deferred, not `NACK(BUSY)`** — ACK after the commit returns, then act; A5) | no torn row from any reset source (§4 req. 7) |
 | T17 | CRC-valid config slot with one out-of-bounds value (e.g. `lim.v_max = 500`, safety-v0 bounds table) | slot INVALID → defaults + config-blob fault → `nvm_error`; `SET_MODE(PID/RAW)` → `NACK(NVM_ERROR)` (safety-v0 amendment) |
+| T18 | `NVM_ERASE` with injected mid-erase row failure (sim file backend) | the ACK is the only response; the reboot still happens (§4 A5); boot: `fw_fault(nvm_erase_failed)` latched + §5 classification of the torn region (ERASED / old VALID / INVALID per rows reached) — no silent success claim; `RESET` clears the latch, re-erase recovers |
+| T19 | Magic mismatch / short body on `CFG_SAVE`/`CFG_LOAD`/`CFG_CLEAR`/`CAL_CLEAR` | `NACK(BAD_PAYLOAD)`, NVRAM and RAM untouched (§10 A5); pre-HELLO → `NACK(NOT_READY)` and non-controlling-client → `NACK(BUSY)` take precedence over the magic/body check |
 
 ## 13. Size budget summary
 
@@ -292,4 +333,8 @@ protocol amended by v0.1 (save-ACK timeout — the only change this companion
 doc forced), v0.2 (safety additive surface — comes from safety-v0.md, not this
 doc), and v0.3 (CRC-16/CCITT-FALSE pinning, which references this doc's §3 CRC
 usage) (C10, 2026-12-20). Safety-v0
-amendment: config value range-check at load is part of slot VALIDity (§5, T17).*
+amendment: config value range-check at load is part of slot VALIDity (§5, T17).
+A5 (ADR-0033): mid-commit `RESET`/`NVM_ERASE` **deferral** (not `BUSY`);
+post-ACK erase failure → marker + reboot anyway + boot classification +
+`fw_fault(nvm_erase_failed)`; magic/body rejection `NACK(BAD_PAYLOAD)` after
+the session gates; ACK fully transmitted before reset acts.*
