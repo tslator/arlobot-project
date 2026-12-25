@@ -18,6 +18,24 @@ Two corrections: erased state is **0x00** (not 0xFF), and row write time is
 `arlobot-protocol-v0.md` §1.4 to **CRC-16/CCITT-FALSE** (poly 0x1021, init 0xFFFF,
 refin/refout false, xorout 0x0000; KAT: ASCII `123456789` → 0x29B1). No format,
 size, or protocol change.
+**Amendment A3 (2026-12-25)** ([ADR-0035](../adr/0035-nvram-commit-verify-durability-scope.md)):
+§4 step 5 becomes **byte-exact read-back verification** — the complete 16-byte
+header and exactly `payload_size` payload bytes must match the intended image,
+the slot CRC is validated, padding/trailing rows are ignored; read failure,
+mismatch, or invalid slot → fault + `NACK(NVM_ERROR)`; ACK only after successful
+verification. §9 gains the **scoped durability contract** for adapters: durable
+w.r.t. storage-subsystem reset, write-through-only caching (write-back echo
+nonconforming), sim host-crash/power-loss fidelity explicitly out of scope
+(MCU power loss is modeled at the ops level by §12 T7). No format, size, or
+protocol change.
+**Amendment A4 (2026-12-25)** ([ADR-0036](../adr/0036-nvram-commit-abort-on-read-failure.md)):
+§4 step 2 gains the **classification read-failure abort** — if *any*
+classification read of either slot fails (header row **or** payload), the commit
+aborts **before any write**: blob fault set, in-flight commit flag cleared,
+`NACK(NVM_ERROR)`; target selection and seq derivation must not proceed on a
+slot whose header or payload could not be read. Boot classification (§5) is
+**not** changed by A4 — the boot-side read-failure swallow is tracked separately
+(bead arlobot-54n.10). No format, size, or protocol change.
 **Amendment A5 (2026-12-25):** RESET/NVM_ERASE contract decisions ([ADR-0033](../adr/0033-reset-nvm-erase-contracts.md), companion safety-v0 **C21**):
 §4 req. 7's "never preempts" is pinned to **deferral** — a `RESET`/`NVM_ERASE`
 arriving mid-commit is queued and answered after the commit returns (exactly
@@ -30,6 +48,14 @@ T19); "ACK, then reboot" requires the ACK **fully transmitted** (UART TX FIFO
 drained) before the reset acts. Letter note: beads arlobot-54n.1/.2 informally
 reserved A3/A4 but had not executed at amendment time — this amendment takes
 A5 so those reservations stay intact (no renumbering).
+**Amendment A6 (2026-12-25)** ([ADR-0037](../adr/0037-nvram-boot-classification-read-failure.md)):
+§5 gains the **boot classification read-failure rule** — if a slot's
+classification read fails (header row **or** payload), the blob fault is set
+even when the other slot classifies VALID and loads cleanly; the failed slot
+is reported INVALID (no new READ_ERROR slot state), the readable slot's image
+is still loaded so the robot stays usable, and the degraded medium surfaces
+via `STATUS.nvm_error` instead of being silently swallowed. Symmetric with A4
+on the commit side. No format, size, or protocol change.
 **Scope:** persistent storage on PSoC5LP emulated EEPROM (and its sim file twin) for the
 clean-slate `arlobot_freesoc` reimplementation. Companion to `arlobot-protocol-v0.md`
 (frozen); this document requires **no protocol changes** — all interactions map onto
@@ -124,10 +150,28 @@ under a valid header are ignored (CRC covers `payload_size` bytes only).
 2. Read both slot headers of the target blob. **Target = the non-VALID slot; if both
    VALID, the lower-seq slot.** Invariant: *never erase the only VALID copy* — at any
    instant during a commit, at least one intact copy (VALID or FACTORY-clean) exists.
+   **Classification read-failure abort (A4, [ADR-0036](../adr/0036-nvram-commit-abort-on-read-failure.md)):**
+   if any classification read of either slot fails — the header row **or** the
+   payload — abort the commit **before any write**: set this blob's fault, clear
+   the in-flight commit flag, `NACK(NVM_ERROR)`. Target selection and seq
+   derivation (step 3) must not proceed on a slot whose header or payload could
+   not be read: a failed read is **not** INVALID. Classifying on one could pick
+   the only intact copy as the target and overwrite it — and there is no
+   FACTORY safety net: an interrupted overwrite of the misclassified slot can
+   leave it INVALID (header written, payload write failed), so either outcome
+   can lose the saved data. Boot classification (§5) is **not** changed by A4;
+   its read-failure handling is tracked separately (bead arlobot-54n.10).
 3. `seq = max(valid seqs) + 1` (or 1 if none valid).
 4. Erase + program the header row, then the payload rows.
-5. Read back the slot, recompute CRC. Mismatch → set this blob's fault,
-   `NACK(NVM_ERROR)`. Success → clear this blob's fault, `ACK`.
+5. Read back the target header and payload. Verify that the complete 16-byte
+   header and exactly `payload_size` payload bytes match the intended image,
+   and validate the slot CRC (A3, [ADR-0035](../adr/0035-nvram-commit-verify-durability-scope.md):
+   self-consistency alone is insufficient — the read-back must be compared
+   against the image being committed). Ignore padding and trailing rows (§3.1).
+   On read failure, mismatch, or invalid slot, set this blob's fault,
+   `NACK(NVM_ERROR)`. ACK only after successful verification; success → clear
+   this blob's fault. A successful `write_rows`/`erase_rows` is durable:
+   subsequent reads must reflect the completed operation (§9).
 6. **ACK is sent only after commit + verify** (ACK means *durably persisted*).
    Per-row `T_WRITE` is 10 ms typ / 20 ms max (datasheet Table 11-64), so worst
    case ≈ config 6 × 20 = **120 ms**, cal 10 × 20 = **200 ms**, plus fast read-back
@@ -207,9 +251,18 @@ the erase window go unanswered: the reboot follows and the host re-HELLOes.
 | VALID + ERASED | VALID | normal after the first-ever save |
 | no VALID, ≥1 INVALID | INVALID | defaults loaded + **blob fault set** |
 
+**Classification read failure (A6):** a failed slot read (header row **or**
+payload) is a fault condition, not evidence of invalidity. The failed slot is
+reported **INVALID** — no READ_ERROR slot state is added — but the blob fault
+is **set even when the other slot is VALID** and its image loads normally: the
+degraded medium surfaces via `STATUS.nvm_error` instead of being silently
+swallowed alongside the readable slot. The fault lifecycle is unchanged (a
+successful commit of that blob or an `NVM_ERASE` reboot clears it).
+
 Blob fault flags are internal, per blob. `STATUS.nvm_error` (protocol bit3) = OR of
-the two blob faults. **Lifecycle:** set by boot-INVALID or failed commit-verify;
-cleared by a successful commit of *that* blob (host recovers without reboot) or by
+the two blob faults. **Lifecycle:** set by boot-INVALID, a boot classification
+read failure (A6), or failed commit-verify; cleared by a successful commit of
+*that* blob (host recovers without reboot) or by
 `NVM_ERASE` (clean FACTORY reboot). Not sticky beyond that.
 
 While `nvm_error` is set, mode entry into PID/RAW is `NACK(NVM_ERROR)` (protocol §5.2,
@@ -257,6 +310,15 @@ for this write pattern. **No wear leveling.** Reserved region untouched.
   ```
   Adapters: PSoC (EEPROM component) and Linux sim (file). Identical format,
   identical tests on both.
+- **Durability contract (A3, [ADR-0035](../adr/0035-nvram-commit-verify-durability-scope.md)):**
+  a `write_rows`/`erase_rows` that returns true is **durable with respect to
+  storage-subsystem reset**: subsequent `nvm_read` results reflect the completed
+  operation. An adapter may serve reads from a cache only if the cache is
+  coherent with the medium and the write was durable before the call returned
+  (write-through); write-back caching that defers persistence past the return is
+  nonconforming. Host-crash/power-loss fidelity of the sim backing file is
+  **out of scope** — this spec models MCU power loss at the ops level via the
+  §12 T7 torn-write injection; no `fsync`/`O_DSYNC` is required of the sim.
 
 ## 10. Protocol interpretation (no protocol changes)
 
@@ -334,7 +396,21 @@ doc forced), v0.2 (safety additive surface — comes from safety-v0.md, not this
 doc), and v0.3 (CRC-16/CCITT-FALSE pinning, which references this doc's §3 CRC
 usage) (C10, 2026-12-20). Safety-v0
 amendment: config value range-check at load is part of slot VALIDity (§5, T17).
+A3 (ADR-0035): commit verify is **byte-exact** — complete 16-byte header +
+exactly `payload_size` payload bytes vs the intended image, slot CRC validated,
+padding ignored; read failure/mismatch/invalid slot → fault + `NACK(NVM_ERROR)`,
+ACK only after successful verification; adapter writes are durable w.r.t.
+storage-subsystem reset with write-through-only caching (sim host-crash
+fidelity out of scope).
+A4 (ADR-0036): commit **aborts before any write** when any classification read
+of either slot fails (header row or payload) — blob fault set, in-flight commit
+flag cleared, `NACK(NVM_ERROR)`; target selection and seq derivation never
+proceed on unreadable state; boot classification unchanged (arlobot-54n.10).
 A5 (ADR-0033): mid-commit `RESET`/`NVM_ERASE` **deferral** (not `BUSY`);
 post-ACK erase failure → marker + reboot anyway + boot classification +
 `fw_fault(nvm_erase_failed)`; magic/body rejection `NACK(BAD_PAYLOAD)` after
-the session gates; ACK fully transmitted before reset acts.*
+the session gates; ACK fully transmitted before reset acts.
+A6 (ADR-0037): boot classification read failure (header row or payload) →
+**blob fault set even with a VALID other slot**; failed slot reported
+INVALID (no READ_ERROR state), readable image still loaded; degraded medium
+surfaces via `STATUS.nvm_error` instead of being swallowed.*

@@ -139,7 +139,9 @@ Each item states what to investigate, why it matters, and where the answer lands
   rows** during commits (busy-wait inside one row is fine, ≤ 5 ms ≪ 200 ms);
   DLVI must interrupt, never reset, mid-row-write (safety §2, frozen
   `LVI_D_SEL = 0101b`, ADR-0024); `dieTemperature` init dependency. *Lands in:
-  F2 adapter + adapter unit tests against mocked Creator APIs.*
+  F2 adapter + adapter unit tests against mocked Creator APIs.* Recorded: §9
+  (write_rows contract checklist + three-layer verification plan; hardware
+  deferred per owner directive 2026-12-23).
 - **Q2 — Missing port headers.** `link.h`, `motor.h`, `encoder.h`, `time.h`,
   `fault.h` exist only as the §4.1 design table; the sim implements those roles
   ad hoc in `adapters/sim/main.c`. Extract them so sim and PSoC bindings are
@@ -216,3 +218,110 @@ Each item states what to investigate, why it matters, and where the answer lands
 3. Q3 + Q9 (WDT/DLVI/reset-cause, hard-fault marker) — safety-critical net-new.
 4. Q4 + Q6 (encoder deltas, boot table) — completes the F2 boot/review checklist.
 5. Q7 + Q10 — housekeeping verified during the first Windows/Creator session (F3).
+
+## 9. Q1 landing record — F2 `nvm_eeprom.c` write_rows contract checklist and verification plan
+
+**Deferred, not dropped.** Hardware and PSoC Creator work is deferred per owner
+directive 2026-12-23 (F2-gated); nothing in this section is scheduled. It records
+the checklist and verification plan so they fold into the F2 epic scope when
+hardware work resumes, landing the *Lands in* line of §6 Q1 and mirroring the
+adapter-verification section of the NVRAM commit-verification plan
+(`/app/.opencode/plan/nvram-commit-verify-plan.md` §5). Port-contract wording
+(nvram-blob amendments A3/A7) is normatively in
+[`ports/nvm.h`](../../firmware/ports/nvm.h) and is cited here through that
+header and the plan doc.
+
+### 9.1 Three verification layers — none substitutable
+
+| # | Layer | Runs where | Proves | Cannot prove |
+|---|---|---|---|---|
+| L1 | Core + real sim | host CI (exists today) | observable port/core behavior — the real `nvm_file.c` adapter driven through `nvmcore.c` (commit/verify/erase tests) | erase/program semantics — the sim has no erase state below `pwrite` |
+| L2 | PSoC adapter host tests against mocked Creator/SPC APIs | host CI (F2 deliverable, gated by §9.3) | adapter logic: command selection, row handling, error propagation, init ordering (checklist C1–C6) | silicon behavior or timing — mocked APIs only echo what the code asked for |
+| L3 | F4 on-target hardware evidence | hardware session (deferred) | actual erase+program effect, 10 ms typ / 20 ms max row-write timing, endurance, WDT/LVD mid-row behavior (nvram T14/T16, safety §8.2 V1/V2/V4/V6) | — |
+
+L3 is discharged only on silicon: no CI step may substitute for the §8.2
+reports (safety §8.2 close rule, ADR-0011), and L1/L2 passing must never be
+reported as hardware evidence.
+
+### 9.2 Host test plan (L2) — mocked Creator/SPC headers
+
+**Precondition.** The Creator project must be folded in so the component `.h`
+files and generated implementation are available (F3 dependency; see also the
+Q10 sync-gate check). `nvm_eeprom.c` then compiles on the host against
+stub/mock `EEPROM_*`/`CySpc*`/`CyFlash` headers — no target toolchain needed.
+
+**Stub design.** The mocks record the ordered call sequence (lock / row-buffer
+load / row write / row erase / unlock, die-temperature init, WDT feeds) and can
+inject an SPC error status at any call site. Tests assert on the recorded
+sequence and return values, never on timing.
+
+**Test matrix** (each row discharges a §9.3 checklist item):
+
+| Test | Injection | Assertion |
+|---|---|---|
+| Command selection | single-row write | row-buffer load + row-write per row; no program-only/multi-byte path; no `cy_em_eeprom` entry point (R1) |
+| Alignment/bounds | `off % 16 != 0`; `off + n_rows*16 > 2048`; `buf == NULL` | returns `false` with zero SPC calls |
+| Row iteration | multi-row write | one row-write per row, ascending; row address = `off/16 + i` |
+| WDT feeding | multi-row write | feed between rows, none inside a row busy-wait; every WDT gap ≤ 20 ms ≪ 200 ms (safety §2) |
+| dieTemperature ordering | fresh adapter, first write | die-temperature init recorded before the first row-write |
+| Error propagation | SPC error at each call site (lock, load, write, erase) | returns `false`; SPC lock released; no subsequent row writes (no partial-success `true`) |
+| Durability | mock medium reflects data only after the row write completes | after `write_rows` returns true, read-back equals the intended image (A3 wording via `nvm.h`) |
+
+### 9.3 write_rows contract checklist (F2 `nvm_eeprom.c`)
+
+Each item states the port/spec basis and what discharges it.
+
+- **C1 — Command selection.** Row ops map to the SPC row-write flow (row-buffer
+  load → `CySpcWriteRow(…, dieTemperature[0], dieTemperature[1])`, the
+  erase+program cycle of the §2 generated-code facts) — never a program-only or
+  multi-byte path for row ops, and never the `cy_em_eeprom` RAM-shadow library
+  (§2, R1). Basis: `nvm.h` "each row write is a blocking erase+program"; nvram
+  §4 step 4. Discharged by: L2 command-selection test.
+- **C2 — Geometry/alignment.** Validate `off % NVM_ROW_SIZE == 0`,
+  `off + n_rows*NVM_ROW_SIZE <= NVM_SIZE`, and non-NULL `buf` **before**
+  touching the SPC; a rejected request returns `false` with zero SPC calls.
+  Row address = `off / NVM_ROW_SIZE`. Basis: `nvm.h` bounds rules. Discharged
+  by: L2 alignment/bounds test.
+- **C3 — Per-row iteration + WDT feeding.** Loop row-by-row; feed the WDT
+  **between** rows, never inside a row busy-wait (the in-row wait is fine:
+  ≤ 20 ms max ≪ 200 ms). Basis: safety §2 — the commit/erase loops are the only
+  feeders besides the gated superloop feed. Discharged by: L2 iteration +
+  feeding tests; the timing itself is L3.
+- **C4 — dieTemperature init before writes.** Die temperature must be
+  initialized before the first row write (the legacy component did it in
+  `EEPROM_Start`; a direct-`CySpc*` adapter must reproduce that dependency —
+  exact init call **[assumed]** until the generated headers are available).
+  Basis: §2 generated-code facts. Discharged by: L2 ordering test.
+- **C5 — Error propagation.** Any SPC failure (lock, load, write, erase) → stop
+  at the first failed row, release the SPC lock, return `false`. The port's
+  bool contract has no partial success: `true` means every row in the range
+  succeeded. Basis: `nvm.h` "underlying I/O failure". Discharged by: L2
+  error-propagation test.
+- **C6 — Durability on true.** Return `true` only after every row's
+  erase+program has completed (busy-wait done); no caching or write-back
+  deferral — a `write_rows`/`erase_rows` that returns true is durable with
+  respect to storage-subsystem reset (nvram-blob A3 port wording, mirrored in
+  `nvm.h` and plan §2). Discharged by: L2 durability test; medium-level
+  fidelity is L3.
+- **C7 — No new mid-row reset source.** The adapter must not introduce any
+  reset path mid-row-write: WDT stays fed around rows (C3) and the DLVI stays
+  interrupt-not-reset at the frozen safety §2 config (owned by the WDT/DLVI
+  adapter, Q3 — the nvm adapter's obligation is only to keep every WDT gap
+  ≤ 20 ms). Real mid-row disturbance behavior is L3 (nvram T16, safety §8.2
+  V2/V6).
+- **C8 — erase_rows mapping.** `nvm_erase_rows` maps to a row-granular SPC
+  erase leaving `0x00`, with the same bounds checks (C2), per-row iteration and
+  inter-row feeding (C3), error propagation (C5), and bool contract. Note: the
+  legacy component wrapper exposed only `EEPROM_EraseSector` (sector-granular)
+  while the port is row-granular — the adapter likely needs the raw row-erase
+  SPC call **[assumed — verify against the generated headers when the Creator
+  project is folded in]**.
+
+### 9.4 Deferred to F4 on-target (L3)
+
+Silicon + SPC properties no host layer can discharge: actual erase+program
+effect and golden-blob parity (V1), the reset-during-write guard under POR/WDT/
+`RESET`/LVD disturbance (V2), measured row-write timing against 10 ms typ /
+20 ms max and the measured WDT timeout (V4), endurance, and WDT/LVD behavior
+mid-row-write. All deferred per owner directive 2026-12-23; fold into F4 scope
+when hardware work resumes.
