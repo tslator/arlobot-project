@@ -56,6 +56,19 @@ Architecture Decision Records, one per locked decision. Index:
 | [0022](adr/0022-telemetry-flood-test.md) | Plan amendment C16: telemetry-flood overload test T10 added to §7.1 (test-only) | Accepted 2026-12-20 |
 | [0023](adr/0023-milestone-status-and-f4-report-requirements.md) | Plan/safety amendment C17: milestone tags are code-complete markers; F4 report content frozen as safety §8.2 V1–V5 | Accepted 2026-12-20 |
 | [0024](adr/0024-lvd-on-target-report-item.md) | Safety §8.2 item V6 + frozen §2 DLVI configuration: measured trip behavior, interrupt-not-reset evidence, timestamped trip-to-IDLE/relay chain (stamped as C18; revised per independent review) | Accepted 2026-12-20 |
+| [0025](adr/0025-robot-deployment-topology.md) | Robot deployment topology: off-board host assumed, onboard-SBC target open, network-attached MCU rejected for now | Accepted 2026-12-20 |
+| [0026](adr/0026-serial-library-cdc-semantics.md) | Serial transport: pyserial over raw termios; CDC connect/disconnect and `flock` semantics | Accepted 2026-12-22 |
+| [0027](adr/0027-tools-container.md) | Project tools container (tools/Dockerfile) with socket-mode coexistence | Accepted 2026-12-23 |
+| [0028](adr/0028-tool-container-version-source-of-truth.md) | Tools container is the source of truth for toolchain versions | Accepted 2026-12-23 |
+| [0029](adr/0029-textual-operator-console.md) | Textual for the operator console, contained in an optional extra | Accepted 2026-12-25 |
+| [0030](adr/0030-loop-health-suspend-resume.md) | Loop-health monitor: per-tick missed-tick counting and the suspend/resume contract | Accepted 2026-12-25 |
+| [0031](adr/0031-nvm-erase-wdt-feed-hook.md) | WDT feeding during NVM_ERASE: core-owned per-row feed hook; sim WDT window 200 ms | Accepted 2026-12-25 |
+| [0032](adr/0032-dbc-header.md) | Design-by-contract header (`core/dbc.h`): stable numeric labels, kind-tagged fault handler, contracts stay on in production | Accepted 2026-12-25 |
+| [0033](adr/0033-reset-nvm-erase-contracts.md) | RESET/NVM_ERASE contracts: mid-commit deferral, post-ACK erase failure, magic rejection, TX drain | Accepted 2026-12-25 |
+| [0034](adr/0034-sync-dispatcher-mid-commit-deferral.md) | Synchronous dispatcher stands: mid-commit RESET/NVM_ERASE deferral is structural (option c) | Accepted 2026-12-25 |
+| [0035](adr/0035-nvram-commit-verify-durability-scope.md) | NVRAM commit verify: byte-exact read-back; scoped durability contract (no fsync/O_DSYNC) | Accepted 2026-12-25 |
+| [0036](adr/0036-nvram-commit-abort-on-read-failure.md) | NVRAM commit abort on slot classification read failure (header or payload) | Accepted 2026-12-25 |
+| [0037](adr/0037-nvram-boot-classification-read-failure.md) | NVRAM boot classification read failure sets the blob fault | Accepted 2026-12-25 |
 
 Raw interview inputs behind the specs: [`adr/context/`](adr/context/) (`context-brief`,
 audit trail only).
