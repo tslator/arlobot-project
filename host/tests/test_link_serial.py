@@ -38,8 +38,16 @@ from arlobot.link import (
     connect_with_backoff,
 )
 from arlobot.link import transports as T
+from load_timeouts import timeout_scale
 
 PTY_INSTANCES: list[PtySerial] = []
+
+# One load measurement shared by the module: the HELLO exchange in
+# TestConnectOrder races a worker thread against the pty peer, and a
+# loaded runner can delay that handshake (arlobot-87a). The join window
+# is scaled with measured jitter; every other wait here is event-driven
+# (blocking pty reads, injected sleeps) and needs no scaling.
+SCALE = timeout_scale()
 
 
 class PtySerial:
@@ -180,7 +188,7 @@ class TestConnectOrder:
         frame = codec.frame_decode(received)
         assert frame.msg_id == int(codec.MsgId.HELLO)
         os.write(master, ack_wire)
-        worker.join(5.0)
+        worker.join(5.0 * SCALE)
         assert not worker.is_alive()
         assert result["ack"].board_id == 0x51C7_0001
         transport.close()

@@ -10,6 +10,16 @@ for the single-client listener.
 Skips entirely when the available sim binary predates the SAMPLE
 emitter (the pre-X1 build never streams 0x23 regardless of
 telem.sample_hz) — rebuild via ``tools/ci.sh build`` to run this file.
+
+Every wall-clock window here is load-scaled (see
+:func:`load_timeouts.timeout_scale`, arlobot-87a): the sim is a real
+single-client subprocess whose accept loop notices a dropped socket
+only on its next poll pass, and under 1-CPU contention that pass — and
+the capture subprocess — lag far past the fixed gaps, resetting the
+next client mid-session. Scaling only ever *widens* waits; the fit and
+gate assertions are unchanged. A capture killed by the frozen 2 s PID
+command timeout (starvation-induced PID auto-exit, correct board
+behavior) is retried — see :func:`_run_capture`.
 """
 
 from __future__ import annotations
@@ -17,6 +27,7 @@ from __future__ import annotations
 import math
 import os
 import pathlib
+import shutil
 import socket
 import subprocess
 import sys
@@ -28,7 +39,11 @@ from arlobot.gen import codec
 from arlobot.link import LinkClient, TcpTransport
 from arlobot.tune import artifacts
 from arlobot.tune.fit import iae
+from load_timeouts import timeout_scale
 from test_cli_e2e import find_sim_binary, free_port
+
+# One load measurement shared by the module (see module docstring).
+SCALE = timeout_scale()
 
 INTER_SESSION_S = 0.25  # the sim serves one client at a time
 BOOT_TIMEOUT_S = 5.0
@@ -65,7 +80,7 @@ def sim_port(tmp_path_factory: pytest.TempPathFactory) -> int:
         stderr=subprocess.DEVNULL,
     )
     try:
-        deadline = time.monotonic() + BOOT_TIMEOUT_S
+        deadline = time.monotonic() + BOOT_TIMEOUT_S * SCALE
         while True:
             try:
                 with socket.create_connection(("127.0.0.1", port), timeout=0.2):
@@ -76,7 +91,7 @@ def sim_port(tmp_path_factory: pytest.TempPathFactory) -> int:
                     proc.wait(timeout=5)
                     raise RuntimeError("sim did not start listening") from None
                 time.sleep(0.05)
-        time.sleep(INTER_SESSION_S)
+        time.sleep(INTER_SESSION_S * SCALE)
         yield port
     finally:
         proc.terminate()
@@ -84,7 +99,11 @@ def sim_port(tmp_path_factory: pytest.TempPathFactory) -> int:
 
 
 def _session(port: int):
-    transport = TcpTransport.connect("127.0.0.1", port, 2.0)
+    # The sim is single-client and notices a dropped socket only on its
+    # next poll pass; give it a load-scaled release window before every
+    # fresh connect so the newcomer is never refused mid-session.
+    time.sleep(INTER_SESSION_S * SCALE)
+    transport = TcpTransport.connect("127.0.0.1", port, 2.0 * SCALE)
     client = LinkClient(transport)
     client.__enter__()
     client.hello()
@@ -92,7 +111,7 @@ def _session(port: int):
 
 
 def _drain(client: LinkClient) -> None:
-    deadline = time.monotonic() + 0.3
+    deadline = time.monotonic() + 0.3 * SCALE
     while time.monotonic() < deadline:
         client.poll(0.02)
         time.sleep(0.005)
@@ -104,7 +123,7 @@ def _cfg_set(client: LinkClient, key: codec.ConfigKeyId, value: float) -> None:
         codec.cfg_set_encode(codec.CfgSetFields(key=int(key), value=value)),
     )
     assert result.ok, f"CFG_SET {key.name}={value}: {result.nack_code}"
-    time.sleep(INTER_SESSION_S)
+    time.sleep(INTER_SESSION_S * SCALE)
 
 
 def _cfg_get(client: LinkClient, key: int) -> float | None:
@@ -114,7 +133,7 @@ def _cfg_get(client: LinkClient, key: int) -> float | None:
     )
     assert result.ok, f"CFG_GET {key}: {result.nack_code}"
     found: dict[int, float] = {}
-    deadline = time.monotonic() + 2.0
+    deadline = time.monotonic() + 2.0 * SCALE
     while len(found) < (
         codec.CFG_KEY_COUNT + 1 if key == codec.CFG_SNAPSHOT_KEY else 1
     ):
@@ -124,7 +143,7 @@ def _cfg_get(client: LinkClient, key: int) -> float | None:
                 found[snap.key] = snap.value
         if time.monotonic() > deadline:
             break
-    time.sleep(INTER_SESSION_S)
+    time.sleep(INTER_SESSION_S * SCALE)
     return found.get(key)
 
 
@@ -136,32 +155,65 @@ def _set_gains(port: int, kp: float, ki: float) -> None:
             _cfg_set(client, key, kp if "KP" in key.name else ki)
     finally:
         client.close()
-        time.sleep(INTER_SESSION_S)
+        time.sleep(INTER_SESSION_S * SCALE)
+
+
+def _main_linked(argv: list[str]) -> int:
+    """Run the CLI ``main`` after the sim's release window.
+
+    ``main`` connects *before* its confirm/bounds gates, so even a
+    gate-refused call occupies the sim's single-client slot; back-to-back
+    calls need the same load-scaled release window as any fresh connect,
+    or the newcomer is refused mid-session under load (arlobot-87a).
+    """
+    time.sleep(INTER_SESSION_S * SCALE)
+    return main(argv)
+
+
+# The frozen PID command timeout (§5.2 host-death guard, frozen at 2 s
+# of wall clock in the firmware) is evaluated on the sim's control tick.
+# The capture subprocess only refreshes CMD_VEL every 0.5 s (settle
+# window aside), so under 1-CPU starvation a deschedule longer than the
+# margin lets the sim *correctly* auto-exit PID → IDLE, and the next
+# CMD_VEL comes back NACK(WRONG_MODE) → exit class 4. That is spec-
+# correct board behavior, not a protocol regression, so a capture that
+# dies with exactly this starvation signature is retried. A genuine
+# mode-handling regression would reproduce on every attempt and still
+# fail the assertion (arlobot-87a).
+_STARVATION_SIGNATURE = "board NACKed msg 0x10 (err 3)"  # CMD_VEL, WRONG_MODE
+_CAPTURE_ATTEMPTS = 3
 
 
 def _run_capture(
     port: int, out: pathlib.Path, *extra: str
 ) -> subprocess.CompletedProcess:
-    proc = subprocess.run(  # noqa: PLW1510 — exit codes are the assertions
-        [
-            sys.executable,
-            "-m",
-            "arlobot.cli",
-            "tune",
-            "capture",
-            "--port",
-            str(port),
-            "--yes",
-            "--out",
-            str(out),
-            *extra,
-        ],
-        capture_output=True,
-        text=True,
-        timeout=CAPTURE_TIMEOUT_S,
-        env=_subproc_env(),
-    )
-    time.sleep(INTER_SESSION_S)  # let the single-client sim drop the socket
+    for _ in range(_CAPTURE_ATTEMPTS):
+        # capture.jsonl is append-mode: a retried capture must not inherit
+        # the starved attempt's partial samples (they would leak into the
+        # test's own reads of the run dir).
+        shutil.rmtree(out, ignore_errors=True)
+        proc = subprocess.run(  # noqa: PLW1510 — exit codes are the assertions
+            [
+                sys.executable,
+                "-m",
+                "arlobot.cli",
+                "tune",
+                "capture",
+                "--port",
+                str(port),
+                "--yes",
+                "--out",
+                str(out),
+                *extra,
+            ],
+            capture_output=True,
+            text=True,
+            timeout=CAPTURE_TIMEOUT_S * SCALE,
+            env=_subproc_env(),
+        )
+        time.sleep(INTER_SESSION_S * SCALE)  # let the single-client sim drop the socket
+        if proc.returncode != 4 or _STARVATION_SIGNATURE not in proc.stdout:
+            return proc
     return proc
 
 
@@ -184,7 +236,7 @@ class TestSampleStreamSupport:
         try:
             _cfg_set(client, codec.ConfigKeyId.TELEM_SAMPLE_HZ, 50.0)
             seen = False
-            deadline = time.monotonic() + 1.5
+            deadline = time.monotonic() + 1.5 * SCALE
             while not seen and time.monotonic() < deadline:
                 seen = any(
                     f.msg_id == int(codec.MsgId.SAMPLE) for f in client.poll(0.05)
@@ -193,7 +245,7 @@ class TestSampleStreamSupport:
             return seen
         finally:
             client.close()
-            time.sleep(INTER_SESSION_S)
+            time.sleep(INTER_SESSION_S * SCALE)
 
 
 def test_sim_streams_sample(sim_port: int) -> None:
@@ -245,9 +297,9 @@ class TestTuneE2ESim:
         assert iae_good < 0.75 * iae_factory  # acceptance: tracking improved
 
         # --- apply gates: confirm required, out-of-bounds refused.
-        rc = main(["tune", "apply", str(run_g), "--port", str(sim_port)])
+        rc = _main_linked(["tune", "apply", str(run_g), "--port", str(sim_port)])
         assert rc == 5
-        rc = main(
+        rc = _main_linked(
             [
                 "tune",
                 "apply",
@@ -266,13 +318,13 @@ class TestTuneE2ESim:
             )
         finally:
             client.close()
-            time.sleep(INTER_SESSION_S)
+            time.sleep(INTER_SESSION_S * SCALE)
 
         # --- operator-clamped apply (80/80) + save + readback.
         for data in prop["wheels"].values():
             data["proposal"].update(kp=80.0, ki=80.0, kd=0.0, in_bounds=True)
         artifacts.write_json(run_g / artifacts.PROPOSAL_NAME, prop)
-        rc = main(
+        rc = _main_linked(
             [
                 "tune",
                 "apply",
@@ -290,13 +342,15 @@ class TestTuneE2ESim:
                 assert _cfg_get(client, int(key)) == pytest.approx(80.0)
         finally:
             client.close()
-            time.sleep(INTER_SESSION_S)
+            time.sleep(INTER_SESSION_S * SCALE)
 
         # --- rollback restores the tuned capture's pre-capture snapshot
         # (100/100), not the applied 80/80.
-        rc = main(["tune", "apply", str(run_g), "--port", str(sim_port), "--rollback"])
+        rc = _main_linked(
+            ["tune", "apply", str(run_g), "--port", str(sim_port), "--rollback"]
+        )
         assert rc == 5  # confirm gate applies to rollback too
-        rc = main(
+        rc = _main_linked(
             [
                 "tune",
                 "apply",
@@ -314,7 +368,7 @@ class TestTuneE2ESim:
                 assert _cfg_get(client, int(key)) == pytest.approx(100.0)
         finally:
             client.close()
-            time.sleep(INTER_SESSION_S)
+            time.sleep(INTER_SESSION_S * SCALE)
 
     def test_report_cli_on_sim_run_dir(
         self, sim_port: int, tmp_path: pathlib.Path
@@ -329,7 +383,7 @@ class TestTuneE2ESim:
             [sys.executable, "-m", "arlobot.cli", "tune", "report", str(run)],
             capture_output=True,
             text=True,
-            timeout=30,
+            timeout=30 * SCALE,
             env=_subproc_env(),
         )
         assert report.returncode == 0

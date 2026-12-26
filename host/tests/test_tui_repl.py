@@ -13,6 +13,11 @@ on the *first* read timeout, so a plain sleeping fake would retry the
 command into a link fault under full-suite load). The scripted reply
 echoes the command frame's seq, decoded from the transport's write log.
 
+Transcript transitions that the UI thread renders asynchronously are
+awaited with ``wait_for`` (load-scaled window) rather than asserted
+after a fixed ``pilot.pause()`` — under load one pause may not be
+enough for the key handler and its repaint to land (arlobot-87a).
+
 Skips cleanly when textual or the snapshot plugin is not installed.
 """
 
@@ -45,14 +50,26 @@ from arlobot.tui.repl import (
     ReplPane,
 )
 from bridge_fakes import FakeClock, ack_bytes, hello_ack_bytes
+from load_timeouts import timeout_scale
 from test_tui_app import (
     POLL_TIMEOUT_S,
     QuietTransport,
     Setup,
     connected,
     status_frame,
-    wait_for,
 )
+from test_tui_app import wait_for as _base_wait_for
+
+# One load measurement shared by the module: every ``wait_for`` window
+# below is widened with measured scheduler jitter (arlobot-87a), so a
+# loaded runner gets the same transcript transitions as a quiet one.
+_SCALE = timeout_scale()
+
+
+async def wait_for(predicate, what: str, timeout: float = 3.0) -> None:
+    """``test_tui_app.wait_for`` with a load-scaled default window."""
+    await _base_wait_for(predicate, what, timeout * _SCALE)
+
 
 # -- transport that can park a command in _await_ack ------------------------------
 
@@ -257,7 +274,10 @@ async def _second_command_queues_behind_pending():
             "SET_MODE on the wire",
         )
         await run_cmd(pilot, setup.app, "cmd 0.5 0.1")
-        assert QUEUED_NOTE in transcript(setup.app)
+        await wait_for(
+            lambda: QUEUED_NOTE in transcript(setup.app),
+            "queued note for the second command",
+        )
         # Exactly one pending marker for the whole window.
         assert transcript(setup.app).count(PENDING_MARKER) == 1
 
@@ -273,7 +293,10 @@ async def _second_command_queues_behind_pending():
             lambda: last_frame(setup.transport).msg_id == int(codec.MsgId.CMD_VEL),
             "queued CMD_VEL on the wire",
         )
-        assert PENDING_MARKER in transcript(setup.app)
+        await wait_for(
+            lambda: PENDING_MARKER in transcript(setup.app),
+            "pending marker for the in-flight queued command",
+        )
 
         frame = last_frame(setup.transport)
         setup.transport.script_reply(ack_bytes(frame.msg_id, frame.seq))
@@ -315,7 +338,9 @@ async def _drive_stream_notice_behind_steering():
         assert not any("accepted" in line for line in transcript(setup.app))
 
         await run_cmd(pilot, setup.app, "mode pid")
-        assert DRIVE_NOTE in transcript(setup.app)
+        await wait_for(
+            lambda: DRIVE_NOTE in transcript(setup.app), "drive-stream notice"
+        )
         await wait_for(
             lambda: set_mode_accepted(int(codec.Mode.PID)) in transcript(setup.app),
             "mode ACK after the drive notice",

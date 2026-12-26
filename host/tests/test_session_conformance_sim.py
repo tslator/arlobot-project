@@ -13,6 +13,12 @@ Drives the built ``arlobot_sim`` over TCP and asserts the five §2.2 cases
 (e) a HELLO rejected on major mismatch produces none of the §2.2 effects.
 
 Skips when the sim binary is not built (same policy as test_cli_e2e).
+
+The sim is a real single-client subprocess: its accept loop notices a
+dropped socket only on its next poll pass, and its 10 Hz STATUS stream
+lags under full-suite load, so every wall-clock window here is
+load-scaled (see :func:`load_timeouts.timeout_scale`, arlobot-87a).
+Scaling only ever *widens* waits — the §2.2 assertions are unchanged.
 """
 
 from __future__ import annotations
@@ -25,7 +31,11 @@ import pytest
 from arlobot.gen import codec
 from arlobot.link import PROTOCOL_MAJOR, LinkClient, TcpTransport
 from arlobot.link.session import DEFAULT_HOST_ID
+from load_timeouts import timeout_scale
 from test_cli_e2e import find_sim_binary, free_port
+
+# One load measurement shared by the module (see module docstring).
+SCALE = timeout_scale()
 
 INTER_SESSION_S = 0.25  # sim is single-client — let the previous socket drop
 STATUS_WAIT_S = 2.0  # STATUS streams at telem.status_hz (default 10 Hz)
@@ -53,7 +63,7 @@ def sim_port(tmp_path_factory: pytest.TempPathFactory) -> Iterator[int]:
     try:
         import socket as _socket
 
-        deadline = time.monotonic() + 5.0
+        deadline = time.monotonic() + 5.0 * SCALE
         while True:
             try:
                 with _socket.create_connection(("127.0.0.1", port), timeout=0.2):
@@ -62,7 +72,7 @@ def sim_port(tmp_path_factory: pytest.TempPathFactory) -> Iterator[int]:
                 if time.monotonic() > deadline:
                     raise RuntimeError("sim did not start listening") from None
                 time.sleep(0.05)
-        time.sleep(INTER_SESSION_S)
+        time.sleep(INTER_SESSION_S * SCALE)
         yield port
     finally:
         proc.terminate()
@@ -72,12 +82,12 @@ def sim_port(tmp_path_factory: pytest.TempPathFactory) -> Iterator[int]:
 @pytest.fixture()
 def client(sim_port: int) -> Iterator[LinkClient]:
     """Fresh HELLO-established session per test; sim drops the socket between tests."""
-    time.sleep(INTER_SESSION_S)
-    transport = TcpTransport.connect("127.0.0.1", sim_port, 2.0)
+    time.sleep(INTER_SESSION_S * SCALE)
+    transport = TcpTransport.connect("127.0.0.1", sim_port, 2.0 * SCALE)
     with LinkClient(transport) as c:
         c.hello()
         yield c
-    time.sleep(INTER_SESSION_S)  # let the single-client sim drop this socket
+    time.sleep(INTER_SESSION_S * SCALE)  # let the single-client sim drop this socket
 
 
 def set_mode(client: LinkClient, mode: int) -> codec.CommandResult:
@@ -99,7 +109,7 @@ def cfg_get(client: LinkClient, key: int) -> float:
         int(codec.MsgId.CFG_GET), codec.cfg_get_encode(codec.CfgGetFields(key=key))
     )
     assert result.ok, f"CFG_GET key 0x{key:04X} NACKed (err {result.nack_code})"
-    deadline = time.monotonic() + 1.0
+    deadline = time.monotonic() + 1.0 * SCALE
     while time.monotonic() < deadline:
         for frame in client.poll(0.05):
             if frame.msg_id == int(codec.MsgId.CFG_SNAPSHOT):
@@ -112,9 +122,14 @@ def cfg_get(client: LinkClient, key: int) -> float:
 def wait_status_mode(
     client: LinkClient, expect: int, timeout: float = STATUS_WAIT_S
 ) -> None:
-    """Block until a STATUS frame reports ``expect`` as the mode (§5.1)."""
+    """Block until a STATUS frame reports ``expect`` as the mode (§5.1).
+
+    The window is load-scaled: under contention the sim's STATUS stream
+    lags, and even the negative check in case (e) just observes PID for
+    *longer*, never shorter.
+    """
     seen: list[int] = []
-    deadline = time.monotonic() + timeout
+    deadline = time.monotonic() + timeout * SCALE
     while time.monotonic() < deadline:
         for frame in client.poll(0.05):
             if frame.msg_id == int(codec.MsgId.STATUS):
@@ -132,7 +147,7 @@ def poll_until(
     client: LinkClient, pred, timeout: float = 1.0, what: str = "frame"
 ) -> codec.Frame:
     """Poll frames until ``pred`` matches; return the match."""
-    deadline = time.monotonic() + timeout
+    deadline = time.monotonic() + timeout * SCALE
     while time.monotonic() < deadline:
         for frame in client.poll(0.05):
             if pred(frame):
@@ -220,7 +235,7 @@ def test_cfg_save_in_flight_acks_before_hello_ack(client: LinkClient) -> None:
     )
     # Collect both responses, in wire order: the commit ACK first, HELLO_ACK second.
     responses: list[codec.Frame] = []
-    deadline = time.monotonic() + 2.0
+    deadline = time.monotonic() + 2.0 * SCALE
     while len(responses) < 2 and time.monotonic() < deadline:
         responses.extend(client.poll(0.05))
     kinds = [

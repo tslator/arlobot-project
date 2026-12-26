@@ -14,6 +14,14 @@ a scripted fake-MCU peer on 127.0.0.1, not just in-memory codec calls:
 * decode-side negative vectors must produce no frame and a framer
   resync (§1.3) — except unknown_msg_id, which the framer deliberately
   passes through (§3.3 is an application-level rejection).
+
+Every wall-clock window here is load-scaled (see
+:func:`load_timeouts.timeout_scale`): under full-suite load the scripted
+peer's answer can exceed the client's frozen 100 ms ACK budget, so the
+client legitimately retransmits (§3.1) and the test-side waits need more
+patience — the scripted peer skips identical retransmissions instead of
+mistaking one for the next command. Scaling only ever *widens* waits;
+every assertion still gates the same framing/session semantics.
 """
 
 from __future__ import annotations
@@ -29,9 +37,13 @@ from typing import Any
 import pytest
 from arlobot.gen import codec
 from arlobot.link import FrameFramer, LinkClient, ReadTimeout, TcpTransport
+from load_timeouts import timeout_scale
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 VECTORS = REPO_ROOT / "protocol" / "vectors"
+
+# One load measurement shared by the module (see module docstring).
+SCALE = timeout_scale()
 
 
 def _load(name: str) -> dict[str, Any]:
@@ -84,7 +96,7 @@ def loopback_peer() -> Iterator[tuple[TcpTransport, socket.socket]]:
     srv.listen(1)
     client = TcpTransport.connect("127.0.0.1", srv.getsockname()[1])
     conn, _ = srv.accept()
-    conn.settimeout(5.0)
+    conn.settimeout(5.0 * SCALE)
     conn.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
     yield client, conn
     client.close()
@@ -95,8 +107,8 @@ def loopback_peer() -> Iterator[tuple[TcpTransport, socket.socket]]:
 def read_frames(
     transport: TcpTransport, framer: FrameFramer, n: int = 1, timeout: float = 5.0
 ) -> list[codec.Frame]:
-    """Read until ``n`` frames decode or the timeout expires."""
-    deadline = time.monotonic() + timeout
+    """Read until ``n`` frames decode or the (load-scaled) timeout expires."""
+    deadline = time.monotonic() + timeout * SCALE
     frames: list[codec.Frame] = []
     while len(frames) < n and time.monotonic() < deadline:
         framer.flush_if_gap(time.monotonic())
@@ -170,19 +182,20 @@ def test_session_over_loopback_with_golden_vectors(
 
     worker = threading.Thread(target=run_hello)
     worker.start()
-    hello_frame = read_frames_from_peer(peer)
-    assert hello_frame.msg_id == int(codec.MsgId.HELLO)
+    hello_frame = read_frames_from_peer(peer, int(codec.MsgId.HELLO))
     hello_fields = codec.hello_decode(hello_frame.body)
     assert hello_fields.major == int(hello_vec["fields"]["major"])
     assert hello_fields.minor == int(hello_vec["fields"]["minor"])
     peer.sendall(bytes.fromhex(hello_ack_vec["hex_wire"]))
-    worker.join(5.0)
+    worker.join(5.0 * SCALE)
     assert not worker.is_alive()
     ack = result["ack"]
     assert ack.board_id == int(hello_ack_vec["fields"]["board_id"])
     assert client.hello_ack is ack
 
-    # Windowed command: SET_MODE, answered by a plain ACK frame.
+    # Windowed command: SET_MODE, answered by a plain ACK frame. Any
+    # HELLO retransmission still in flight (§3.1 retry while the scripted
+    # peer was slow to answer) is skipped, not mistaken for the command.
     worker = threading.Thread(
         target=lambda: result.update(
             cmd=client.command(
@@ -192,8 +205,9 @@ def test_session_over_loopback_with_golden_vectors(
         )
     )
     worker.start()
-    cmd_frame = read_frames_from_peer(peer)
-    assert cmd_frame.msg_id == int(codec.MsgId.SET_MODE)
+    cmd_frame = read_frames_from_peer(
+        peer, int(codec.MsgId.SET_MODE), skip=(int(codec.MsgId.HELLO),)
+    )
     peer.sendall(
         codec.frame_encode(
             int(codec.MsgId.ACK),
@@ -203,22 +217,37 @@ def test_session_over_loopback_with_golden_vectors(
             ),
         )
     )
-    worker.join(5.0)
+    worker.join(5.0 * SCALE)
     assert result["cmd"].ok
 
 
-def read_frames_from_peer(peer: socket.socket) -> codec.Frame:
-    """Decode exactly one frame arriving on the raw peer socket."""
+def read_frames_from_peer(
+    peer: socket.socket, expect: int, skip: tuple[int, ...] = ()
+) -> codec.Frame:
+    """Decode one frame with msg id ``expect`` arriving on the raw peer
+    socket, within a load-scaled window.
+
+    Frames whose id is in ``skip`` are identical retransmissions of an
+    earlier command (§3.1: the client retries on its frozen ACK budget,
+    which the scripted peer can exceed under load); they are correct
+    protocol behavior and get passed over. Any other unexpected id is
+    still a hard failure.
+    """
     framer = FrameFramer()
-    deadline = time.monotonic() + 5.0
+    deadline = time.monotonic() + 5.0 * SCALE
     while time.monotonic() < deadline:
         chunk = peer.recv(4096)
         assert chunk, "client closed the socket early"
-        frames = framer.feed(chunk, time.monotonic())
-        if frames:
-            assert len(frames) == 1
-            return frames[0]
-    raise AssertionError("no frame received from the client")
+        for frame in framer.feed(chunk, time.monotonic()):
+            if frame.msg_id == expect:
+                return frame
+            if frame.msg_id in skip:
+                continue
+            raise AssertionError(
+                f"unexpected frame 0x{frame.msg_id:02x} from client "
+                f"(expected 0x{expect:02x})"
+            )
+    raise AssertionError(f"no frame 0x{expect:02x} received from the client")
 
 
 @pytest.mark.parametrize(
