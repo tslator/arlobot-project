@@ -55,6 +55,21 @@ message, key, or error-code changes; MCU-side behavior is untouched — repeated
 `HELLO` semantics of §2.2 already make the reconnect landing safe. Driven by
 independent architecture review of 2026-12-20; see
 [ADR-0020](../adr/0020-bridge-session-link-rules.md).
+**Amendment v0.7 (2026-12-26):** semantic clarification — pins the previously
+unspecified MCU-side validation policy for `RAW_MOTOR` (0x34) and the payload
+requirements for RAW-watchdog feeding (§3.2, §3.4, §4, §5.2). Ruled: **CLAMP** —
+a `RAW_MOTOR` offset outside the ±500 µs RAW band saturates to the bound at
+ingest, and the clamped frame is then applied like any valid frame: it refreshes
+the RAW watchdog and energizes on nonzero clamped PWM (a saturated ±32767 µs
+request still energizes — accepted, consistent with `CMD_VEL` clamping and PID
+output saturation, §5.2). A malformed (undecodable) `RAW_MOTOR` body is dropped
+silently — no reply of any kind (B2 keeps `RAW_MOTOR` ACK-exempt, §3.4), no
+watchdog feed, no energize. A `PING` refreshes the RAW watchdog only when its
+payload decodes (§3.2). The B2 exemption covers ACK scope and the §3.1 window
+only — pre-`HELLO` `RAW_MOTOR` is still `NACK(NOT_READY)` per §2. No framing,
+message, key, or error-code changes. Driven by the owner RAW_MOTOR
+validation-policy decision of 2026-12-26 (beads arlobot-my8.1/my8.5);
+implemented in `firmware/core/modectl.c` and `firmware/core/session.c`.
 **Provenance:** open-item-1 discussion brief reconstructed 2026-12-20 (C4) — see `open-item-1-protocol-brief.md`.
 **Scope:** communication between the ArloBot MCU firmware core and host-side tools
 (ROS2 bridge, console/calibration CLI). Firmware update is **out of scope**
@@ -238,7 +253,7 @@ command. All commands are idempotent (absolute setpoints/writes), so retry is sa
 |---|---|---|
 | ACK timeout | 100 ms; **500 ms for `CFG_SAVE`/`CAL_WRITE_TABLE`** (v0.1: NVRAM commit ≤ 200 ms worst case, see `nvram-blob-v0.md` §4) | host |
 | Command retries | ≤ 3, then report link fault | host |
-| RAW-mode watchdog | 200 ms without `RAW_MOTOR`/`PING` → zero motors → IDLE | MCU |
+| RAW-mode watchdog | 200 ms without `RAW_MOTOR`/`PING` → zero motors → IDLE | MCU. Feeding sources must **decode** (v0.7, 2026-12-26, §5.2): a malformed `RAW_MOTOR` or `PING` body never feeds the watchdog |
 | PID command timeout | 2.0 s (config key `tmo.cmd_s`) → ramp command to zero through accel limiter | MCU |
 | Byte-gap decoder flush | 50 ms | both |
 | Host link-loss detection | no telemetry for 500 ms → bridge zeroes `cmd_vel`, marks status stale | host |
@@ -303,7 +318,10 @@ serialization (fire-and-forget). Rationale: the cal-capture 20 Hz heartbeat
 (cal-capture-v0 §4) would otherwise serialize on an ACK for every heartbeat
 frame; liveness is already covered by the 200 ms RAW-mode watchdog (§3.2),
 which `RAW_MOTOR` itself feeds. The MCU does not queue or track `RAW_MOTOR`;
-the post-expiry rejection rule for late frames is unchanged.
+the post-expiry rejection rule for late frames is unchanged. The exemption
+covers ACK scope and the §3.1 window only (v0.7, 2026-12-26): pre-`HELLO`
+`RAW_MOTOR` is still `NACK(NOT_READY)` per §2, and a malformed body is
+dropped silently — the ACK exemption never turns into a reply (§5.2).
 
 ---
 
@@ -441,7 +459,7 @@ dtheta = (dd_r - dd_l)/L
 | 0x31 | `CAL_TABLE` | M | §6 layout |
 | 0x32 | `CAL_WRITE_TABLE` | H | §6 layout (same as 0x31, embedded CRC) |
 | 0x33 | `CAL_CLEAR` | H | `u32 magic = 0x43414C30` ("CAL0") → identity fallback tables |
-| 0x34 | `RAW_MOTOR` | H | `i16 pwm_l_us, pwm_r_us` — RAW mode only; also feeds the RAW watchdog |
+| 0x34 | `RAW_MOTOR` | H | `i16 pwm_l_us, pwm_r_us` — RAW mode only; also feeds the RAW watchdog. Offsets outside the ±500 µs band clamp to the bound at ingest; malformed bodies are dropped silently (v0.7, 2026-12-26, §5.2) |
 | 0x35–0x37 | **reserved** | | (future MCU-run calibration profiles) |
 
 ### 0x4 — Config
@@ -522,6 +540,23 @@ Total body: 29 bytes.
   ±500 µs). **Two-step arm**: `SET_MODE(RAW)` only arms; motors energize on the
   first `RAW_MOTOR` with nonzero PWM; any `RAW_MOTOR` after watchdog expiry is
   rejected until RAW is re-entered.
+  **Validation policy (v0.7, 2026-12-26)** — MCU-side rule for `RAW_MOTOR`
+  bodies, applied at ingest before any effect:
+  - **Out-of-range offsets: CLAMP.** An `i16` offset outside the ±500 µs band
+    saturates to the bound and the clamped frame is then applied like any
+    valid frame — it refreshes the RAW watchdog and energizes on nonzero
+    clamped PWM (a saturated ±32767 µs request still energizes). Accepted as
+    consistent with `CMD_VEL` clamping and PID output saturation in this mode.
+  - **Malformed bodies: silent drop.** A body that fails its length/field
+    decode is consumed with no reply of any kind (B2 keeps `RAW_MOTOR`
+    ACK-exempt, §3.4), no watchdog feed, and no energize.
+  - **`PING` feeding.** A `PING` refreshes the RAW watchdog only when its
+    payload decodes; a malformed `PING` is rejected by the session (§2) and
+    never feeds the watchdog.
+  - **Liveness accounting.** Any MCU-side RAW-liveness counter mirrors these
+    gates exactly: one count per `RAW_MOTOR` that decodes, is accepted in
+    READY from the controlling client, and therefore feeds the watchdog —
+    clamped frames count, malformed frames never do.
 - Mode entry into PID/RAW is `NACK(ESTOP_ACTIVE)` while latched, `NACK(NVM_ERROR)`
   on NVM fault, `NACK(FW_FAULT)` while a firmware-health fault is latched (v0.2,
   `safety-v0.md` §5, S4).
@@ -652,6 +687,15 @@ Unknown key → `NACK(BAD_PAYLOAD)`. Out-of-range value (e.g. rate above cap) �
   guard, and reconnect (zero + stale, backoff, re-`flock` + re-`HELLO` → board
   IDLE per §2.2, no `cmd_vel` replay). Acceptance hook: repo-plan §7.1 bridge
   contract tests T4–T6, T8.
+- RAW validation conformance (v0.7): the MCU test suites must cover the §5.2
+  validation policy — out-of-range `RAW_MOTOR` offsets clamp to the ±500 µs
+  bound at ingest and the clamped frame feeds the watchdog and energizes;
+  malformed `RAW_MOTOR` bodies are dropped silently (no reply, no feed, no
+  energize); a malformed `PING` never feeds the RAW watchdog while a decodable
+  PING-only stream holds RAW alive; and the session liveness counter is
+  decode-gated exactly like the watchdog. Acceptance hooks: `safety-v0.md` S2
+  (RAW_MOTOR and PING halves) at the sim level; the clamp and silent-drop rules
+  are proven in the unit suites.
 
 ## 9. Timing summary
 
