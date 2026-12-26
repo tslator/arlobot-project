@@ -38,6 +38,7 @@ add_library(arlobot_core STATIC
     core/config.c      # 19-key RAM config store + ROM bounds (bead arlobot-x85.6.1, E5-i)
     core/nvmcore.c     # NVRAM blob core: header/slots/commit (bead arlobot-dvz.1, N1)
     core/safety.c      # fault latch + loop-overrun + encoder sanity + cmd guard (bead arlobot-x85.7.1, E6-i)
+    core/app.c         # superloop policy: boot table, tick, dispatch, telemetry (bead arlobot-8yy)
     gen/arlobot_codec.c # generated protocol codec (bead workspace-x85.1.1, C1a)
 )
 target_include_directories(arlobot_core PUBLIC
@@ -63,6 +64,7 @@ add_executable(arlobot_sim
     adapters/sim/nvm_file.c # nvm port over the 2048 B file, nvram §9 policy (bead arlobot-v71.1.2, S1-ii)
     adapters/sim/wdt.c      # WDT monitor thread, safety §3/S5 (bead arlobot-v71.1.3, S1-iii)
     adapters/sim/plant.c    # motor plant: first-order lag + encoder quantization, cal-capture §10 (bead arlobot-v71.1.4.1, S1-iv-a)
+    adapters/sim/sim_ports.c # port adapters: plant behind motor/encoder, link socket, clock (bead arlobot-8yy)
     adapters/sim/dbc_sim.c  # sim DbC fault handler: stderr + abort (bead arlobot-4bh.4)
 )
 target_link_libraries(arlobot_sim PRIVATE arlobot_core pthread)
@@ -81,6 +83,7 @@ add_executable(arlobot_sim_fi
     adapters/sim/nvm_file.c
     adapters/sim/wdt.c
     adapters/sim/plant.c
+    adapters/sim/sim_ports.c # port adapters: plant behind motor/encoder, link socket, clock (bead arlobot-8yy)
     adapters/sim/faultinj.c # fault-injection hooks, -DARLO_FAULT_INJECTION only
     adapters/sim/dbc_sim.c  # sim DbC fault handler, stderr + abort (bead arlobot-4bh.4)
 )
@@ -285,6 +288,17 @@ add_executable(test_safety test/test_safety.c)
 target_link_libraries(test_safety PRIVATE arlobot_core unity)
 target_compile_options(test_safety PRIVATE -std=c11 -Wall -Wextra -Werror)
 add_test(NAME test_safety COMMAND test_safety)
+
+# test_app — Unity suite for the extracted superloop policy (bead
+# arlobot-8yy): core/app.c driven through fake ports (controllable clock,
+# RAM nvm medium with injectable time cost, link byte-capture). Covers the
+# dispatch reply ordering behind the framing sink, the fixed-dt skipped-
+# tick rule (no burst replay after a blocking commit), and the
+# suspend/resume pairing around every CFG_SAVE commit outcome.
+add_executable(test_app test/test_app.c)
+target_link_libraries(test_app PRIVATE arlobot_core unity)
+target_compile_options(test_app PRIVATE -std=c11 -Wall -Wextra -Werror)
+add_test(NAME test_app COMMAND test_app)
 
 # test_nvram — Unity suite for the NVRAM blob core (nvram-blob-v0 §12
 # T1-T13/T15/T17; bead arlobot-dvz.1, N1). Links the sim file adapter for

@@ -1,0 +1,1007 @@
+/* =========================================================================
+ * app.c — the firmware superloop policy (bead arlobot-8yy).
+ *
+ * Extracted behavior-for-behavior from the sim's main.c superloop (see
+ * app.h for the contract and the adapter split). Every machine touch
+ * goes through the frozen ports; the NVRAM medium arrives through the
+ * ops table in the config so the sim keeps its fault-injection wrappers
+ * and per-row WDT feed adapter-side.
+ * ========================================================================= */
+#include "app.h"
+
+#include <string.h>
+
+#include "encoder.h" /* ports/encoder.h */
+#include "fault.h"   /* ports/fault.h */
+#include "link.h"    /* ports/link.h */
+#include "motor.h"   /* ports/motor.h */
+#include "time.h"    /* ports/time.h */
+
+/* Wheel-revolution constant for the cps <-> m/s conversions (the plant
+ * and the odometer use the same 2*pi/cpr mapping). */
+#define APP_TWO_PI 6.283185307179586f
+
+/* Link drain buffer: each link_read hands this to the framing reader,
+ * which accepts any chunk size. */
+#define APP_RX_MAX 512U
+static uint8_t s_rx[APP_RX_MAX];
+
+/* --- TX: every emitted frame goes straight out the link -----------------
+ *
+ * The sim's historical TX buffered frames and flushed at fixed points;
+ * the port contract's link_write_all is the synchronous drain (the C21
+ * UART-drain analogue), so buffering would only re-introduce a drop
+ * point. A failed write sets the sticky tx_error flag — the adapter
+ * drops the client — and later writes are attempted normally (a dead
+ * socket fails fast). */
+static void app_tx_sink(void *user, const uint8_t *frame, size_t frame_len) {
+    arlo_app_t *app = user;
+    if (frame_len > 0U && frame_len <= 65535U) {
+        if (!link_write_all(frame, (uint16_t)frame_len)) {
+            app->tx_error = 1U;
+        }
+    }
+}
+
+/* Emit one MCU->host frame (envelope seq 0, §1.2) through the shared tx
+ * sink — the ACK/NACK/snapshot replies of the dispatchers and the
+ * telemetry pushes. A frame that fails to encode (body larger than the
+ * fixed buffer allows) is dropped silently: every caller passes a
+ * schema-sized body, so encode failure is a build bug, not link data.
+ * The explicit app chain keeps the core instance-based (no file-static
+ * singleton). */
+#define EMIT(app, msg_id, body, body_len)                                                          \
+    do {                                                                                           \
+        uint8_t frame_[ARLO_FRAME_MAX_PAYLOAD_BYTES + 3U];                                         \
+        size_t flen_ = 0;                                                                          \
+        if (arlo_frame_encode(frame_, sizeof frame_, &flen_, (msg_id), 0U, (body), (body_len)) ==  \
+            ARLO_OK) {                                                                             \
+            app_tx_sink((app), frame_, flen_);                                                     \
+        }                                                                                          \
+    } while (0)
+
+/* ACK (ref_id, ref_seq) — §3.4: exactly one response per ACKed-class
+ * command, emitted in arrival order (the session already occupied the
+ * single pending slot for the command being answered). */
+static void emit_ack(arlo_app_t *app, uint8_t ref_id, uint8_t ref_seq) {
+    arlo_ack_fields_t f;
+    uint8_t body[ARLO_ACK_BODY_BYTES];
+    size_t n = 0;
+    f.ref_id = ref_id;
+    f.ref_seq = ref_seq;
+    if (arlo_ack_encode(&f, body, sizeof body, &n) == ARLO_OK) {
+        EMIT(app, ARLO_MSG_ACK, body, n);
+    }
+}
+
+/* NACK (ref_id, ref_seq, err) — §4/§5.3. */
+static void emit_nack(arlo_app_t *app, uint8_t ref_id, uint8_t ref_seq, uint8_t err_code) {
+    arlo_nack_fields_t f;
+    uint8_t body[ARLO_NACK_BODY_BYTES];
+    size_t n = 0;
+    f.ref_id = ref_id;
+    f.ref_seq = ref_seq;
+    f.err_code = err_code;
+    if (arlo_nack_encode(&f, body, sizeof body, &n) == ARLO_OK) {
+        EMIT(app, ARLO_MSG_NACK, body, n);
+    }
+}
+
+/* Mirror the blob-fault OR (STATUS.nvm_error, nvram §10) into the mode
+ * FSM so PID/RAW entry is gated while any blob fault is latched (§5.2,
+ * err 6). Called at boot/reset and after every cal/config commit — a
+ * good save clears the fault and opens the gate without a reboot
+ * (nvram §12 T11). */
+static void mirror_modectl_fault(arlo_app_t *app) {
+    arlo_modectl_set_nvm_error(&app->modectl, arlo_nvm_nvm_error(&app->nvm) ? 1U : 0U);
+}
+
+/* FAULT (0x50) push (protocol §5.1 v0.2): encode the monitor's
+ * current state — active/latched masks, the four since-boot counters and
+ * t_ms — and emit exactly one frame through the shared tx sink. Event
+ * driven + on-query only; never ACKed (the session classifies the whole
+ * 0x5 class as never-ACKed, §3.4). */
+static void push_fault_frame(arlo_app_t *app) {
+    arlo_fault_fields_t f;
+    uint8_t body[ARLO_FAULT_BODY_BYTES];
+    size_t n = 0;
+    f.active_mask = app->safety.active_mask;
+    f.latched_mask = app->safety.latched_mask;
+    f.event_count = app->safety.event_count;
+    f.near_miss_count = app->safety.near_miss_count;
+    f.enc_spike_count = app->safety.enc_spike_count;
+    f.cmd_reject_count = app->safety.cmd_reject_count;
+    f.t_ms = time_ms();
+    if (arlo_fault_encode(&f, body, sizeof body, &n) == ARLO_OK) {
+        EMIT(app, ARLO_MSG_FAULT, body, n);
+    }
+}
+
+void arlo_app_push_fault(arlo_app_t *app) {
+    push_fault_frame(app);
+}
+
+/* CAL_* dispatcher (protocol §6, nvram-blob §10).
+ * Reached only for frames the session already accepted (post-HELLO,
+ * well-framed); CAL_WRITE_TABLE payloads that fail the §6 validator were
+ * NACK'd in session.c before this point.
+ *  - CAL_GET_TABLE: answer with the current RAM image as a CAL_TABLE
+ *    frame (a response, not a command, §3.4), then the ACK.
+ *  - CAL_WRITE_TABLE: single-shot validate-apply-persist (§6). The blob
+ *    core validates the 134 B body before touching NVRAM (REJECT leaves
+ *    the old table active → NACK(BAD_PAYLOAD)), runs the A/B ping-pong
+ *    commit with read-back verify (verify/write failure → NACK(NVM_ERROR),
+ *    fault latched), and answers NACK(BUSY) while a commit is in flight
+ *    (§10). On success the RAM image is the committed body, the cal-blob
+ *    fault clears without a reboot (T11), and the modectl mirror is
+ *    refreshed so the PID/RAW gate opens immediately.
+ *  - CAL_CLEAR: RAM-only identity fallback (§10) — magic-gated (§4);
+ *    nothing is persisted and caps/blob faults do not change. */
+static void handle_cal_frame(arlo_app_t *app, const arlo_frame_t *frame) {
+    if (frame->msg_id == ARLO_MSG_CAL_GET_TABLE) {
+        EMIT(app, ARLO_MSG_CAL_TABLE, app->cal_body, sizeof app->cal_body);
+        emit_ack(app, frame->msg_id, frame->seq);
+        return;
+    }
+    if (frame->msg_id == ARLO_MSG_CAL_WRITE_TABLE) {
+        /* Sanctioned blocker window (safety-v0 §4): the commit is synchronous
+         * and can outlast the overrun budget (worst case 64 rows × 20 ms), so
+         * suspend the loop-overrun detector around it. Resume immediately
+         * after the call — before any rc branch — so no result path (OK,
+         * BUSY, NVM_ERROR, BAD_PAYLOAD) can leak the suspended state and
+         * permanently disarm the detector. */
+        arlo_safety_set_suspend(&app->safety, 1U);
+        arlo_nvm_commit_result_t rc = arlo_nvm_commit_cal(&app->nvm, frame->body, frame->body_len);
+        arlo_safety_set_suspend(&app->safety, 0U);
+        if (rc == ARLO_NVM_COMMIT_OK) {
+            memcpy(app->cal_body, arlo_nvm_cal_image(&app->nvm), sizeof app->cal_body);
+            mirror_modectl_fault(app);
+            emit_ack(app, frame->msg_id, frame->seq);
+        } else if (rc == ARLO_NVM_COMMIT_BUSY) {
+            emit_nack(app, frame->msg_id, frame->seq, ARLO_NACK_BUSY);
+        } else if (rc == ARLO_NVM_COMMIT_NVM_ERROR) {
+            mirror_modectl_fault(app);
+            emit_nack(app, frame->msg_id, frame->seq, ARLO_NACK_NVM_ERROR);
+        } else {
+            emit_nack(app, frame->msg_id, frame->seq, ARLO_NACK_BAD_PAYLOAD);
+        }
+        return;
+    }
+    /* CAL_CLEAR (0x33): magic 0x43414C30 ("CAL0"), else NACK(BAD_PAYLOAD). */
+    {
+        arlo_cal_clear_fields_t cc;
+        if (arlo_cal_clear_decode(frame->body, frame->body_len, &cc) != ARLO_OK ||
+            cc.magic != ARLO_CAL_CLEAR_MAGIC) {
+            emit_nack(app, frame->msg_id, frame->seq, ARLO_NACK_BAD_PAYLOAD);
+            return;
+        }
+        memset(app->cal_body, 0, sizeof app->cal_body);
+        emit_ack(app, frame->msg_id, frame->seq);
+    }
+}
+/* One CFG_SNAPSHOT frame (key, value) — §4 0x41, not acked. */
+static void emit_cfg_snapshot(arlo_app_t *app, uint16_t key, float value) {
+    arlo_cfg_snapshot_fields_t f;
+    uint8_t body[ARLO_CFG_SNAPSHOT_BODY_BYTES];
+    size_t n = 0;
+    f.key = key;
+    f.value = value;
+    if (arlo_cfg_snapshot_encode(&f, body, sizeof body, &n) == ARLO_OK) {
+        EMIT(app, ARLO_MSG_CFG_SNAPSHOT, body, n);
+    }
+}
+
+/* Live-apply hook (protocol §7 "CFG_SET applies live"): push the store's
+ * pid.* gains and lim.* limits into the running PID instance through the
+ * PID setters (gains without integrator reset; set_limits re-clamps
+ * the stored target). track_width keeps the compiled kinematic — the
+ * kin.* group persists in the store for its consumers. */
+static void apply_config_to_pid(arlo_app_t *app) {
+    arlo_pid_params_t p = app->pid.params;
+    arlo_pid_limits_t lm = app->pid.limits;
+    float v;
+    if (arlo_config_get(&app->cfg, ARLO_CFG_PID_KP_L, &v) == ARLO_CFG_OK) {
+        p.kp_l = v;
+    }
+    if (arlo_config_get(&app->cfg, ARLO_CFG_PID_KI_L, &v) == ARLO_CFG_OK) {
+        p.ki_l = v;
+    }
+    if (arlo_config_get(&app->cfg, ARLO_CFG_PID_KD_L, &v) == ARLO_CFG_OK) {
+        p.kd_l = v;
+    }
+    if (arlo_config_get(&app->cfg, ARLO_CFG_PID_KP_R, &v) == ARLO_CFG_OK) {
+        p.kp_r = v;
+    }
+    if (arlo_config_get(&app->cfg, ARLO_CFG_PID_KI_R, &v) == ARLO_CFG_OK) {
+        p.ki_r = v;
+    }
+    if (arlo_config_get(&app->cfg, ARLO_CFG_PID_KD_R, &v) == ARLO_CFG_OK) {
+        p.kd_r = v;
+    }
+    arlo_pid_set_params(&app->pid, &p);
+    if (arlo_config_get(&app->cfg, ARLO_CFG_LIM_V_MAX, &v) == ARLO_CFG_OK) {
+        lm.v_max = v;
+    }
+    if (arlo_config_get(&app->cfg, ARLO_CFG_LIM_W_MAX, &v) == ARLO_CFG_OK) {
+        lm.w_max = v;
+    }
+    if (arlo_config_get(&app->cfg, ARLO_CFG_LIM_ACCEL, &v) == ARLO_CFG_OK) {
+        lm.accel = v;
+    }
+    if (arlo_config_get(&app->cfg, ARLO_CFG_LIM_ACCEL_W, &v) == ARLO_CFG_OK) {
+        lm.accel_w = v;
+    }
+    arlo_pid_set_limits(&app->pid, &lm);
+}
+
+/* True for the key families with a live consumer (pid 0x01xx,
+ * lim 0x03xx); other families persist in the store only. */
+static int is_live_applied_key(uint16_t key) {
+    uint16_t family = key & 0xFF00U;
+    return family == 0x0100U || family == 0x0300U;
+}
+
+/* Map an arlo_cfg_result rejection onto the §5.3 NACK code. */
+static uint8_t cfg_nack_code(arlo_cfg_result r) {
+    return r == ARLO_CFG_RATE_LIMIT ? ARLO_NACK_RATE_LIMIT : ARLO_NACK_BAD_PAYLOAD;
+}
+
+/* Config-class (0x4x) dispatch (protocol §4/§7). The session has already
+ * gated HELLO, occupied the single pending slot, and returned UNHANDLED,
+ * so this dispatcher owes exactly one ACK/NACK in arrival order.
+ *  - CFG_SAVE: magic-gated (§4), then the config-blob commit through the
+ *    blob core (nvram §4): validate → A/B ping-pong → read-back verify.
+ *    OK → ACK (durably persisted, host budget 500 ms, §3.2 v0.1); REJECT
+ *    → NACK(BAD_PAYLOAD) with NVRAM untouched; NVM_ERROR → NACK(NVM_ERROR)
+ *    with the fault latched and the old copy authoritative; a re-entrant
+ *    retry mid-save (T10, §10) → NACK(BUSY). The modectl nvm_error mirror
+ *    is refreshed on every commit outcome, so a good save re-opens the
+ *    PID/RAW gate without a reboot (T11 symmetry with the CAL path).
+ *  - CFG_LOAD: magic-gated, then arlo_nvm_cfg_load over the live store
+ *    (nvram §10): VALID reloads the persisted image (ACK), FACTORY loads
+ *    the ROM defaults (ACK), INVALID NACKs(NVM_ERROR) with the running
+ *    config untouched. The pid/lim groups apply live after a load. */
+static void handle_config_frame(arlo_app_t *app, const arlo_frame_t *frame) {
+    switch (frame->msg_id) {
+    case ARLO_MSG_CFG_SET: {
+        arlo_cfg_set_fields_t f;
+        arlo_cfg_result r;
+        if (arlo_cfg_set_decode(frame->body, frame->body_len, &f) != ARLO_OK) {
+            emit_nack(app, frame->msg_id, frame->seq, ARLO_NACK_BAD_PAYLOAD);
+            return;
+        }
+        r = arlo_config_set(&app->cfg, f.key, f.value);
+        if (r != ARLO_CFG_OK) {
+            /* Atomic reject: the live value is untouched (config.h). */
+            emit_nack(app, frame->msg_id, frame->seq, cfg_nack_code(r));
+            return;
+        }
+        if (is_live_applied_key(f.key)) {
+            apply_config_to_pid(app);
+        }
+        emit_ack(app, frame->msg_id, frame->seq);
+        return;
+    }
+    case ARLO_MSG_CFG_GET: {
+        arlo_cfg_get_fields_t f;
+        if (arlo_cfg_get_decode(frame->body, frame->body_len, &f) != ARLO_OK) {
+            emit_nack(app, frame->msg_id, frame->seq, ARLO_NACK_BAD_PAYLOAD);
+            return;
+        }
+        if (f.key == ARLO_CFG_SNAPSHOT_KEY) {
+            /* Full snapshot (§4): one CFG_SNAPSHOT per key, terminated
+             * by a frame with key = 0xFFFF, then the ACK. */
+            size_t i;
+            for (i = 0; i < ARLO_CFG_KEY_COUNT; i++) {
+                emit_cfg_snapshot(app, arlo_config_keys[i].key, app->cfg.values[i]);
+            }
+            emit_cfg_snapshot(app, ARLO_CFG_SNAPSHOT_KEY, 0.0f);
+            emit_ack(app, frame->msg_id, frame->seq);
+            return;
+        }
+        {
+            float value;
+            if (arlo_config_get(&app->cfg, f.key, &value) != ARLO_CFG_OK) {
+                emit_nack(app, frame->msg_id, frame->seq, ARLO_NACK_BAD_PAYLOAD);
+                return;
+            }
+            emit_cfg_snapshot(app, f.key, value);
+            emit_ack(app, frame->msg_id, frame->seq);
+        }
+        return;
+    }
+    case ARLO_MSG_CFG_CLEAR: {
+        arlo_cfg_clear_fields_t f;
+        if (arlo_cfg_clear_decode(frame->body, frame->body_len, &f) != ARLO_OK ||
+            f.magic != ARLO_CFG_CLEAR_MAGIC) {
+            emit_nack(app, frame->msg_id, frame->seq, ARLO_NACK_BAD_PAYLOAD);
+            return;
+        }
+        arlo_config_reset(&app->cfg);
+        apply_config_to_pid(app);
+        emit_ack(app, frame->msg_id, frame->seq);
+        return;
+    }
+    case ARLO_MSG_CFG_SAVE: {
+        arlo_cfg_save_fields_t f;
+        if (arlo_cfg_save_decode(frame->body, frame->body_len, &f) != ARLO_OK ||
+            f.magic != ARLO_CFG_SAVE_MAGIC) {
+            emit_nack(app, frame->msg_id, frame->seq, ARLO_NACK_BAD_PAYLOAD);
+            return;
+        }
+        /* Sanctioned blocker window (safety-v0 §4): suspend the loop-overrun
+         * detector around the synchronous commit (same reasoning as the
+         * CAL_WRITE_TABLE site); resume immediately after the call so no
+         * result path can leak the suspended state. */
+        arlo_safety_set_suspend(&app->safety, 1U);
+        arlo_nvm_commit_result_t rc = arlo_nvm_commit_config(&app->nvm, &app->cfg);
+        arlo_safety_set_suspend(&app->safety, 0U);
+        if (rc == ARLO_NVM_COMMIT_OK) {
+            mirror_modectl_fault(app); /* a good save clears the config fault */
+            emit_ack(app, frame->msg_id, frame->seq);
+        } else if (rc == ARLO_NVM_COMMIT_BUSY) {
+            emit_nack(app, frame->msg_id, frame->seq, ARLO_NACK_BUSY);
+        } else if (rc == ARLO_NVM_COMMIT_NVM_ERROR) {
+            mirror_modectl_fault(app); /* §5.2 gate closes on the new fault */
+            emit_nack(app, frame->msg_id, frame->seq, ARLO_NACK_NVM_ERROR);
+        } else {
+            emit_nack(app, frame->msg_id, frame->seq, ARLO_NACK_BAD_PAYLOAD);
+        }
+        return;
+    }
+    case ARLO_MSG_CFG_LOAD: {
+        arlo_cfg_load_fields_t f;
+        if (arlo_cfg_load_decode(frame->body, frame->body_len, &f) != ARLO_OK ||
+            f.magic != ARLO_CFG_LOAD_MAGIC) {
+            emit_nack(app, frame->msg_id, frame->seq, ARLO_NACK_BAD_PAYLOAD);
+            return;
+        }
+        if (arlo_nvm_cfg_load(&app->nvm, &app->cfg) == ARLO_NVM_LOAD_NVM_ERROR) {
+            /* INVALID blob: running config untouched (nvram §10, T12). */
+            emit_nack(app, frame->msg_id, frame->seq, ARLO_NACK_NVM_ERROR);
+            return;
+        }
+        apply_config_to_pid(app); /* VALID reload or FACTORY defaults apply live */
+        emit_ack(app, frame->msg_id, frame->seq);
+        return;
+    }
+    default:
+        /* No 0x4-class message is left unclaimed. */
+        return;
+    }
+}
+
+/* System-class dispatcher (protocol §4, ADR-0033): RESET (0x08) and
+ * NVM_ERASE (0x09). The session has already applied the pre-HELLO
+ * (NOT_READY) and controlling-client (BUSY) gates and classifies both as
+ * ACKED (§3.4), so a frame that reaches here gets exactly one response:
+ * NACK(BAD_PAYLOAD) on a magic mismatch (no effect), or ACK then the
+ * act. Deferral is structural (ADR-0034): a frame arriving mid-commit is
+ * dispatched only when the blocking commit returns, in arrival order —
+ * these handlers carry no deferral logic, and NACK(BUSY) is never
+ * emitted here. The ACK must be fully drained before the act (C21):
+ * link_write_all is the synchronous drain (the UART-drain analogue) — a
+ * reboot that skipped it would discard the just-ACKed reply. The reset
+ * itself is deferred to the adapter: set reboot_pending and let
+ * arlo_app_step return; the adapter runs the physical reset and calls
+ * arlo_app_boot() with the cause. */
+static void handle_system_frame(arlo_app_t *app, const arlo_frame_t *frame) {
+    if (frame->msg_id == ARLO_MSG_RESET) {
+        arlo_reset_fields_t f;
+        if (arlo_reset_decode(frame->body, frame->body_len, &f) != ARLO_OK ||
+            f.magic != ARLO_RESET_MAGIC) {
+            emit_nack(app, frame->msg_id, frame->seq, ARLO_NACK_BAD_PAYLOAD);
+            return;
+        }
+        emit_ack(app, frame->msg_id, frame->seq);
+        link_flush(); /* C21: the ACK is fully out before the act */
+        app->reboot_pending = 1U;
+        app->reboot_code = 0U; /* clean boot: §5 RESET-only latch clear */
+        return;
+    }
+    /* NVM_ERASE (0x09): ACK → force IDLE → erase both regions → reboot
+     * either way (ADR-0033). An erase failure is never NACK(NVM_ERROR) —
+     * the ACK is already on the wire — it latches taxonomy code 6 at the
+     * boot after the reboot (nvram §4, T18). */
+    {
+        arlo_nvm_erase_fields_t f;
+        if (arlo_nvm_erase_decode(frame->body, frame->body_len, &f) != ARLO_OK ||
+            f.magic != ARLO_NVM_ERASE_MAGIC) {
+            emit_nack(app, frame->msg_id, frame->seq, ARLO_NACK_BAD_PAYLOAD);
+            return;
+        }
+        emit_ack(app, frame->msg_id, frame->seq);
+        link_flush();
+        arlo_modectl_force_idle(&app->modectl); /* motors safe before the blocker */
+        /* Sanctioned blocker window (safety-v0 §4): same suspend
+         * discipline as the commit sites — resume before any result
+         * path. The erase feeds the WDT per row through the ops feed
+         * hook (ADR-0031); an unfed erase still reboots, with the WDT
+         * cause outranking the command cause (adapter-side). */
+        arlo_safety_set_suspend(&app->safety, 1U);
+        bool ok = arlo_nvm_erase_all(&app->nvm);
+        arlo_safety_set_suspend(&app->safety, 0U);
+        app->reboot_pending = 1U;
+        app->reboot_code = ok ? 0U : ARLO_FAULT_NVM_ERASE_FAILED;
+    }
+}
+
+/* Framing sink: hand each validated frame to the session. UNHANDLED means
+ * a known command the session leaves to this dispatcher; unclaimed frames
+ * are dropped (the link keeps flowing). RAW_MOTOR and PING
+ * are the exceptions: the session consumes both (liveness accounting /
+ * PONG, returns HANDLED) but modectl still owns the RAW watchdog
+ * (§3.2: a valid PING feeds it alongside RAW_MOTOR; modectl re-validates
+ * the PING body itself), so the sink routes both whenever the session
+ * accepted the frame (READY; single-client, so the controlling-client
+ * check is implicit). Pre-HELLO RAW_MOTOR is NACK'd by the session and
+ * must not feed the watchdog.
+ * Routing order for frames the session leaves UNHANDLED: FAULT_GET → the
+ * FAULT push; config-class (0x4x) → handle_config_frame (protocol §4/§7
+ * — that dispatcher owns the per-command CFG_* contract); calibration-
+ * class (0x3x) → handle_cal_frame (protocol §6); system-class RESET /
+ * NVM_ERASE → handle_system_frame (protocol §4); everything else → the
+ * modectl command routing below.
+ */
+static void framing_frame_sink(void *user, const arlo_frame_t *frame) {
+    arlo_app_t *app = user;
+    int raw_for_modectl = app->session.state == ARLO_SESSION_READY &&
+                          (frame->msg_id == ARLO_MSG_RAW_MOTOR || frame->msg_id == ARLO_MSG_PING);
+    arlo_session_result_t r =
+        arlo_session_handle(&app->session, frame->msg_id, frame->seq, frame->body, frame->body_len);
+    if (r == ARLO_SESSION_UNHANDLED || raw_for_modectl) {
+        /* FAULT_GET (0x51): answered by the FAULT frame itself
+         * (protocol §5.1 v0.2) — never ACKed, so the reply is the whole
+         * response. */
+        if (frame->msg_id == ARLO_MSG_FAULT_GET) {
+            push_fault_frame(app);
+            return;
+        }
+        /* Config-class (0x4x) commands are answered by the config
+         * dispatcher before the modectl routing. */
+        if ((frame->msg_id & 0xF0U) == 0x40U) {
+            handle_config_frame(app, frame);
+            return;
+        }
+        /* Calibration-class (0x3) commands are answered by the CAL
+         * dispatcher before the modectl routing (protocol §6):
+         * CAL_GET_TABLE / CAL_WRITE_TABLE / CAL_CLEAR. */
+        if (frame->msg_id == ARLO_MSG_CAL_GET_TABLE || frame->msg_id == ARLO_MSG_CAL_WRITE_TABLE ||
+            frame->msg_id == ARLO_MSG_CAL_CLEAR) {
+            handle_cal_frame(app, frame);
+            return;
+        }
+        /* System-class RESET / NVM_ERASE (0x08/0x09) are answered by the
+         * system dispatcher before the modectl routing (protocol §4,
+         * ADR-0033/0034). */
+        if (frame->msg_id == ARLO_MSG_RESET || frame->msg_id == ARLO_MSG_NVM_ERASE) {
+            handle_system_frame(app, frame);
+            return;
+        }
+        /* Control-class (0x1) commands go through the mode gate; modectl
+         * emits the single ACK/NACK through the shared tx sink. The §7
+         * CMD_VEL non-finite guard lives in modectl: a NaN/inf payload is
+         * NACK(BAD_PAYLOAD) there before the mode gate, the stored
+         * command is untouched, cmd_age_ms is NOT refreshed (a
+         * NaN-flooding host still times out at 2 s), and the dispatcher
+         * counts only those rejects here (safety-v0 §7 C22: a
+         * malformed-body BAD_PAYLOAD never bumps cmd_reject_count). */
+        arlo_modectl_result_t mr = arlo_modectl_command(&app->modectl, frame->msg_id, frame->seq,
+                                                        frame->body, frame->body_len);
+        if (mr == ARLO_MODECTL_REJECTED &&
+            arlo_modectl_reject_reason(&app->modectl) == ARLO_MODECTL_REJECT_NONFINITE) {
+            arlo_safety_cmd_reject(&app->safety);
+        } else if (mr == ARLO_MODECTL_ACCEPTED && frame->msg_id == ARLO_MSG_CMD_VEL) {
+            arlo_cmd_vel_fields_t cv;
+            if (arlo_cmd_vel_decode(frame->body, frame->body_len, &cv) == ARLO_OK) {
+                arlo_pid_set_target(&app->pid, cv.v_m_s, cv.w_rad_s);
+            }
+        }
+    }
+}
+
+/* §2.2 repeated-HELLO handover hook: flush the framing reader's partial
+ * frame (the integrator wrapper session.h expects). */
+static void decoder_flush_hook(void *user) {
+    arlo_framing_flush((arlo_framing_t *)user);
+}
+
+/* §2.2 repeated-HELLO handover hook: force IDLE (zero PWM, relay off)
+ * through the mode controller — the same forced-IDLE path as the RAW
+ * watchdog (§3.2, safety-v0 §4). */
+static void handover_force_idle_hook(void *user) {
+    arlo_modectl_force_idle((arlo_modectl_t *)user);
+}
+
+/* PID mode-exit hook (pid.h: the integrator resets the pipeline on exit;
+ * covers timeout auto-exit, ESTOP, and manual SET_MODE). */
+static void mode_exit_hook(void *user, uint8_t mode) {
+    arlo_app_t *app = user;
+    if (mode == ARLO_MODE_PID) {
+        arlo_pid_reset(&app->pid);
+    }
+}
+/* Emit one STATUS telemetry frame (protocol §5.1) through the shared tx
+ * sink. The loop streams STATUS at a fixed 5 Hz while READY; the ODOM /
+ * ENCODERS / SAMPLE streams are separately rate-gated by the telem.*
+ * config keys (protocol §7, telem_due below). */
+static void emit_status(arlo_app_t *app, uint32_t now) {
+    arlo_status_fields_t st;
+    uint8_t body[ARLO_STATUS_BODY_BYTES];
+    size_t blen = 0;
+    uint16_t flags = 0U;
+
+    memset(&st, 0, sizeof st);
+    if (app->modectl.estop_latched) {
+        flags |= ARLO_STATUS_ESTOP_LATCHED;
+    }
+    if (app->modectl.cmd_timeout_active) {
+        flags |= ARLO_STATUS_CMD_TIMEOUT_ACTIVE;
+    }
+    if (app->modectl.relay_on) {
+        flags |= ARLO_STATUS_MOTOR_RELAY_ON;
+    }
+    if (app->modectl.mode == ARLO_MODE_PID) {
+        flags |= ARLO_STATUS_PID_ENABLED;
+    }
+    if (app->safety.latched_mask != 0U) {
+        flags |= ARLO_STATUS_FW_FAULT; /* bit9 (v0.2): any latched fault */
+    }
+    if (arlo_nvm_nvm_error(&app->nvm)) {
+        flags |= ARLO_STATUS_NVM_ERROR; /* bit3 (nvram §10): blob-fault OR */
+    }
+    st.mode = app->modectl.mode;
+    st.flags = flags;
+    st.cmd_age_ms =
+        app->modectl.pid_cmd_active ? (uint16_t)(now - app->modectl.pid_last_cmd_ms) : 0xFFFFU;
+    st.v_cmd = app->pid.v_cmd;
+    st.w_cmd = app->pid.w_cmd;
+    st.v_meas = 0.5f * (app->meas_l + app->meas_r);
+    st.w_meas = (app->meas_r - app->meas_l) / app->odom_params.L;
+    st.uptime_ms = app->uptime_ms;
+    st.packet_number = ++app->status_pkt;
+    st.resync_count = 0U;
+
+    if (arlo_status_encode(&st, body, sizeof body, &blen) != ARLO_OK) {
+        return;
+    }
+    EMIT(app, ARLO_MSG_STATUS, body, blen);
+}
+
+/* Telemetry rate gate (protocol §4): a telem.* rate of hz frames/s fed by
+ * the 50 Hz tick emits when the rate accumulator crosses one tick's
+ * budget (hz <= 0 = off; hz above the tick rate emits every tick). */
+static int telem_due(float *acc, float hz) {
+    if (hz <= 0.0f) {
+        return 0;
+    }
+    *acc += hz;
+    if (*acc >= (float)(1000U / ARLO_APP_TICK_MS)) {
+        *acc = 0.0f;
+        return 1;
+    }
+    return 0;
+}
+
+/* Round-half-away float -> i32 (the ENCODERS cps fields are integers). */
+static int32_t cps_round(float cps) {
+    return (int32_t)(cps >= 0.0f ? cps + 0.5f : cps - 0.5f);
+}
+
+/* m/s -> cps through the same 2*pi/cpr wheel mapping as the odometer. */
+static float mps_to_cps(const arlo_app_t *app) {
+    return app->odom_params.cpr / (APP_TWO_PI * app->odom_params.r);
+}
+
+/* Emit one ENCODERS telemetry frame (protocol §4 0x22): the encoder
+ * counts + the sanitized measured cps (safety §6: what the PID and the
+ * odometer actually act on). */
+static void emit_encoders(arlo_app_t *app) {
+    arlo_encoders_fields_t f;
+    uint8_t body[ARLO_ENCODERS_BODY_BYTES];
+    size_t n = 0;
+    f.enc_l = app->enc_l;
+    f.enc_r = app->enc_r;
+    f.cps_l = app->meas_cps_l;
+    f.cps_r = app->meas_cps_r;
+    f.t_ms = app->uptime_ms;
+    if (arlo_encoders_encode(&f, body, sizeof body, &n) == ARLO_OK) {
+        EMIT(app, ARLO_MSG_ENCODERS, body, n);
+    }
+}
+
+/* Clamp an integer to the i16 SAMPLE field domain (defensive: the fields
+ * are physically bounded — ±500 µs PWM, a few thousand cps — but config
+ * is f32 and the encoder must not silently truncate). */
+static int16_t i16_clamp(int32_t v) {
+    if (v > 32767) {
+        return 32767;
+    }
+    if (v < -32768) {
+        return -32768;
+    }
+    return (int16_t)v;
+}
+
+/* Emit one SAMPLE telemetry frame (protocol §4 0x23): the PWM actually
+ * applied this tick, the sanitized measured cps, and the PID wheel
+ * setpoints converted to cps (zero outside closed-loop PID). This is the
+ * high-rate stream the tuning capture consumes; the 20 ms tick caps
+ * the effective rate at 50 Hz even when telem.sample_hz asks for more
+ * (telem_due emits every tick above the tick rate). */
+static void emit_sample(arlo_app_t *app, int pwm_l_us, int pwm_r_us) {
+    arlo_sample_fields_t f;
+    uint8_t body[ARLO_SAMPLE_BODY_BYTES];
+    size_t n = 0;
+    float const to_cps = mps_to_cps(app);
+    f.t_ms = app->uptime_ms;
+    f.pwm_l_us = i16_clamp(pwm_l_us);
+    f.pwm_r_us = i16_clamp(pwm_r_us);
+    f.cps_l = i16_clamp(app->meas_cps_l);
+    f.cps_r = i16_clamp(app->meas_cps_r);
+    if (app->modectl.relay_on && app->modectl.mode == ARLO_MODE_PID) {
+        f.tgt_cps_l = i16_clamp(cps_round(app->pid.left.setpoint * to_cps));
+        f.tgt_cps_r = i16_clamp(cps_round(app->pid.right.setpoint * to_cps));
+    } else {
+        f.tgt_cps_l = 0;
+        f.tgt_cps_r = 0;
+    }
+    if (arlo_sample_encode(&f, body, sizeof body, &n) == ARLO_OK) {
+        EMIT(app, ARLO_MSG_SAMPLE, body, n);
+    }
+}
+
+/* Emit one ODOM telemetry frame (protocol §4 0x21): the session
+ * integrator's pose + instantaneous v/w + the encoder counts. */
+static void emit_odom(arlo_app_t *app) {
+    arlo_odom_fields_t f;
+    uint8_t body[ARLO_ODOM_BODY_BYTES];
+    size_t n = 0;
+    f.x = app->session.odom.x;
+    f.y = app->session.odom.y;
+    f.theta = app->session.odom.theta;
+    f.v = app->session.odom.v;
+    f.w = app->session.odom.w;
+    f.enc_l = app->enc_l;
+    f.enc_r = app->enc_r;
+    f.t_ms = app->uptime_ms;
+    if (arlo_odom_encode(&f, body, sizeof body, &n) == ARLO_OK) {
+        EMIT(app, ARLO_MSG_ODOM, body, n);
+    }
+}
+
+/* The 20 ms control tick (repo-plan §7): modectl watchdogs (RAW 200 ms,
+ * CMD_VEL 2 s + ramp seam), the safety monitor tick, the PID/accel-limiter
+ * update, the actuator outputs (motor_set_pwm pair + relay — the sim's
+ * plant steps behind the port adapter), the encoder read + sanity
+ * sanitize, the session odometer, the WDT feed, 5 Hz STATUS telemetry,
+ * and the telem-key-gated ODOM / ENCODERS / SAMPLE streams (protocol §4:
+ * telem.odom_hz / telem.enc_hz / telem.sample_hz, 0 = off).
+ * The applied PWM follows the mode: PID wheel outputs in PID, the
+ * RAW outputs in RAW, zero otherwise; the relay and the settle hold gate
+ * both (safety-v0 §3). */
+void arlo_app_control_tick(arlo_app_t *app) {
+    uint32_t now = time_ms();
+    int pwm_l = 0;
+    int pwm_r = 0;
+    float telem_hz;
+
+    arlo_modectl_tick(&app->modectl, now);
+    arlo_safety_tick(&app->safety, now); /* §4 loop-health feed (wall clock) */
+    arlo_pid_update(&app->pid, app->meas_l, app->meas_r);
+    if (app->modectl.relay_on && !app->modectl.settle_hold) {
+        if (app->modectl.mode == ARLO_MODE_PID) {
+            pwm_l = (int)app->pid.left.out_us;
+            pwm_r = (int)app->pid.right.out_us;
+        } else if (app->modectl.mode == ARLO_MODE_RAW) {
+            pwm_l = (int)app->modectl.pwm_l_us;
+            pwm_r = (int)app->modectl.pwm_r_us;
+        }
+    }
+    /* Actuator outputs (ports/motor.h): absolute servo pulse widths, the
+     * modectl offsets rebased on the 1500 µs center. The relay mirrors
+     * the FSM's observable output (the port is idempotent). */
+    motor_set_pwm(MOTOR_LEFT, (int16_t)(MOTOR_PWM_CENTER_US + pwm_l));
+    motor_set_pwm(MOTOR_RIGHT, (int16_t)(MOTOR_PWM_CENTER_US + pwm_r));
+    motor_set_relay(app->modectl.relay_on != 0U);
+
+    app->enc_l = encoder_get_counts(ENCODER_LEFT);
+    app->enc_r = encoder_get_counts(ENCODER_RIGHT);
+    /* Encoder path (safety-v0 §6): the per-tick count deltas
+     * (wrap-safe two's-complement rule) go through the monitor's sanity
+     * check, and the returned cps — the substituted previous rate on an
+     * implausible sample — feeds the PID feedback and the odometer. With
+     * plausible samples the cps is exactly delta*1000/tick, so the
+     * odometer's virtual counts track the raw counts bit-exactly. */
+    {
+        int32_t dl = (int32_t)((uint32_t)app->enc_l - (uint32_t)app->prev_enc_l);
+        int32_t dr = (int32_t)((uint32_t)app->enc_r - (uint32_t)app->prev_enc_r);
+        int32_t cps_l;
+        int32_t cps_r;
+        int32_t nl;
+        int32_t nr;
+        app->prev_enc_l = app->enc_l;
+        app->prev_enc_r = app->enc_r;
+        cps_l = arlo_safety_enc_sample(&app->safety, ARLO_SAFETY_WHEEL_LEFT, dl, ARLO_APP_TICK_MS);
+        cps_r = arlo_safety_enc_sample(&app->safety, ARLO_SAFETY_WHEEL_RIGHT, dr, ARLO_APP_TICK_MS);
+        app->meas_cps_l = cps_l;
+        app->meas_cps_r = cps_r;
+        app->meas_l = (float)cps_l * APP_TWO_PI / app->odom_params.cpr * app->odom_params.r;
+        app->meas_r = (float)cps_r * APP_TWO_PI / app->odom_params.cpr * app->odom_params.r;
+        app->odom_acc_l += (float)cps_l * (float)ARLO_APP_TICK_MS / 1000.0f;
+        app->odom_acc_r += (float)cps_r * (float)ARLO_APP_TICK_MS / 1000.0f;
+        nl = (int32_t)app->odom_acc_l; /* trunc toward zero, as the plant does */
+        nr = (int32_t)app->odom_acc_r;
+        app->odom_acc_l -= (float)nl;
+        app->odom_acc_r -= (float)nr;
+        app->virt_enc_l += nl;
+        app->virt_enc_r += nr;
+    }
+    arlo_odom_update(&app->session.odom, app->virt_enc_l, app->virt_enc_r);
+    /* Event-driven FAULT push (protocol §5.1 v0.2): exactly one frame per
+     * mask change (set or clear), never ACKed, no periodic stream. A newly
+     * latched fault also mirrors into modectl (force IDLE + block PID/RAW
+     * entry with NACK(FW_FAULT), safety-v0 §5). */
+    if (arlo_safety_take_mask_changed(&app->safety)) {
+        push_fault_frame(app);
+    }
+    if (app->safety.latched_mask != 0U && !app->modectl.fw_fault) {
+        arlo_modectl_set_fw_fault(&app->modectl, 1U);
+        arlo_modectl_force_idle(&app->modectl);
+    }
+    fault_wdt_feed();
+    app->uptime_ms += ARLO_APP_TICK_MS;
+    if (++app->status_div >= ARLO_APP_STATUS_TICK_DIV) {
+        app->status_div = 0;
+        if (app->session.state == ARLO_SESSION_READY) {
+            emit_status(app, now);
+        }
+    }
+    if (app->session.state == ARLO_SESSION_READY) {
+        if (arlo_config_get(&app->cfg, ARLO_CFG_TELEM_ODOM_HZ, &telem_hz) == ARLO_CFG_OK &&
+            telem_due(&app->telem_odom_acc, telem_hz)) {
+            emit_odom(app);
+        }
+        if (arlo_config_get(&app->cfg, ARLO_CFG_TELEM_ENC_HZ, &telem_hz) == ARLO_CFG_OK &&
+            telem_due(&app->telem_enc_acc, telem_hz)) {
+            emit_encoders(app);
+        }
+        if (arlo_config_get(&app->cfg, ARLO_CFG_TELEM_SAMPLE_HZ, &telem_hz) == ARLO_CFG_OK &&
+            telem_due(&app->telem_sample_acc, telem_hz)) {
+            emit_sample(app, pwm_l, pwm_r);
+        }
+    }
+}
+/* --- Boot sequence and public API -------------------------------------- */
+
+/* The boot sequence proper (safety-v0 §3 boot table): re-init the mode FSM
+ * (watchdog clocks, tx sink, PID ramp seam), the PID, the config store
+ * (ROM defaults), re-boot NVRAM over the bound ops (RAM cal image,
+ * persisted config, and the blob-fault gate all re-derive from the medium
+ * exactly like a cold boot, nvram §5/§10), re-init the session identity +
+ * handover hooks and the odometer, re-clear the encoders (the sim's port
+ * re-inits its plant), zero the loop's measurement/telemetry ledger, and
+ * run the boot-cause handling (§2/§5): a nonzero taxonomy code latches
+ * active+latched at boot, mirrors into modectl so the rebooted app stays
+ * IDLE-blocked, and pushes one FAULT frame while the link is still open
+ * (§3: report before the adapter severs it); a clean boot runs the §5
+ * RESET-only recovery primitive instead. status_div/status_pkt
+ * deliberately persist (the sim's historical boot table). */
+static void boot_core(arlo_app_t *app, uint16_t boot_code) {
+    arlo_session_init_t id;
+    size_t gi;
+
+    arlo_modectl_init(&app->modectl, app_tx_sink, app);
+    arlo_modectl_set_mode_hooks(&app->modectl, NULL, NULL, mode_exit_hook, app);
+    arlo_modectl_set_ramp_to_zero(&app->modectl, arlo_pid_modectl_ramp_fn, &app->pid);
+    /* Prime the modectl tick clock: the wall clock is not 0 at boot, and a
+     * command handled before the first tick would otherwise stamp its
+     * watchdogs against last_tick_ms == 0 and expire instantly. */
+    arlo_modectl_tick(&app->modectl, time_ms());
+    arlo_pid_init(&app->pid, &app->pid_params, &app->pid_limits);
+    arlo_config_init(&app->cfg); /* boot table: ROM defaults (§7) */
+
+    arlo_nvm_init(&app->nvm, app->nvm_ops); /* NULL ops: ports/nvm.h globals */
+    arlo_nvm_boot(&app->nvm);
+    memcpy(app->cal_body, arlo_nvm_cal_image(&app->nvm), sizeof app->cal_body);
+    /* Persisted config wins over the ROM defaults when a VALID blob was
+     * found at boot (§10 CFG_LOAD semantics, applied at boot); FACTORY/
+     * INVALID leave the defaults in place. */
+    (void)arlo_nvm_cfg_load(&app->nvm, &app->cfg);
+
+    /* caps bit1 (CAL_TABLES_PRESENT) derives from the PROCESS-boot nvm
+     * boot and stays fixed for the process lifetime: §10 defines it per
+     * boot, but the session identity is fixed at init, and the sim's
+     * historical behavior kept the process-boot value across simulated
+     * reboots (the caps_valid flag is set once, at arlo_app_init's boot). */
+    if (!app->caps_valid) {
+        if (arlo_nvm_cal_tables_present(&app->nvm)) {
+            app->caps |= (uint16_t)ARLO_CAP_CAL_TABLES_PRESENT;
+        }
+        app->caps_valid = 1U;
+    }
+
+    memset(&id, 0, sizeof id);
+    id.board_id = app->board_id;
+    id.fw_major = app->fw_major;
+    id.fw_minor = app->fw_minor;
+    id.fw_patch = app->fw_patch;
+    id.caps = app->caps;
+    id.max_sample_hz = app->max_sample_hz;
+    /* git_hash is a fixed 8-byte field; the adapter's string is copied
+     * byte-wise and zero-padded (never reads past its NUL). */
+    for (gi = 0; gi < 7U && app->git_hash[gi] != '\0'; gi++) {
+        id.git_hash[gi] = app->git_hash[gi];
+    }
+    for (; gi < 8U; gi++) {
+        id.git_hash[gi] = '\0';
+    }
+    id.build_date = app->build_date;
+
+    arlo_session_init(&app->session, &id, app_tx_sink, app);
+    arlo_session_set_handover_hooks(&app->session, decoder_flush_hook, &app->reader,
+                                    handover_force_idle_hook, &app->modectl);
+    /* The session owns the odometer integrator; re-init it with the
+     * adapter kinematics after the session_init memset (which zeroes the
+     * embedded odom params — a division-by-zero source the sim's
+     * historical boot path left latent). */
+    arlo_odom_init(&app->session.odom, &app->odom_params);
+    arlo_framing_init(&app->reader, framing_frame_sink, app);
+
+    /* Plant + telemetry state back to the boot standstill (§3): the
+     * encoder clears go through the port (the sim's port re-inits its
+     * plant), then the loop's own ledger is zeroed. */
+    encoder_clear(ENCODER_LEFT);
+    encoder_clear(ENCODER_RIGHT);
+    app->meas_l = 0.0f;
+    app->meas_r = 0.0f;
+    app->meas_cps_l = 0;
+    app->meas_cps_r = 0;
+    app->enc_l = 0;
+    app->enc_r = 0;
+    app->prev_enc_l = 0;
+    app->prev_enc_r = 0;
+    app->virt_enc_l = 0;
+    app->virt_enc_r = 0;
+    app->odom_acc_l = 0.0f;
+    app->odom_acc_r = 0.0f;
+    app->telem_odom_acc = 0.0f;
+    app->telem_enc_acc = 0.0f;
+    app->telem_sample_acc = 0.0f;
+    app->uptime_ms = 0U;
+
+    /* Fresh boot: clean latches + counters, then the boot-cause handling
+     * (§2/§5) mirrored into modectl so a fault-booted app stays
+     * IDLE-blocked. A clean command boot instead runs the §5 recovery
+     * primitive — the RESET-only latch clear (safety.h): init models the
+     * .bss wipe of a real reset, arlo_safety_reset is the contract the
+     * RESET command itself carries. */
+    arlo_safety_init(&app->safety);
+    if (boot_code != 0U) {
+        arlo_safety_boot_latch(&app->safety, boot_code);
+        arlo_modectl_set_fw_fault(&app->modectl, 1U);
+    } else {
+        arlo_safety_reset(&app->safety);
+    }
+    mirror_modectl_fault(app); /* re-derived blob gate after the reset */
+    if (app->link_up != 0U && boot_code != 0U) {
+        push_fault_frame(app); /* report on the wire before severing (§3) */
+    }
+    (void)arlo_safety_take_mask_changed(&app->safety); /* reported above */
+    app->reboot_pending = 0U;
+    app->reboot_code = 0U;
+    app->tx_error = 0U;
+    arlo_app_reprime_tick(app);
+}
+
+void arlo_app_init(arlo_app_t *app, const arlo_app_cfg_t *cfg) {
+    memset(app, 0, sizeof *app);
+    app->board_id = cfg->board_id;
+    app->fw_major = cfg->fw_major;
+    app->fw_minor = cfg->fw_minor;
+    app->fw_patch = cfg->fw_patch;
+    app->git_hash = cfg->git_hash != NULL ? cfg->git_hash : "";
+    app->build_date = cfg->build_date;
+    app->caps = cfg->caps;
+    app->max_sample_hz = cfg->max_sample_hz;
+    app->nvm_ops = cfg->nvm_ops;
+    if (cfg->pid_params != NULL) {
+        app->pid_params = *cfg->pid_params;
+    }
+    if (cfg->pid_limits != NULL) {
+        app->pid_limits = *cfg->pid_limits;
+    }
+    if (cfg->odom_params != NULL) {
+        app->odom_params = *cfg->odom_params;
+    }
+    boot_core(app, 0U);
+}
+
+void arlo_app_boot(arlo_app_t *app, uint16_t boot_code) {
+    boot_core(app, boot_code);
+}
+
+int arlo_app_step(arlo_app_t *app) {
+    uint32_t now;
+
+    /* Drain the link (the adapter's poll says data is waiting; O_NONBLOCK
+     * reads return 0 when the socket runs dry). */
+    for (;;) {
+        uint16_t n = link_read(s_rx, (uint16_t)APP_RX_MAX);
+        if (n == 0U) {
+            break;
+        }
+        arlo_framing_feed(&app->reader, s_rx, n, time_ms());
+        if (app->reboot_pending != 0U) {
+            break; /* C21: the ACK's bytes are already fully written */
+        }
+    }
+    if (app->reboot_pending != 0U) {
+        return 1;
+    }
+
+    /* Control tick if due (fixed-dt: one tick per pass, overdue ticks are
+     * dropped by the re-prime below, never burst-replayed — E4/B10). */
+    now = time_ms();
+    if ((int32_t)(now - app->next_tick) >= 0) {
+        arlo_app_control_tick(app);
+        app->next_tick += ARLO_APP_TICK_MS;
+        now = time_ms();
+        if ((int32_t)(now - app->next_tick) >= 0) {
+            app->next_tick = now + ARLO_APP_TICK_MS; /* fell behind: skip missed ticks */
+        }
+    }
+    link_flush();
+    return 0;
+}
+
+uint32_t arlo_app_timeout_ms(const arlo_app_t *app) {
+    int32_t until = (int32_t)(app->next_tick - time_ms());
+    if (until < 1) {
+        return 1U;
+    }
+    if (until > (int32_t)ARLO_APP_POLL_MAX_MS) {
+        return ARLO_APP_POLL_MAX_MS;
+    }
+    return (uint32_t)until;
+}
+
+void arlo_app_reprime_tick(arlo_app_t *app) {
+    app->next_tick = time_ms() + ARLO_APP_TICK_MS;
+}
+
+void arlo_app_link_up(arlo_app_t *app) {
+    /* A newcomer starts on a clean decoder (partial bytes from the old
+     * client, if any, are dropped); the HELLO gate itself is the
+     * session's (§2.2). */
+    arlo_framing_flush(&app->reader);
+    app->link_up = 1U;
+}
+
+void arlo_app_link_down(arlo_app_t *app) {
+    /* The link is gone: the session returns to UNSYNC so the tick stops
+     * generating telemetry for a ghost client, and a newcomer must HELLO
+     * again (§2). Odometer, plant, and fault state deliberately persist —
+     * a link drop is not a reboot. */
+    app->session.state = ARLO_SESSION_UNSYNC;
+    app->session.pending_valid = 0U;
+    arlo_framing_flush(&app->reader);
+    app->link_up = 0U;
+}
+
+int arlo_app_take_reboot(arlo_app_t *app, uint16_t *code) {
+    if (app->reboot_pending == 0U) {
+        return 0;
+    }
+    if (code != NULL) {
+        *code = app->reboot_code;
+    }
+    app->reboot_pending = 0U;
+    return 1;
+}
+
+int arlo_app_take_tx_error(arlo_app_t *app) {
+    unsigned e = app->tx_error;
+    app->tx_error = 0U;
+    return e != 0U;
+}

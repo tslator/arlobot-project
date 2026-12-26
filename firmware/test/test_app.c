@@ -1,0 +1,454 @@
+/* test_app.c — Unity suite for the extracted superloop policy (core/app.c,
+ * bead arlobot-8yy). The app is driven entirely through the frozen port
+ * contracts with fakes: a controllable monotonic clock, a RAM nvm medium
+ * behind the ports/nvm.h globals (with injectable per-commit time cost and
+ * write failure), a byte-capture link, and settable encoder counts. The
+ * suite pins the loop-policy contracts the sim smoke cases cannot see
+ * cheaply: dispatch reply ordering behind the framing sink, the fixed-dt
+ * skipped-tick rule across a blocking commit (no burst replay), the
+ * suspend/resume pairing around every CFG_SAVE commit outcome, the reboot
+ * handshake (step → take_reboot → boot), and the boot-fault report rule
+ * (FAULT on the wire only while a link is open, safety-v0 §3).
+ */
+#include <stdbool.h>
+#include <stdint.h>
+#include <string.h>
+
+#include "app.h"
+#include "arlobot_codec.h"
+#include "encoder.h"
+#include "fault.h"
+#include "link.h"
+#include "motor.h"
+#include "nvm.h"
+#include "time.h"
+#include "unity.h"
+
+/* ---- fake ports ----------------------------------------------------------
+ * The app binds nvm_ops = NULL, so nvmcore's default binding routes every
+ * medium access through the ports/nvm.h globals implemented right here:
+ * a flat RAM medium with two injection knobs (per-write_rows time cost —
+ * the blocking-commit model — and a sticky write failure for the
+ * NVM_ERROR path). */
+#define FAKE_NVM_SIZE 2048U
+#define FAKE_CAP 16384U
+
+static uint8_t g_medium[FAKE_NVM_SIZE];
+static uint32_t g_now;
+static uint32_t g_commit_cost_ms;
+static int g_nvm_fail_write;
+static int g_wdt_feeds;
+
+bool nvm_read(uint16_t off, uint8_t *buf, uint16_t len) {
+    if ((uint32_t)off + len > FAKE_NVM_SIZE) {
+        return false;
+    }
+    memcpy(buf, &g_medium[off], len);
+    return true;
+}
+
+bool nvm_write_rows(uint16_t off, const uint8_t *buf, uint16_t n_rows) {
+    uint32_t bytes = (uint32_t)n_rows * NVM_ROW_SIZE;
+    if (g_nvm_fail_write) {
+        return false;
+    }
+    if ((uint32_t)off + bytes > FAKE_NVM_SIZE) {
+        return false;
+    }
+    memcpy(&g_medium[off], buf, bytes);
+    g_now += g_commit_cost_ms; /* the blocking-commit time model */
+    return true;
+}
+
+bool nvm_erase_rows(uint16_t off, uint16_t n_rows) {
+    uint32_t bytes = (uint32_t)n_rows * NVM_ROW_SIZE;
+    if ((uint32_t)off + bytes > FAKE_NVM_SIZE) {
+        return false;
+    }
+    memset(&g_medium[off], 0, bytes);
+    return true;
+}
+
+uint32_t time_ms(void) {
+    return g_now;
+}
+void fault_wdt_feed(void) {
+    g_wdt_feeds++;
+}
+
+static int g_pwm_l;
+static int g_pwm_r;
+static int g_relay;
+void motor_set_pwm(motor_t wheel, int16_t pwm_us) {
+    int offset = (int)pwm_us - MOTOR_PWM_CENTER_US;
+    if (wheel == MOTOR_LEFT) {
+        g_pwm_l = offset;
+    } else {
+        g_pwm_r = offset;
+    }
+}
+void motor_set_relay(bool enable) {
+    g_relay = enable ? 1 : 0;
+}
+
+static int32_t g_enc_l;
+static int32_t g_enc_r;
+static int g_enc_clears;
+int32_t encoder_get_counts(encoder_t which) {
+    return which == ENCODER_LEFT ? g_enc_l : g_enc_r;
+}
+void encoder_clear(encoder_t which) {
+    (void)which;
+    g_enc_clears++;
+    g_enc_l = 0;
+    g_enc_r = 0;
+}
+
+/* Link fake: the shell feeds g_in before a step; every link_write_all is
+ * captured into g_out (or fails, when g_link_fail). */
+static uint8_t g_in[FAKE_CAP];
+static size_t g_in_len;
+static size_t g_in_pos;
+static uint8_t g_out[FAKE_CAP];
+static size_t g_out_len;
+static int g_link_fail;
+
+uint16_t link_read(uint8_t *buf, uint16_t cap) {
+    size_t avail = g_in_len - g_in_pos;
+    size_t n = avail < (size_t)cap ? avail : (size_t)cap;
+    if (n == 0U) {
+        return 0U;
+    }
+    memcpy(buf, &g_in[g_in_pos], n);
+    g_in_pos += n;
+    return (uint16_t)n;
+}
+
+bool link_write_all(const uint8_t *data, uint16_t len) {
+    if (g_link_fail) {
+        return false;
+    }
+    memcpy(&g_out[g_out_len], data, len);
+    g_out_len += len;
+    return true;
+}
+
+void link_flush(void) {}
+
+/* ---- app under test + wire helpers --------------------------------------- */
+
+static arlo_app_t app;
+static uint8_t g_seq;
+
+static void send_msg(uint8_t id, const uint8_t *body, size_t blen) {
+    uint8_t frame[ARLO_FRAME_MAX_PAYLOAD_BYTES + 3U];
+    size_t n = 0;
+    TEST_ASSERT_EQUAL_INT(ARLO_OK,
+                          arlo_frame_encode(frame, sizeof frame, &n, id, ++g_seq, body, blen));
+    TEST_ASSERT_TRUE(g_in_len + n <= FAKE_CAP);
+    memcpy(&g_in[g_in_len], frame, n);
+    g_in_len += n;
+}
+
+static void send_hello(void) {
+    arlo_hello_fields_t h;
+    uint8_t body[ARLO_HELLO_BODY_BYTES];
+    size_t n = 0;
+    memset(&h, 0, sizeof h);
+    h.major = 0U; /* the whole v0.x line */
+    h.minor = 0U;
+    memcpy(h.host_id, "test", 5);
+    TEST_ASSERT_EQUAL_INT(ARLO_OK, arlo_hello_encode(&h, body, sizeof body, &n));
+    send_msg(ARLO_MSG_HELLO, body, n);
+}
+
+static void send_cfg_save(uint32_t magic) {
+    arlo_cfg_save_fields_t f = {magic};
+    uint8_t body[ARLO_CFG_SAVE_BODY_BYTES];
+    size_t n = 0;
+    TEST_ASSERT_EQUAL_INT(ARLO_OK, arlo_cfg_save_encode(&f, body, sizeof body, &n));
+    send_msg(ARLO_MSG_CFG_SAVE, body, n);
+}
+
+/* Decoded view of everything the app wrote since the last parse. */
+#define MAX_REPLIES 64U
+#define REPLY_BODY 128U
+typedef struct {
+    uint8_t id;
+    uint8_t seq;
+    uint8_t body[REPLY_BODY];
+    size_t blen;
+} reply_t;
+static reply_t g_replies[MAX_REPLIES];
+static size_t g_nreplies;
+
+static void parse_replies(void) {
+    size_t start = 0;
+    g_nreplies = 0;
+    for (size_t i = 0; i < g_out_len; i++) {
+        if (g_out[i] != 0x00U) {
+            continue;
+        }
+        reply_t *r = &g_replies[g_nreplies];
+        if (arlo_frame_decode(&g_out[start], i - start + 1U, &r->id, &r->seq, r->body, REPLY_BODY,
+                              &r->blen) == ARLO_OK) {
+            g_nreplies++;
+        }
+        start = i + 1U;
+    }
+}
+
+static int step(void) {
+    int rc = arlo_app_step(&app);
+    parse_replies();
+    return rc;
+}
+
+void setUp(void) {
+    memset(g_medium, 0, sizeof g_medium);
+    memset(&g_in, 0, sizeof g_in);
+    memset(&g_out, 0, sizeof g_out);
+    g_in_len = g_in_pos = g_out_len = 0U;
+    g_now = 1000U; /* the clock is never 0 at boot */
+    g_commit_cost_ms = 0U;
+    g_nvm_fail_write = 0;
+    g_link_fail = 0;
+    g_wdt_feeds = 0;
+    g_pwm_l = g_pwm_r = g_relay = 0;
+    g_enc_l = g_enc_r = 0;
+    g_enc_clears = 0;
+    g_seq = 0;
+
+    static const arlo_pid_params_t pid_params = {
+        150.0f, 1500.0f, 0.0f, 150.0f, 1500.0f, 0.0f, 0.16f,
+    };
+    static const arlo_pid_limits_t pid_limits = {0.5f, 2.0f, 1.0f, 4.0f};
+    static const arlo_odom_params_t odom_params = {0.035f, 0.16f, 1000.0f};
+    arlo_app_cfg_t cfg;
+    memset(&cfg, 0, sizeof cfg);
+    cfg.board_id = 0x51C70001U;
+    cfg.git_hash = "test";
+    cfg.caps = 0U;
+    cfg.max_sample_hz = 100U;
+    cfg.nvm_ops = NULL; /* the fake medium through the ports/nvm.h globals */
+    cfg.pid_params = &pid_params;
+    cfg.pid_limits = &pid_limits;
+    cfg.odom_params = &odom_params;
+    arlo_app_init(&app, &cfg);
+    arlo_app_link_up(&app);
+}
+
+void tearDown(void) {}
+
+/* ---- tests ---------------------------------------------------------------- */
+
+/* HELLO completes the handshake and the loop is READY; the boot ran the
+ * encoder-clear pair (the plant standstill seam) exactly once per side. */
+static void test_hello_ready(void) {
+    send_hello();
+    step();
+    TEST_ASSERT_EQUAL_UINT(ARLO_SESSION_READY, app.session.state);
+    TEST_ASSERT_EQUAL_UINT(1, g_nreplies);
+    TEST_ASSERT_EQUAL_UINT(ARLO_MSG_HELLO_ACK, g_replies[0].id);
+    TEST_ASSERT_EQUAL_INT(2, g_enc_clears); /* the boot standstill pair */
+    TEST_ASSERT_EQUAL_UINT(0U, app.uptime_ms);
+}
+
+/* Reply order inside one drain: every frame handled in link order, each
+ * answered before the next is touched (PONG echo, then the CFG_GET
+ * snapshot + ACK). */
+static void test_reply_order_within_drain(void) {
+    arlo_ping_fields_t ping = {1234U};
+    arlo_cfg_get_fields_t get = {ARLO_CFG_KIN_CPR};
+    uint8_t body[16];
+    size_t n = 0;
+
+    send_hello();
+    step();
+    g_out_len = 0;
+
+    TEST_ASSERT_EQUAL_INT(ARLO_OK, arlo_ping_encode(&ping, body, sizeof body, &n));
+    send_msg(ARLO_MSG_PING, body, n);
+    n = 0;
+    TEST_ASSERT_EQUAL_INT(ARLO_OK, arlo_cfg_get_encode(&get, body, sizeof body, &n));
+    send_msg(ARLO_MSG_CFG_GET, body, n);
+    step();
+
+    TEST_ASSERT_EQUAL_UINT(3, g_nreplies);
+    TEST_ASSERT_EQUAL_UINT(ARLO_MSG_PONG, g_replies[0].id);
+    TEST_ASSERT_EQUAL_UINT(ARLO_MSG_CFG_SNAPSHOT, g_replies[1].id);
+    TEST_ASSERT_EQUAL_UINT(ARLO_MSG_ACK, g_replies[2].id);
+    /* The PONG echoes the PING's t_ms unchanged. */
+    arlo_pong_fields_t pong;
+    TEST_ASSERT_EQUAL_INT(ARLO_OK, arlo_pong_decode(g_replies[0].body, g_replies[0].blen, &pong));
+    TEST_ASSERT_EQUAL_UINT(1234U, pong.t_ms);
+}
+
+/* Fixed-dt rule across a blocking commit (E4/B10): a CFG_SAVE whose row
+ * writes burn 120 ms of wall clock must cost the loop exactly ONE control
+ * tick — the overdue ticks are dropped by the re-prime, never burst-
+ * replayed — and the WDT feed count moves with the ticks, not the clock. */
+static void test_blocking_commit_skips_missed_ticks(void) {
+    send_hello();
+    step();
+    TEST_ASSERT_EQUAL_UINT(0U, app.uptime_ms);
+
+    g_commit_cost_ms = 120U; /* 6 missed ticks' worth of wall time */
+    send_cfg_save(ARLO_CFG_SAVE_MAGIC);
+    step();
+
+    TEST_ASSERT_EQUAL_UINT(20U, app.uptime_ms); /* exactly one tick ran */
+    TEST_ASSERT_EQUAL_INT(1, g_wdt_feeds);      /* one feed per control tick */
+    /* The commit completed and was ACKed inside the same pass. */
+    int acked = 0;
+    for (size_t i = 0; i < g_nreplies; i++) {
+        if (g_replies[i].id == ARLO_MSG_ACK) {
+            acked = 1;
+        }
+    }
+    TEST_ASSERT_TRUE(acked);
+
+    /* The re-primed clock resumes on a fresh period: no catch-up burst
+     * while the clock stands still, and the next tick lands one full
+     * period later. */
+    step();
+    TEST_ASSERT_EQUAL_UINT(20U, app.uptime_ms);
+    g_now += 20U;
+    step();
+    TEST_ASSERT_EQUAL_UINT(40U, app.uptime_ms);
+}
+
+/* The sanctioned-blocker window must bracket the commit on EVERY result
+ * path (safety-v0 §4): after a CFG_SAVE — accepted, payload-rejected, or
+ * medium-failed — the overrun detector is back to unsuspended. */
+static void test_suspend_resets_on_ok_commit(void) {
+    send_hello();
+    step();
+    send_cfg_save(ARLO_CFG_SAVE_MAGIC);
+    step();
+    TEST_ASSERT_EQUAL_UINT(0U, app.safety.suspended);
+    TEST_ASSERT_FALSE(arlo_nvm_nvm_error(&app.nvm));
+}
+
+static void test_suspend_resets_on_bad_payload(void) {
+    send_hello();
+    step();
+    send_cfg_save(0U); /* wrong magic: NACK(BAD_PAYLOAD), no commit */
+    step();
+    TEST_ASSERT_EQUAL_UINT(0U, app.safety.suspended);
+    int nacked = 0;
+    for (size_t i = 0; i < g_nreplies; i++) {
+        if (g_replies[i].id == ARLO_MSG_NACK) {
+            arlo_nack_fields_t nk;
+            TEST_ASSERT_EQUAL_INT(ARLO_OK,
+                                  arlo_nack_decode(g_replies[i].body, g_replies[i].blen, &nk));
+            TEST_ASSERT_EQUAL_UINT(ARLO_NACK_BAD_PAYLOAD, nk.err_code);
+            nacked = 1;
+        }
+    }
+    TEST_ASSERT_TRUE(nacked);
+}
+
+static void test_suspend_resets_on_nvm_error(void) {
+    send_hello();
+    step();
+    g_nvm_fail_write = 1;
+    send_cfg_save(ARLO_CFG_SAVE_MAGIC);
+    step();
+    TEST_ASSERT_EQUAL_UINT(0U, app.safety.suspended);
+    int nacked = 0;
+    for (size_t i = 0; i < g_nreplies; i++) {
+        if (g_replies[i].id == ARLO_MSG_NACK) {
+            arlo_nack_fields_t nk;
+            TEST_ASSERT_EQUAL_INT(ARLO_OK,
+                                  arlo_nack_decode(g_replies[i].body, g_replies[i].blen, &nk));
+            TEST_ASSERT_EQUAL_UINT(ARLO_NACK_NVM_ERROR, nk.err_code);
+            nacked = 1;
+        }
+    }
+    TEST_ASSERT_TRUE(nacked);
+    TEST_ASSERT_TRUE(arlo_nvm_nvm_error(&app.nvm));
+}
+
+/* Reboot handshake (protocol §4, ADR-0033): RESET is ACKed and step()
+ * reports the request; the boot with a fault cause runs while the link is
+ * open and pushes its FAULT frame on the wire BEFORE the adapter severs
+ * (safety-v0 §3), latching the fault and mirroring it into modectl. */
+static void test_reboot_handshake_and_boot_fault_report(void) {
+    arlo_reset_fields_t rst = {ARLO_RESET_MAGIC};
+    uint8_t body[ARLO_RESET_BODY_BYTES];
+    size_t n = 0;
+
+    send_hello();
+    step();
+    TEST_ASSERT_EQUAL_INT(ARLO_OK, arlo_reset_encode(&rst, body, sizeof body, &n));
+    send_msg(ARLO_MSG_RESET, body, n);
+    TEST_ASSERT_EQUAL_INT(1, step());
+
+    uint16_t code = 0xFFFFU;
+    TEST_ASSERT_EQUAL_INT(1, arlo_app_take_reboot(&app, &code));
+    TEST_ASSERT_EQUAL_UINT(0U, code); /* clean command boot */
+    TEST_ASSERT_EQUAL_INT(0, arlo_app_take_reboot(&app, NULL));
+
+    g_out_len = 0;
+    arlo_app_boot(&app, ARLO_FAULT_WDT_RESET);
+    parse_replies();
+    int faulted = 0;
+    for (size_t i = 0; i < g_nreplies; i++) {
+        if (g_replies[i].id == ARLO_MSG_FAULT) {
+            faulted = 1;
+        }
+    }
+    TEST_ASSERT_TRUE(faulted);
+    TEST_ASSERT_NOT_EQUAL(0U, app.safety.latched_mask);
+    TEST_ASSERT_EQUAL_UINT(1U, app.modectl.fw_fault);
+    TEST_ASSERT_EQUAL_UINT(0U, app.uptime_ms); /* boot table */
+}
+
+/* With no link to report on, a fault boot latches silently (the report
+ * belongs to the boot, but there is no wire): the S6 marker pattern. */
+static void test_boot_fault_without_link_is_silent(void) {
+    arlo_app_link_down(&app);
+    g_out_len = 0;
+    arlo_app_boot(&app, ARLO_FAULT_WDT_RESET);
+    parse_replies();
+    TEST_ASSERT_EQUAL_UINT(0U, g_out_len);
+    TEST_ASSERT_NOT_EQUAL(0U, app.safety.latched_mask);
+    TEST_ASSERT_EQUAL_UINT(1U, app.modectl.fw_fault);
+}
+
+/* A failed link write sets the sticky tx_error the adapter consumes once;
+ * the session keeps flowing after the shell drops the client. */
+static void test_tx_error_is_sticky_and_consumed(void) {
+    send_hello();
+    step();
+    g_link_fail = 1;
+    arlo_app_push_fault(&app);
+    TEST_ASSERT_EQUAL_INT(1, arlo_app_take_tx_error(&app));
+    TEST_ASSERT_EQUAL_INT(0, arlo_app_take_tx_error(&app));
+}
+
+/* The poll timeout stays inside [1, 100] ms: tight ahead of the next tick,
+ * clamped when the loop fell far behind (the tick rule re-primes on the
+ * next step, but poll must never sleep past the ceiling). */
+static void test_timeout_clamp(void) {
+    TEST_ASSERT_TRUE(arlo_app_timeout_ms(&app) >= 1U);
+    TEST_ASSERT_TRUE(arlo_app_timeout_ms(&app) <= ARLO_APP_POLL_MAX_MS);
+    g_now += 100000U;
+    TEST_ASSERT_EQUAL_UINT(1U, arlo_app_timeout_ms(&app));
+}
+
+int main(void) {
+    UNITY_BEGIN();
+    RUN_TEST(test_hello_ready);
+    RUN_TEST(test_reply_order_within_drain);
+    RUN_TEST(test_blocking_commit_skips_missed_ticks);
+    RUN_TEST(test_suspend_resets_on_ok_commit);
+    RUN_TEST(test_suspend_resets_on_bad_payload);
+    RUN_TEST(test_suspend_resets_on_nvm_error);
+    RUN_TEST(test_reboot_handshake_and_boot_fault_report);
+    RUN_TEST(test_boot_fault_without_link_is_silent);
+    RUN_TEST(test_tx_error_is_sticky_and_consumed);
+    RUN_TEST(test_timeout_clamp);
+    return UNITY_END();
+}
