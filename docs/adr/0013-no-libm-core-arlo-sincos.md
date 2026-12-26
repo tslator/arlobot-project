@@ -1,6 +1,6 @@
 # ADR-0013 — No libm in `arlobot_core`; core-internal `arlo_sincos` (decision A6)
 
-**Status:** Accepted (2026-12-20); amended 2026-12-22
+**Status:** Accepted (2026-12-20); amended 2026-12-22 and 2026-12-25; 2026-12-25 amendment accepted as-written by maintainer (Tim Slator) 2026-12-26
 **Source:** [repo-plan-v0 §3.1 A6, §7 E4](../specs/repo-plan-v0.md)
 
 ## Context
