@@ -42,7 +42,22 @@
  * CMD_VEL, a CMD_VEL during the ramp cancels and re-arms, and the
  * no-callback default exits on the spot.
  *
- * Spec scenario IDs: S1, S2, S12, S13
+ * The CMD_VEL non-finite guard cases (safety-v0 §7 Amendment C22,
+ * protocol Amendment v0.8) pin the adjudicated precedence: raw-bit
+ * NaN/±inf bodies — sNaN 0x7FC00001, QNaN 0x7FC00000, +inf 0x7F800000,
+ * -inf 0xFF800000, built as explicit little-endian wire bytes and never
+ * through a C float — are NACK(BAD_PAYLOAD) with reject_reason NONFINITE
+ * in EVERY mode (finiteness precedes the mode gate), while an
+ * undecodable body keeps WRONG_MODE outside PID and BAD_PAYLOAD with
+ * reject_reason NOT NONFINITE inside PID. Finite edge values
+ * (±FLT_MAX, denormals, ±0) stay accepted. Rejected frames never touch
+ * the timeout bookkeeping: the ramp starts on the ORIGINAL 2 s deadline
+ * despite rejects during the held-open ramp (stub reports not-complete),
+ * the NULL-callback companion drops straight to IDLE on that same
+ * original deadline, and a flood of rejects across the window neither
+ * refreshes nor cancels the timeout (S11).
+ *
+ * Spec scenario IDs: S1, S2, S11, S12, S13
  * Plan/decision IDs: B2
  */
 #include <stdint.h>
@@ -281,6 +296,61 @@ static arlo_modectl_result_t send_ping(uint8_t seq) {
 /* Send a PING with a raw (possibly malformed) body. */
 static arlo_modectl_result_t send_ping_raw(const uint8_t *body, size_t len, uint8_t seq) {
     return arlo_modectl_command(&mc, ARLO_MSG_PING, seq, body, len);
+}
+
+/* ---- CMD_VEL raw-bit wire vectors (safety-v0 §7 Amendment C22) ----------
+ *
+ * Non-finite test bodies are built as explicit little-endian wire bytes,
+ * NEVER through a C float: a signaling NaN cannot be formed as a float
+ * value without the compiler quieting or trapping it, and the guard is a
+ * raw-byte test (modectl.c f32_raw_nonfinite), so the vectors must live
+ * one layer below the type system. Wire layout (§4): v_m_s at bytes 0..3,
+ * w_rad_s at bytes 4..7, each little-endian IEEE-754 binary32.
+ *
+ * Non-finite vectors (rejected):
+ *   sNaN   0x7FC00001 -> 01 00 C0 7F
+ *   QNaN   0x7FC00000 -> 00 00 C0 7F
+ *   +inf   0x7F800000 -> 00 00 80 7F
+ *   -inf   0xFF800000 -> 00 00 80 FF
+ * Finite edge vectors (accepted):
+ *   FLT_MAX       0x7F7FFFFF (exponent all-ones minus one: the boundary)
+ *   -FLT_MAX      0xFF7FFFFF
+ *   min denormal  0x00000001
+ *   max denormal  0x007FFFFF
+ *   +0            0x00000000
+ *   -0            0x80000000
+ */
+#define C22_SNAN 0x7FC00001U
+#define C22_QNAN 0x7FC00000U
+#define C22_PINF 0x7F800000U
+#define C22_NINF 0xFF800000U
+#define C22_FLT_MAX 0x7F7FFFFFU
+#define C22_NFLT_MAX 0xFF7FFFFFU
+#define C22_DENORM_MIN 0x00000001U
+#define C22_DENORM_MAX 0x007FFFFFU
+#define C22_POS_ZERO 0x00000000U
+#define C22_NEG_ZERO 0x80000000U
+/* Finite fillers for the "only one word is non-finite" vectors:
+ * 0x3F000000 = 0.5, 0x3DCCCCCD ~= 0.1 (plain positive finite). */
+#define C22_FINITE_V 0x3F000000U
+#define C22_FINITE_W 0x3DCCCCCDU
+
+/* Build an 8-byte CMD_VEL body from two raw binary32 bit patterns,
+ * little-endian, with no float involved at any point. */
+static void cmd_vel_bits(uint8_t body[ARLO_CMD_VEL_BODY_BYTES], uint32_t v_bits, uint32_t w_bits) {
+    body[0] = (uint8_t)(v_bits & 0xFFU);
+    body[1] = (uint8_t)((v_bits >> 8) & 0xFFU);
+    body[2] = (uint8_t)((v_bits >> 16) & 0xFFU);
+    body[3] = (uint8_t)(v_bits >> 24);
+    body[4] = (uint8_t)(w_bits & 0xFFU);
+    body[5] = (uint8_t)((w_bits >> 8) & 0xFFU);
+    body[6] = (uint8_t)((w_bits >> 16) & 0xFFU);
+    body[7] = (uint8_t)(w_bits >> 24);
+}
+
+/* Send CMD_VEL with a raw (possibly non-finite bit-pattern) body. */
+static arlo_modectl_result_t send_cmd_vel_raw(const uint8_t *body, size_t len, uint8_t seq) {
+    return arlo_modectl_command(&mc, ARLO_MSG_CMD_VEL, seq, body, len);
 }
 
 /* ---- tests --------------------------------------------------------------- */
@@ -1545,6 +1615,323 @@ static void test_e3c_timeout_state_cleared_on_exit(void) {
     TEST_ASSERT_EQUAL_UINT_MESSAGE(0, ramp_calls, "no ramp after ESTOP");
 }
 
+/* ---- CMD_VEL non-finite guard + deadline preservation -------------------
+ *
+ * Safety-v0 §7 Amendment C22 (protocol amendment v0.8): the finiteness
+ * check runs on the raw wire bytes BEFORE the PID mode gate; rejects
+ * never touch the CMD_VEL timeout bookkeeping, so a NaN-flooding host
+ * still times out on the ORIGINAL 2 s deadline (S11).
+ *
+ * Spec scenario IDs: S11
+ */
+
+static void test_c22_nonfinite_rejected_in_every_mode(void) {
+    /* Every non-finite vector (sNaN/QNaN/+inf/-inf) in v, in w, and in
+     * both, in every mode (PID and outside PID): exactly one
+     * NACK(BAD_PAYLOAD), reject_reason NONFINITE, mode untouched, and in
+     * PID nothing armed (finiteness precedes the mode gate). */
+    static const uint32_t nonfinite[4] = {C22_SNAN, C22_QNAN, C22_PINF, C22_NINF};
+    static const char *vec_name[4] = {"sNaN", "QNaN", "+inf", "-inf"};
+    static const char *pos_name[3] = {"v", "w", "v+w"};
+    static const uint8_t modes[3] = {ARLO_MODE_IDLE, ARLO_MODE_PID, ARLO_MODE_RAW};
+    unsigned p, pos, k;
+    uint8_t seq = 160;
+    for (p = 0; p < 4U; p++) {
+        for (pos = 0; pos < 3U; pos++) {
+            for (k = 0; k < 3U; k++) {
+                uint8_t body[ARLO_CMD_VEL_BODY_BYTES];
+                char where[80];
+                uint8_t sq = seq++;
+                setUp();
+                if (modes[k] != ARLO_MODE_IDLE) {
+                    enter_mode(modes[k]);
+                }
+                /* The non-finite word(s) go where `pos` says; the other
+                 * word(s) stay plain finite. */
+                cmd_vel_bits(body, pos == 1U ? C22_FINITE_V : nonfinite[p],
+                             pos == 0U ? C22_FINITE_W : nonfinite[p]);
+                snprintf(where, sizeof where, "%s in %s (mode %u)", vec_name[p], pos_name[pos],
+                         (unsigned)modes[k]);
+                memset(&cap, 0, sizeof cap);
+                TEST_ASSERT_EQUAL_INT_MESSAGE(ARLO_MODECTL_REJECTED,
+                                              send_cmd_vel_raw(body, sizeof body, sq), where);
+                expect_single(where);
+                expect_nack(0, ARLO_MSG_CMD_VEL, sq, ARLO_NACK_BAD_PAYLOAD);
+                snprintf(where, sizeof where, "%s in %s (mode %u): reject_reason", vec_name[p],
+                         pos_name[pos], (unsigned)modes[k]);
+                TEST_ASSERT_EQUAL_UINT_MESSAGE(ARLO_MODECTL_REJECT_NONFINITE,
+                                               arlo_modectl_reject_reason(&mc), where);
+                snprintf(where, sizeof where, "%s in %s (mode %u): mode unchanged", vec_name[p],
+                         pos_name[pos], (unsigned)modes[k]);
+                TEST_ASSERT_EQUAL_UINT_MESSAGE(modes[k], mc.mode, where);
+                if (modes[k] == ARLO_MODE_PID) {
+                    /* A rejected CMD_VEL arms no timeout and starts no ramp. */
+                    TEST_ASSERT_EQUAL_UINT_MESSAGE(0, mc.pid_cmd_active, "reject arms nothing");
+                    TEST_ASSERT_EQUAL_UINT_MESSAGE(0, mc.cmd_timeout_active, "no timeout flag");
+                    TEST_ASSERT_EQUAL_UINT_MESSAGE(0, mc.pid_ramping, "no ramp");
+                }
+            }
+        }
+    }
+}
+
+static void test_c22_undecodable_outside_pid_stays_wrong_mode(void) {
+    /* An UNDECODABLE body keeps the §5.2 mode rules outside PID:
+     * NACK(WRONG_MODE), never NONFINITE — even when its bytes carry a
+     * non-finite pattern (the length check precedes the finiteness
+     * guard, so the guard never sees a body it cannot decode). */
+    const uint8_t nan7[7] = {0x01, 0x00, 0xC0, 0x7F, 0x00, 0x00, 0x00};
+    const uint8_t nan9[9] = {0x01, 0x00, 0xC0, 0x7F, 0x00, 0x00, 0x00, 0x00, 0x00};
+    unsigned k;
+    uint8_t seq = 170;
+    for (k = 0; k < 2U; k++) {
+        const uint8_t mode = k == 0U ? ARLO_MODE_IDLE : ARLO_MODE_RAW;
+        char where[48];
+        uint8_t sq;
+        if (mode != ARLO_MODE_IDLE) {
+            setUp();
+            enter_mode(mode);
+        }
+        snprintf(where, sizeof where, "7-byte body outside PID (mode %u)", (unsigned)mode);
+        sq = seq++;
+        memset(&cap, 0, sizeof cap);
+        TEST_ASSERT_EQUAL_INT_MESSAGE(ARLO_MODECTL_REJECTED, send_cmd_vel_raw(nan7, 7, sq), where);
+        expect_single(where);
+        expect_nack(0, ARLO_MSG_CMD_VEL, sq, ARLO_NACK_WRONG_MODE);
+        TEST_ASSERT_EQUAL_UINT_MESSAGE(ARLO_MODECTL_REJECT_NONE, arlo_modectl_reject_reason(&mc),
+                                       "undecodable body is never NONFINITE");
+        sq = seq++;
+        memset(&cap, 0, sizeof cap);
+        TEST_ASSERT_EQUAL_INT_MESSAGE(ARLO_MODECTL_REJECTED, send_cmd_vel_raw(nan9, 9, sq), where);
+        expect_nack(0, ARLO_MSG_CMD_VEL, sq, ARLO_NACK_WRONG_MODE);
+        TEST_ASSERT_EQUAL_UINT_MESSAGE(ARLO_MODECTL_REJECT_NONE, arlo_modectl_reject_reason(&mc),
+                                       "undecodable body is never NONFINITE");
+        TEST_ASSERT_EQUAL_UINT_MESSAGE(mode, mc.mode, "mode unchanged");
+    }
+    /* NULL body in IDLE: also WRONG_MODE (mode gate, not the guard). */
+    memset(&cap, 0, sizeof cap);
+    TEST_ASSERT_EQUAL_INT_MESSAGE(ARLO_MODECTL_REJECTED, send_cmd_vel_raw(NULL, 0, 174),
+                                  "NULL body in IDLE: WRONG_MODE");
+    expect_nack(0, ARLO_MSG_CMD_VEL, 174, ARLO_NACK_WRONG_MODE);
+    TEST_ASSERT_EQUAL_UINT_MESSAGE(ARLO_MODECTL_REJECT_NONE, arlo_modectl_reject_reason(&mc),
+                                   "not a non-finite reject");
+}
+
+static void test_c22_finite_edges_accepted(void) {
+    /* Finite edge values are still ACCEPTED in PID (ACK): the guard is
+     * exponent-all-ones only, so ±FLT_MAX (the boundary just below the
+     * infinity exponent), denormals, and ±0 pass. Built from raw bits
+     * like the reject vectors. */
+    static const uint32_t edges[6] = {C22_FLT_MAX,    C22_NFLT_MAX, C22_DENORM_MIN,
+                                      C22_DENORM_MAX, C22_POS_ZERO, C22_NEG_ZERO};
+    static const char *edge_name[6] = {"FLT_MAX",    "-FLT_MAX", "denorm min",
+                                       "denorm max", "+0",       "-0"};
+    unsigned i;
+    uint8_t seq = 180;
+    enter_mode(ARLO_MODE_PID);
+    for (i = 0; i < 6U; i++) {
+        uint8_t body[ARLO_CMD_VEL_BODY_BYTES];
+        char where[48];
+        uint8_t sq = seq++;
+        snprintf(where, sizeof where, "%s accepted", edge_name[i]);
+        cmd_vel_bits(body, edges[i], edges[i]);
+        memset(&cap, 0, sizeof cap);
+        TEST_ASSERT_EQUAL_INT_MESSAGE(ARLO_MODECTL_ACCEPTED,
+                                      send_cmd_vel_raw(body, sizeof body, sq), where);
+        expect_single(where);
+        expect_ack(0, ARLO_MSG_CMD_VEL, sq);
+        TEST_ASSERT_EQUAL_UINT_MESSAGE(ARLO_MODECTL_REJECT_NONE, arlo_modectl_reject_reason(&mc),
+                                       "accepted: reject_reason NONE");
+        /* An accepted CMD_VEL arms/refreshes the timeout: the stamp
+         * moves to the last tick (0 here — no tick since entry). */
+        TEST_ASSERT_EQUAL_UINT_MESSAGE(1, mc.pid_cmd_active, "accepted CMD_VEL arms the timeout");
+    }
+    /* Mixed edge pair (FLT_MAX with -0): also accepted. */
+    {
+        uint8_t body[ARLO_CMD_VEL_BODY_BYTES];
+        cmd_vel_bits(body, C22_FLT_MAX, C22_NEG_ZERO);
+        memset(&cap, 0, sizeof cap);
+        TEST_ASSERT_EQUAL_INT_MESSAGE(
+            ARLO_MODECTL_ACCEPTED, send_cmd_vel_raw(body, sizeof body, 186), "FLT_MAX/-0 accepted");
+        expect_ack(0, ARLO_MSG_CMD_VEL, 186);
+    }
+}
+
+static void test_c22_malformed_in_pid_not_nonfinite(void) {
+    /* Malformed body in PID: NACK(BAD_PAYLOAD) but reject_reason is NOT
+     * NONFINITE — including a wrong-length body whose bytes carry a
+     * non-finite pattern (length check first, guard second). Sequenced
+     * right after a real NONFINITE reject so the assertions also prove
+     * the per-call reset of reject_reason. */
+    uint8_t good_nan[ARLO_CMD_VEL_BODY_BYTES];
+    const uint8_t nan7[7] = {0x01, 0x00, 0xC0, 0x7F, 0x00, 0x00, 0x00};
+    const uint8_t nan9[9] = {0x01, 0x00, 0xC0, 0x7F, 0x00, 0x00, 0x00, 0x00, 0x00};
+    enter_mode(ARLO_MODE_PID);
+    /* Reference NONFINITE reject (decodable 8-byte body). */
+    cmd_vel_bits(good_nan, C22_SNAN, C22_FINITE_W);
+    memset(&cap, 0, sizeof cap);
+    TEST_ASSERT_EQUAL_INT_MESSAGE(ARLO_MODECTL_REJECTED,
+                                  send_cmd_vel_raw(good_nan, sizeof good_nan, 190), "sNaN reject");
+    expect_nack(0, ARLO_MSG_CMD_VEL, 190, ARLO_NACK_BAD_PAYLOAD);
+    TEST_ASSERT_EQUAL_UINT_MESSAGE(ARLO_MODECTL_REJECT_NONFINITE, arlo_modectl_reject_reason(&mc),
+                                   "reference reject is NONFINITE");
+    /* 7-byte body with sNaN bytes: BAD_PAYLOAD, reason reset to NONE. */
+    memset(&cap, 0, sizeof cap);
+    TEST_ASSERT_EQUAL_INT_MESSAGE(ARLO_MODECTL_REJECTED, send_cmd_vel_raw(nan7, 7, 191),
+                                  "7-byte body in PID");
+    expect_single("one response");
+    expect_nack(0, ARLO_MSG_CMD_VEL, 191, ARLO_NACK_BAD_PAYLOAD);
+    TEST_ASSERT_EQUAL_UINT_MESSAGE(ARLO_MODECTL_REJECT_NONE, arlo_modectl_reject_reason(&mc),
+                                   "malformed body is NOT NONFINITE");
+    /* 9-byte body with sNaN bytes: same. */
+    memset(&cap, 0, sizeof cap);
+    TEST_ASSERT_EQUAL_INT_MESSAGE(ARLO_MODECTL_REJECTED, send_cmd_vel_raw(nan9, 9, 192),
+                                  "9-byte body in PID");
+    expect_nack(0, ARLO_MSG_CMD_VEL, 192, ARLO_NACK_BAD_PAYLOAD);
+    TEST_ASSERT_EQUAL_UINT_MESSAGE(ARLO_MODECTL_REJECT_NONE, arlo_modectl_reject_reason(&mc),
+                                   "malformed body is NOT NONFINITE");
+    /* NULL body: same verdict. */
+    memset(&cap, 0, sizeof cap);
+    TEST_ASSERT_EQUAL_INT_MESSAGE(ARLO_MODECTL_REJECTED, send_cmd_vel_raw(NULL, 0, 193),
+                                  "NULL body in PID");
+    expect_nack(0, ARLO_MSG_CMD_VEL, 193, ARLO_NACK_BAD_PAYLOAD);
+    TEST_ASSERT_EQUAL_UINT_MESSAGE(ARLO_MODECTL_REJECT_NONE, arlo_modectl_reject_reason(&mc),
+                                   "malformed body is NOT NONFINITE");
+    TEST_ASSERT_EQUAL_UINT_MESSAGE(ARLO_MODE_PID, mc.mode, "still PID");
+    TEST_ASSERT_EQUAL_UINT_MESSAGE(0, mc.pid_cmd_active, "no rejects armed the timeout");
+}
+
+static void test_c22_deadline_preserved_ramp_held_open(void) {
+    /* Valid CMD_VEL at t0, tick to t0+1900, inject a non-finite CMD_VEL
+     * (REJECTED), tick at t0+2000: the ramp starts on the ORIGINAL
+     * deadline — the reject did not refresh the timer. With the stub
+     * configured to report not-complete the ramp stays observable, and
+     * rejects DURING the held-open ramp do not cancel it.
+     *
+     * Spec scenario IDs: S1, S11
+     */
+    const uint32_t t0 = 10000U;
+    uint8_t body[ARLO_CMD_VEL_BODY_BYTES];
+    arlo_modectl_set_mode_hooks(&mc, hook_entry, NULL, hook_exit, NULL);
+    arlo_modectl_set_ramp_to_zero(&mc, ramp_stub, NULL);
+    ramp_holdoff = 100000U; /* stub reports not-complete for the whole test */
+    arm_pid_timeout(t0);
+    TEST_ASSERT_EQUAL_UINT_MESSAGE(t0, mc.pid_last_cmd_ms, "timeout stamped at t0");
+    cmd_vel_bits(body, C22_SNAN, C22_FINITE_W);
+
+    /* Reject at t0+1900: NACK(BAD_PAYLOAD)/NONFINITE, stamp unmoved. */
+    arlo_modectl_tick(&mc, t0 + 1900U);
+    memset(&cap, 0, sizeof cap);
+    evt_n = 0;
+    evt[0] = '\0';
+    TEST_ASSERT_EQUAL_INT_MESSAGE(ARLO_MODECTL_REJECTED, send_cmd_vel_raw(body, sizeof body, 200),
+                                  "non-finite reject at t0+1900");
+    expect_single("one response");
+    expect_nack(0, ARLO_MSG_CMD_VEL, 200, ARLO_NACK_BAD_PAYLOAD);
+    TEST_ASSERT_EQUAL_UINT_MESSAGE(ARLO_MODECTL_REJECT_NONFINITE, arlo_modectl_reject_reason(&mc),
+                                   "NONFINITE");
+    TEST_ASSERT_EQUAL_UINT_MESSAGE(t0, mc.pid_last_cmd_ms, "reject did not refresh the stamp");
+    TEST_ASSERT_EQUAL_UINT_MESSAGE(0, ramp_calls, "no ramp before the deadline");
+
+    /* t0+2000: the ramp starts on the ORIGINAL deadline. */
+    arlo_modectl_tick(&mc, t0 + 2000U);
+    TEST_ASSERT_EQUAL_UINT_MESSAGE(1, ramp_calls, "ramp starts on the original deadline");
+    TEST_ASSERT_EQUAL_UINT_MESSAGE(1, mc.pid_ramping, "ramping");
+    TEST_ASSERT_EQUAL_UINT_MESSAGE(1, mc.cmd_timeout_active, "timeout flag set");
+    TEST_ASSERT_EQUAL_UINT_MESSAGE(ARLO_MODE_PID, mc.mode, "stays PID while ramping");
+    TEST_ASSERT_EQUAL_UINT_MESSAGE(1, mc.relay_on, "relay stays on during the ramp");
+
+    /* A reject DURING the held-open ramp does not cancel it: still
+     * ramping, the ramp keeps running on the next tick, no exit. */
+    memset(&cap, 0, sizeof cap);
+    TEST_ASSERT_EQUAL_INT_MESSAGE(ARLO_MODECTL_REJECTED, send_cmd_vel_raw(body, sizeof body, 201),
+                                  "reject during the ramp");
+    expect_nack(0, ARLO_MSG_CMD_VEL, 201, ARLO_NACK_BAD_PAYLOAD);
+    TEST_ASSERT_EQUAL_UINT_MESSAGE(ARLO_MODECTL_REJECT_NONFINITE, arlo_modectl_reject_reason(&mc),
+                                   "NONFINITE");
+    TEST_ASSERT_EQUAL_UINT_MESSAGE(1, mc.pid_ramping, "reject did not cancel the ramp");
+    TEST_ASSERT_EQUAL_UINT_MESSAGE(ARLO_MODE_PID, mc.mode, "still PID");
+    /* Clear the log after the reject's NACK emission so the next
+     * assertion sees only what the ramp path itself does. */
+    evt_n = 0;
+    evt[0] = '\0';
+    arlo_modectl_tick(&mc, t0 + 2020U);
+    TEST_ASSERT_EQUAL_UINT_MESSAGE(2, ramp_calls, "ramp continues after the reject");
+    TEST_ASSERT_EQUAL_UINT_MESSAGE(ARLO_MODE_PID, mc.mode, "stub still reports not-complete");
+    TEST_ASSERT_EQUAL_STRING_MESSAGE("", evt, "no exit while the ramp is held open");
+}
+
+static void test_c22_deadline_preserved_null_callback(void) {
+    /* Companion case: with NO ramp callback the expiry drops straight to
+     * IDLE (documented immediate-completion default) — and still on the
+     * ORIGINAL deadline despite the reject at t0+1900.
+     *
+     * Spec scenario IDs: S1, S11
+     */
+    uint8_t body[ARLO_CMD_VEL_BODY_BYTES];
+    arlo_modectl_set_mode_hooks(&mc, hook_entry, NULL, hook_exit, NULL);
+    /* No arlo_modectl_set_ramp_to_zero: NULL callback default. */
+    arm_pid_timeout(0U);
+    cmd_vel_bits(body, C22_QNAN, C22_NINF);
+    arlo_modectl_tick(&mc, 1900U);
+    memset(&cap, 0, sizeof cap);
+    evt_n = 0;
+    evt[0] = '\0';
+    TEST_ASSERT_EQUAL_INT_MESSAGE(ARLO_MODECTL_REJECTED, send_cmd_vel_raw(body, sizeof body, 202),
+                                  "non-finite reject at 1900");
+    expect_nack(0, ARLO_MSG_CMD_VEL, 202, ARLO_NACK_BAD_PAYLOAD);
+    TEST_ASSERT_EQUAL_UINT_MESSAGE(ARLO_MODECTL_REJECT_NONFINITE, arlo_modectl_reject_reason(&mc),
+                                   "NONFINITE");
+    TEST_ASSERT_EQUAL_UINT_MESSAGE(ARLO_MODE_PID, mc.mode, "still PID at 1900");
+    /* Clear the log after the reject's NACK emission: the exit-hook
+     * assertions below must see only the auto-exit. */
+    memset(&cap, 0, sizeof cap);
+    evt_n = 0;
+    evt[0] = '\0';
+    /* Original deadline: immediate IDLE on expiry. */
+    arlo_modectl_tick(&mc, 2000U);
+    expect_idle_outputs("immediate IDLE on the original deadline");
+    TEST_ASSERT_EQUAL_UINT_MESSAGE(0, mc.pid_cmd_active, "timeout disarmed on exit");
+    TEST_ASSERT_EQUAL_STRING_MESSAGE("x", evt, "exit hook fired exactly once");
+    TEST_ASSERT_EQUAL_UINT_MESSAGE(0, cap.count, "auto-exit emits nothing");
+}
+
+static void test_c22_flood_never_refreshes_or_cancels(void) {
+    /* Flood: a non-finite CMD_VEL every 100 ms across the whole deadline
+     * window never refreshes the timeout (stamp pinned at the last
+     * accepted CMD_VEL) and never cancels it — the ramp starts exactly
+     * at the original 2000 ms boundary and runs every tick since,
+     * uncancelled by the flood (S11). */
+    uint8_t body[ARLO_CMD_VEL_BODY_BYTES];
+    uint32_t t;
+    unsigned expected_ramp_calls = 0U;
+    uint8_t seq = 210;
+    arlo_modectl_set_ramp_to_zero(&mc, ramp_stub, NULL);
+    ramp_holdoff = 100000U; /* stub reports not-complete for the whole test */
+    arm_pid_timeout(0U);
+    cmd_vel_bits(body, C22_PINF, C22_NINF);
+    for (t = 100U; t <= 2500U; t += 100U) {
+        char where[48];
+        snprintf(where, sizeof where, "flood frame at %u ms", (unsigned)t);
+        arlo_modectl_tick(&mc, t);
+        memset(&cap, 0, sizeof cap);
+        TEST_ASSERT_EQUAL_INT_MESSAGE(ARLO_MODECTL_REJECTED,
+                                      send_cmd_vel_raw(body, sizeof body, seq++), where);
+        expect_single(where);
+        TEST_ASSERT_EQUAL_UINT_MESSAGE(ARLO_MODECTL_REJECT_NONFINITE,
+                                       arlo_modectl_reject_reason(&mc), where);
+        TEST_ASSERT_EQUAL_UINT_MESSAGE(0U, mc.pid_last_cmd_ms, "stamp never refreshed by rejects");
+        TEST_ASSERT_EQUAL_UINT_MESSAGE(ARLO_MODE_PID, mc.mode, "flood never leaves PID");
+        if (t >= 2000U) {
+            expected_ramp_calls++;
+        }
+        TEST_ASSERT_EQUAL_UINT_MESSAGE(expected_ramp_calls, ramp_calls,
+                                       "ramp runs from the original deadline, uncancelled");
+    }
+    TEST_ASSERT_EQUAL_UINT_MESSAGE(1, mc.pid_ramping, "ramp still held open");
+    TEST_ASSERT_EQUAL_UINT_MESSAGE(1, mc.cmd_timeout_active, "timeout flag still set");
+}
+
 static void test_null_safety(void) {
     /* Null arguments are safe no-ops. */
     TEST_ASSERT_EQUAL_INT_MESSAGE(ARLO_MODECTL_NOT_CONTROL,
@@ -1612,6 +1999,13 @@ int main(void) {
     RUN_CASE(test_e3c_expiry_without_callback_exits);
     RUN_CASE(test_e3c_cmd_vel_during_ramp_cancels);
     RUN_CASE(test_e3c_timeout_state_cleared_on_exit);
+    RUN_CASE(test_c22_nonfinite_rejected_in_every_mode);
+    RUN_CASE(test_c22_undecodable_outside_pid_stays_wrong_mode);
+    RUN_CASE(test_c22_finite_edges_accepted);
+    RUN_CASE(test_c22_malformed_in_pid_not_nonfinite);
+    RUN_CASE(test_c22_deadline_preserved_ramp_held_open);
+    RUN_CASE(test_c22_deadline_preserved_null_callback);
+    RUN_CASE(test_c22_flood_never_refreshes_or_cancels);
     RUN_CASE(test_null_safety);
     return (int)UNITY_END();
 }
