@@ -102,11 +102,12 @@ static int g_boot_fault_push_pending;
 
 /* Control tick (repo-plan §7 S1: 20 ms = 50 Hz), STATUS telemetry divider
  * (every 10 ticks = 5 Hz), and the sim WDT window (safety-v0 §3: models
- * the WDT reset on a full superloop hang; 600 ms = 30 missed ticks,
- * generous vs. 20 ms). */
+ * the frozen 200 ms PSoC WDT window per ADR-0031 — 10 missed ticks; the
+ * window is deliberately tight so an unfed blocking NVM operation trips
+ * it, which is what makes S18's feed proof meaningful). */
 #define SIM_TICK_MS 20U
 #define SIM_STATUS_TICK_DIV 10U
-#define SIM_WDT_TIMEOUT_MS 600U
+#define SIM_WDT_TIMEOUT_MS 200U
 
 /* Wheel-revolution constant for the plant-cps -> m/s conversion (the plant
  * uses the same 2*pi/cpr mapping; encoder path). */
@@ -166,41 +167,54 @@ static nvm_file_t g_nvm = {-1};
 static arlo_nvm_t g_nvm_core;
 static uint8_t g_cal_body[ARLO_NVM_CAL_PAYLOAD];
 
-/* Boot the blob core over the activated adapter and refresh the RAM cal
- * image (§5). Callers pair this with arlo_nvm_cfg_load (live config) and
- * the caps bit1 / modectl nvm_error mirrors (§10). */
-#ifdef ARLO_FAULT_INJECTION
-/* Commit-latency injection (safety-v0 §4 S17): ops wrapper so each row
- * write can busy-wait ARLO_SIM_NVM_ROW_DELAY_MS (contract in faultinj.h;
- * the file backend has no latency of its own). The blob core commits one
- * row per write_rows call, so the hook fires per row. read/erase delegate
- * straight to the activated adapter's globals. No-op unless the env var
- * armed it; compiled out by default (faultinj symbol gate). */
-static bool fi_nvm_read(void *user, uint16_t off, uint8_t *buf, uint16_t len) {
+/* The adapter's NVRAM ops table (ADR-0031): wraps the activated
+ * ports/nvm.h globals and binds the core's per-row feed hook to the sim
+ * WDT, so a blocking commit or full NVM_ERASE keeps the watchdog fed
+ * between rows (safety-v0 §2: the two sanctioned inter-row feed sites;
+ * S17/S18). The fi build adds the test-only per-row latency and failure
+ * injection around the same globals (faultinj.h); the feed hook gains the
+ * unfed control gate so a test can prove the hook is what holds the WDT. */
+static bool sim_nvm_read(void *user, uint16_t off, uint8_t *buf, uint16_t len) {
     (void)user;
     return nvm_read(off, buf, len);
 }
 
-static bool fi_nvm_write_rows(void *user, uint16_t off, const uint8_t *buf, uint16_t n_rows) {
+static bool sim_nvm_write_rows(void *user, uint16_t off, const uint8_t *buf, uint16_t n_rows) {
     (void)user;
-    arlo_faultinj_nvm_hook();
+#ifdef ARLO_FAULT_INJECTION
+    arlo_faultinj_nvm_hook(); /* S17 per-row commit latency (no-op unless armed) */
+#endif
     return nvm_write_rows(off, buf, n_rows);
 }
 
-static bool fi_nvm_erase_rows(void *user, uint16_t off, uint16_t n_rows) {
+static bool sim_nvm_erase_rows(void *user, uint16_t off, uint16_t n_rows) {
     (void)user;
+#ifdef ARLO_FAULT_INJECTION
+    if (arlo_faultinj_nvm_erase_hook(off, n_rows)) {
+        return false; /* one-shot injected erase failure (T18 model) */
+    }
+#endif
     return nvm_erase_rows(off, n_rows);
 }
 
-static const arlo_nvm_ops_t fi_nvm_ops = {fi_nvm_read, fi_nvm_write_rows, fi_nvm_erase_rows, NULL};
-#endif
-
-static void nvm_boot_sync(void) {
+static void sim_nvm_feed(void *user) {
+    (void)user;
 #ifdef ARLO_FAULT_INJECTION
-    arlo_nvm_init(&g_nvm_core, &fi_nvm_ops);
-#else
-    arlo_nvm_init(&g_nvm_core, NULL);
+    if (arlo_faultinj_nvm_no_feed()) {
+        return; /* unfed control (S18 negative case): proves the feed hook */
+    }
 #endif
+    wdt_feed();
+}
+
+static const arlo_nvm_ops_t g_sim_nvm_ops = {sim_nvm_read, sim_nvm_write_rows, sim_nvm_erase_rows,
+                                             sim_nvm_feed, NULL};
+
+/* Boot the blob core over the activated adapter and refresh the RAM cal
+ * image (§5). Callers pair this with arlo_nvm_cfg_load (live config) and
+ * the caps bit1 / modectl nvm_error mirrors (§10). */
+static void nvm_boot_sync(void) {
+    arlo_nvm_init(&g_nvm_core, &g_sim_nvm_ops);
     arlo_nvm_boot(&g_nvm_core);
     memcpy(g_cal_body, arlo_nvm_cal_image(&g_nvm_core), sizeof g_cal_body);
 }
@@ -208,6 +222,7 @@ static void nvm_boot_sync(void) {
 /* Forward declarations (defined below the control-tick block). */
 static int tx_flush(sim_state_t *s);
 static void drop_client(sim_state_t *s, const char *why);
+static void sim_command_reboot(unsigned boot_code);
 
 /* Control state: mode FSM + watchdogs, PID + accel limiter, and
  * the plant-facing measurements. The plant closes the loop:
@@ -692,6 +707,56 @@ static void handle_config_frame(const arlo_frame_t *frame) {
     }
 }
 
+/* System-class dispatcher (protocol §4, ADR-0033): RESET (0x08) and
+ * NVM_ERASE (0x09). The session has already applied the pre-HELLO
+ * (NOT_READY) and controlling-client (BUSY) gates and classifies both as
+ * ACKED (§3.4), so a frame that reaches here gets exactly one response:
+ * NACK(BAD_PAYLOAD) on a magic mismatch (no effect), or ACK then the
+ * act. Deferral is structural (ADR-0034): a frame arriving mid-commit is
+ * dispatched only when the blocking commit returns, in arrival order —
+ * these handlers carry no deferral logic, and NACK(BUSY) is never
+ * emitted here. The ACK must be fully drained before the act (C21): the
+ * sim's TX is buffered, so tx_flush is the UART-drain analogue — a
+ * reboot that skipped it would discard the just-ACKed reply. */
+static void handle_system_frame(const arlo_frame_t *frame) {
+    if (frame->msg_id == ARLO_MSG_RESET) {
+        arlo_reset_fields_t f;
+        if (arlo_reset_decode(frame->body, frame->body_len, &f) != ARLO_OK ||
+            f.magic != ARLO_RESET_MAGIC) {
+            emit_nack(frame->msg_id, frame->seq, ARLO_NACK_BAD_PAYLOAD);
+            return;
+        }
+        emit_ack(frame->msg_id, frame->seq);
+        (void)tx_flush(&sim);
+        sim_command_reboot(0U); /* clean boot: §5 RESET-only latch clear */
+        return;
+    }
+    /* NVM_ERASE (0x09): ACK → force IDLE → erase both regions → reboot
+     * either way (ADR-0033). An erase failure is never NACK(NVM_ERROR) —
+     * the ACK is already on the wire — it latches taxonomy code 6 at the
+     * boot after the reboot (nvram §4, T18). */
+    {
+        arlo_nvm_erase_fields_t f;
+        if (arlo_nvm_erase_decode(frame->body, frame->body_len, &f) != ARLO_OK ||
+            f.magic != ARLO_NVM_ERASE_MAGIC) {
+            emit_nack(frame->msg_id, frame->seq, ARLO_NACK_BAD_PAYLOAD);
+            return;
+        }
+        emit_ack(frame->msg_id, frame->seq);
+        (void)tx_flush(&sim);
+        arlo_modectl_force_idle(&modectl); /* motors safe before the blocker */
+        /* Sanctioned blocker window (safety-v0 §4): same suspend
+         * discipline as the commit sites — resume before any result
+         * path. The erase feeds the WDT per row (ADR-0031); an unfed
+         * erase still reboots, with the WDT cause outranking the command
+         * cause (sim_command_reboot). */
+        arlo_safety_set_suspend(&safety, 1U);
+        bool ok = arlo_nvm_erase_all(&g_nvm_core);
+        arlo_safety_set_suspend(&safety, 0U);
+        sim_command_reboot(ok ? 0U : ARLO_FAULT_NVM_ERASE_FAILED);
+    }
+}
+
 /* Framing sink: hand each validated frame to the session. UNHANDLED means
  * a known command the session leaves to this dispatcher; unclaimed frames
  * are dropped with a note so the link keeps flowing. RAW_MOTOR and PING
@@ -705,7 +770,8 @@ static void handle_config_frame(const arlo_frame_t *frame) {
  * Routing order for frames the session leaves UNHANDLED: FAULT_GET → the
  * FAULT push; config-class (0x4x) → handle_config_frame (protocol §4/§7
  * — that dispatcher owns the per-command CFG_* contract); calibration-
- * class (0x3x) → handle_cal_frame (protocol §6); everything else → the
+ * class (0x3x) → handle_cal_frame (protocol §6); system-class RESET /
+ * NVM_ERASE → handle_system_frame (protocol §4); everything else → the
  * modectl command routing below.
  */
 static void framing_frame_sink(void *user, const arlo_frame_t *frame) {
@@ -734,6 +800,13 @@ static void framing_frame_sink(void *user, const arlo_frame_t *frame) {
         if (frame->msg_id == ARLO_MSG_CAL_GET_TABLE || frame->msg_id == ARLO_MSG_CAL_WRITE_TABLE ||
             frame->msg_id == ARLO_MSG_CAL_CLEAR) {
             handle_cal_frame(frame);
+            return;
+        }
+        /* System-class RESET / NVM_ERASE (0x08/0x09) are answered by the
+         * system dispatcher before the modectl routing (protocol §4,
+         * ADR-0033/0034). */
+        if (frame->msg_id == ARLO_MSG_RESET || frame->msg_id == ARLO_MSG_NVM_ERASE) {
+            handle_system_frame(frame);
             return;
         }
         /* Control-class (0x1) commands go through the mode gate; modectl
@@ -1064,14 +1137,17 @@ static void sim_hang(uint32_t ms) {
 }
 
 /* Re-init the core to the boot-state table (safety-v0 §3): IDLE mode,
- * motors off, PID cleared, session back to UNSYNC — then report the
- * latched wdt_reset fault on the wire and drop the client (a reset severs
- * the link; the host must reconnect and HELLO). The boot-cause fault runs
- * through the safety monitor: code 2 (wdt_reset) occupies mask
- * bit 1 (code c → bit c−1), latches active+latched, sets STATUS bit9, and
- * blocks mode entry via modectl's fw_fault mirror. */
-static void sim_boot_reset(void) {
-    fprintf(stderr, "arlobot_sim: WDT expired — simulated reset to boot state (wdt_reset)\n");
+ * motors off, PID cleared, session back to UNSYNC — then drop the client
+ * (a reset severs the link; the host must reconnect and HELLO).
+ * boot_code selects the boot cause: 0 = clean command boot (RESET /
+ * NVM_ERASE, protocol §4) — the §5 RESET-only recovery runs, so every
+ * latch clears and nothing is reported on the wire; any other taxonomy
+ * code (ARLO_FAULT_WDT_RESET, ARLO_FAULT_NVM_ERASE_FAILED) latches
+ * active+latched at boot, sets STATUS bit9, and blocks mode entry via
+ * modectl's fw_fault mirror, with one FAULT frame pushed before the
+ * link is severed (§3). */
+static void sim_boot_reset(unsigned boot_code) {
+    fprintf(stderr, "arlobot_sim: simulated reset to boot state (boot cause %u)\n", boot_code);
     arlo_modectl_init(&modectl, session_tx_sink, &sim);
     arlo_modectl_set_mode_hooks(&modectl, NULL, NULL, mode_exit_hook, NULL);
     arlo_modectl_set_ramp_to_zero(&modectl, arlo_pid_modectl_ramp_fn, &pid);
@@ -1104,18 +1180,47 @@ static void sim_boot_reset(void) {
     telem_sample_acc = 0.0f;
     uptime_ms = 0U;
 
-    /* Fresh boot: clean latches + counters, then the wdt_reset boot latch
-     * (§2) mirrored into modectl so the rebooted sim stays IDLE-blocked. */
+    /* Fresh boot: clean latches + counters, then the boot-cause handling
+     * (§2/§5) mirrored into modectl so a fault-booted sim stays
+     * IDLE-blocked. A clean command boot instead runs the §5 recovery
+     * primitive — the RESET-only latch clear (safety.h): init models the
+     * .bss wipe of a real reset, arlo_safety_reset is the contract the
+     * RESET command itself carries. */
     arlo_safety_init(&safety);
-    arlo_safety_boot_latch(&safety, ARLO_FAULT_WDT_RESET);
-    arlo_modectl_set_fw_fault(&modectl, 1U);
+    if (boot_code != 0U) {
+        arlo_safety_boot_latch(&safety, boot_code);
+        arlo_modectl_set_fw_fault(&modectl, 1U);
+    } else {
+        arlo_safety_reset(&safety);
+    }
     nvm_mirror_modectl_fault(); /* re-derived blob gate after the reset */
-    if (sim.client_fd >= 0) {
+    if (sim.client_fd >= 0 && boot_code != 0U) {
         push_fault_frame(); /* report on the wire before severing (§3) */
         (void)tx_flush(&sim);
     }
     (void)arlo_safety_take_mask_changed(&safety); /* reported above */
-    drop_client(&sim, "wdt reset");
+    drop_client(&sim, boot_code != 0U ? "wdt reset" : "command reboot");
+}
+
+/* Command reboot (protocol §4 RESET / NVM_ERASE, ADR-0033): the ACK is
+ * already fully flushed (C21 TX-drain) when this runs; re-init to boot
+ * state now. The sim passes the boot cause directly where the PSoC build
+ * would carry it in a .noinit marker across the physical reset. A WDT
+ * expiry that fired during a blocking erase outranks the command cause
+ * (the watchdog really did fire): its flag is consumed here so the
+ * superloop does not reboot twice, and wdt_start re-arms the monitor
+ * (the expiry thread exits after firing, wdt.h). */
+static void sim_command_reboot(unsigned boot_code) {
+    if (g_wdt_expired) {
+        g_wdt_expired = 0;
+        boot_code = ARLO_FAULT_WDT_RESET;
+    }
+    sim_boot_reset(boot_code);
+    if (wdt_start(SIM_WDT_TIMEOUT_MS, wdt_expiry_hook, NULL) != 0) {
+        fprintf(stderr, "arlobot_sim: cannot re-arm WDT after command reboot (%s); exiting\n",
+                strerror(errno));
+        exit(1);
+    }
 }
 
 /* Drain the TX buffer to the client. Returns 0 on success, -1 if the
@@ -1365,7 +1470,7 @@ int main(int argc, char **argv) {
              * table, report wdt_reset, drop the link — then keep running
              * as the "rebooted" firmware. wdt_start re-arms the monitor
              * and clears its latch (wdt.h). */
-            sim_boot_reset();
+            sim_boot_reset(ARLO_FAULT_WDT_RESET);
             g_wdt_expired = 0;
             if (wdt_start(SIM_WDT_TIMEOUT_MS, wdt_expiry_hook, NULL) != 0) {
                 fprintf(stderr, "arlobot_sim: cannot re-arm WDT after reset (%s); exiting\n",

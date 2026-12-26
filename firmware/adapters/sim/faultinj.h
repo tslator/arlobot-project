@@ -88,20 +88,40 @@ void arlo_faultinj_loop_hook(void);
 void arlo_faultinj_enc_hook(arlo_sim_plant_t *plant, uint32_t uptime_ms);
 
 /* NVM commit-latency hook: call from the sim's write_rows op wrapper
- * (main.c's fi_nvm_ops) once per write_rows call. The blob core's commit
- * loop is row-granular (one write_rows per row), so this fires once per
- * row. ARLO_SIM_NVM_ROW_DELAY_MS=<ms> (1..50) arms the injection once
- * per process; while armed every write_rows call busy-waits <ms> first
- * (the loop-block lb_busy_wait precedent — same monotonic clock the sim's
- * now_ms reads), modeling the PSoC worst-case row timing: 20 ms/row puts
- * a 10-row CAL commit at ~200 ms, inside the 500 ms save-ACK budget and
- * far under the sim WDT window (safety-v0 §4 S17). Unset or invalid =
- * no-op. Unlike the one-shot loop-block schedule this stays armed for the
- * process lifetime — every commit sees the delay (the smoke case drives
- * exactly one). The sim's nvm_file backend has no latency guarantee, so
- * this explicit injection is the only way S17's worst-case timing is
- * exercisable in the sim. */
+ * (main.c's sim_nvm_write_rows) once per write_rows call. The blob core's
+ * commit loop is row-granular (one write_rows per row), so this fires
+ * once per row. ARLO_SIM_NVM_ROW_DELAY_MS=<ms> (1..50) arms the injection
+ * once per process; while armed every row write/erase busy-waits <ms>
+ * first (the loop-block lb_busy_wait precedent — same monotonic clock the
+ * sim's now_ms reads), modeling the PSoC worst-case row timing: 20 ms/row
+ * puts a 10-row CAL commit at ~200 ms, inside the 500 ms save-ACK budget
+ * (safety-v0 §4 S17), and a 64-row NVM_ERASE at ~1.3 s (S18 — survivable
+ * only because the core feeds the WDT between rows, ADR-0031). Unset or
+ * invalid = no-op. Unlike the one-shot loop-block schedule this stays
+ * armed for the process lifetime — every commit sees the delay (the smoke
+ * case drives exactly one). The sim's nvm_file backend has no latency
+ * guarantee, so this explicit injection is the only way S17/S18's
+ * worst-case timing is exercisable in the sim. */
 void arlo_faultinj_nvm_hook(void);
+
+/* NVM erase-row hook: call from the sim's erase_rows op wrapper
+ * (main.c's sim_nvm_erase_rows) once per erase_rows call; applies the
+ * same ARLO_SIM_NVM_ROW_DELAY_MS per-row delay as the write hook (S18's
+ * worst-case erase needs erase latency too), then checks the one-shot
+ * failure arm ARLO_SIM_NVM_ERASE_FAIL_ROW=<row> (0..63): the single-row
+ * erase of that row fails exactly ONCE and the arm disarms — a transient
+ * failure, so a re-issued NVM_ERASE succeeds (nvram-blob T18: the fault
+ * is not sticky beyond the reboot). Returns 1 = fail this row (the caller
+ * returns false WITHOUT touching the medium), 0 = proceed. Unarmed = 0. */
+int arlo_faultinj_nvm_erase_hook(uint16_t off, uint16_t n_rows);
+
+/* Ops feed-hook gate: ARLO_SIM_NVM_NO_FEED=1 arms once per process and
+ * makes the sim's ops feed hook a no-op (main.c's sim_nvm_feed). This is
+ * the S18 negative control: with the same row delay that a fed erase
+ * survives, an unfed erase must trip the 200 ms sim WDT — proving the
+ * per-row feed hook (not luck) is what keeps the watchdog quiet.
+ * Unset or invalid = 0 (feed passes through). */
+int arlo_faultinj_nvm_no_feed(void);
 
 /* Boot-fault marker (safety-v0 §2 case S6): returns
  * the taxonomy code the fi build must latch at boot from

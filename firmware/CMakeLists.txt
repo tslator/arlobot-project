@@ -99,7 +99,9 @@ if(ARLO_SMOKE_PYTHON)
     add_test(NAME sim_smoke
         COMMAND ${ARLO_SMOKE_PYTHON} ${CMAKE_CURRENT_SOURCE_DIR}/test/sim_smoke.py
                 $<TARGET_FILE:arlobot_sim>)
-    set_tests_properties(sim_smoke PROPERTIES TIMEOUT 60)
+    # The S18 erase cases run a 64-row × 20 ms injected erase (~1.3 s)
+    # twice, so the suite budget is 120 s.
+    set_tests_properties(sim_smoke PROPERTIES TIMEOUT 120)
     # fi_stall_pin (bead arlobot-za9): the plant-stall-only env pins must
     # freeze the wheel without arming the S5 hang; registered here so the
     # step-3 ctest gate covers it (bead arlobot-jk6.2 scope amendment).

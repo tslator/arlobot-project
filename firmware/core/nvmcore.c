@@ -329,7 +329,7 @@ static bool default_erase_rows(void *user, uint16_t off, uint16_t n_rows) {
 }
 
 static const arlo_nvm_ops_t default_ops = {default_read, default_write_rows, default_erase_rows,
-                                           NULL};
+                                           NULL, NULL};
 
 /* ---- public API -------------------------------------------------------- */
 
@@ -464,15 +464,24 @@ static arlo_nvm_commit_result_t commit_blob(arlo_nvm_t *n, arlo_nvm_blob_id_t bl
     }
 
     /* Step 4: erase + program the header row, then the payload rows
-     * (each nvm_write_rows is a blocking erase+program per row). */
+     * (each nvm_write_rows is a blocking erase+program per row). The
+     * feed hook runs after each completed row write (ADR-0031): the
+     * commit is one of the two sanctioned inter-row WDT feed sites
+     * (safety-v0 §2). */
     if (!n->ops.write_rows(n->ops.user, base, image, 1U)) {
         goto write_failed;
+    }
+    if (n->ops.feed) {
+        n->ops.feed(n->ops.user);
     }
     for (i = 0; i < n_payload_rows; i++) {
         uint16_t off = (uint16_t)(base + ARLO_NVM_HEADER_SIZE + (uint16_t)i * ROW_SIZE);
         if (!n->ops.write_rows(n->ops.user, off,
                                image + ARLO_NVM_HEADER_SIZE + (uint16_t)i * ROW_SIZE, 1U)) {
             goto write_failed;
+        }
+        if (n->ops.feed) {
+            n->ops.feed(n->ops.user);
         }
     }
 
@@ -566,10 +575,23 @@ bool arlo_nvm_erase_all(arlo_nvm_t *n) {
     if (n == NULL) {
         return false;
     }
-    /* §4: all 64 rows of both regions (0x0000..0x03FF); the reserved
-     * region is never written by v0 (§2). */
-    if (!n->ops.erase_rows(n->ops.user, 0x0000, 64U)) {
-        return false;
+    /* §4 / ADR-0031: all 64 rows of both regions (0x0000..0x03FF), one
+     * row per erase_rows call, feeding the watchdog between rows (the
+     * second sanctioned inter-row feed site, safety-v0 §2). A single
+     * 64-row call could not feed mid-operation: 64 rows × ≤ 20 ms ≈ 1.3 s
+     * worst case ≫ the 200 ms WDT window (S18). The reserved region is
+     * never written by v0 (§2). On failure, return false without
+     * assuming any state — the caller reboots anyway (ADR-0033). */
+    {
+        uint16_t row;
+        for (row = 0; row < 64U; row++) {
+            if (!n->ops.erase_rows(n->ops.user, (uint16_t)(row * ROW_SIZE), 1U)) {
+                return false;
+            }
+            if (n->ops.feed) {
+                n->ops.feed(n->ops.user);
+            }
+        }
     }
     /* Guaranteed true FACTORY state, no nvm_error (§4): the post-erase
      * reboot would boot both blobs FACTORY. */

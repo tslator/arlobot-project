@@ -68,7 +68,7 @@ static bool rig_erase(void *user, uint16_t off, uint16_t n_rows) {
     return true;
 }
 
-static const arlo_nvm_ops_t k_ops = {rig_read, rig_write, rig_erase, NULL};
+static const arlo_nvm_ops_t k_ops = {rig_read, rig_write, rig_erase, NULL, NULL};
 
 /* nvmcore's default-ops binding references the ports/nvm.h adapter
  * globals; this suite always injects k_ops, so these bindings are never

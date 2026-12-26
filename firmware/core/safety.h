@@ -58,7 +58,11 @@ extern "C" {
 #define ARLO_FAULT_WDT_RESET 2U
 #define ARLO_FAULT_HARD_FAULT 3U
 #define ARLO_FAULT_ENCODER_IMPLAUSIBLE 4U
-/* Mask bit for a taxonomy code (undefined for codes outside 1–4). */
+/* NVM_ERASE could not complete (an erase row failed, ADR-0033): latched
+ * at the boot after the erase-failure reboot; a RESET magic clears it
+ * (safety-v0 §5). Spec taxonomy code 6; code 5 stays unused. */
+#define ARLO_FAULT_NVM_ERASE_FAILED 6U
+/* Mask bit for a taxonomy code (undefined for codes outside the valid set). */
 #define ARLO_FAULT_BIT(code) ((uint16_t)(1U << ((code) - 1U)))
 
 /* §4 loop-health constants: the 50 Hz control tick is nominally 20 ms
@@ -139,9 +143,9 @@ void arlo_safety_reset(arlo_safety_t *s);
 /* Report a boot-cause fault (§2/§5): the boot path calls this with
  * ARLO_FAULT_WDT_RESET (reset-status register) or ARLO_FAULT_HARD_FAULT
  * (.noinit marker) before the loop starts; the fault latches active and
- * stays active until arlo_safety_reset. Any code 1–4 is accepted (the
- * runtime detectors raise 1/4 themselves). Invalid code or NULL module
- * is a no-op. */
+ * stays active until arlo_safety_reset. Any valid taxonomy code is
+ * accepted (the runtime detectors raise 1/4 themselves). Invalid code or
+ * NULL module is a no-op. */
 void arlo_safety_boot_latch(arlo_safety_t *s, unsigned code);
 
 /* Periodic entry point (the 50 Hz control task calls it with the boot

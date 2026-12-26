@@ -134,11 +134,20 @@ typedef enum {
  * nonconforming. The commit's read-back verify and ACK-means-durable
  * promise (§4 steps 5–6) presuppose this contract. Sim host-crash
  * fidelity is out of scope (sim tier guarantee: pwrite page-cache
- * visibility across processes and process restarts). */
+ * visibility across processes and process restarts).
+ *
+ * feed (ADR-0031, optional, NULL = never): the core-owned watchdog feed
+ * hook. The core owns the row loops (commit and full erase), so it is the
+ * only layer that can bound the inter-feed gap to one row (≤ 20 ms,
+ * safety-v0 §2). Called after each successfully completed row write or
+ * erase row — never after a failed row, and never before the first row.
+ * The adapter binds it to its WDT feed (sim: wdt_feed; PSoC: the WDT
+ * reload); the core never touches a watchdog directly. */
 typedef struct arlo_nvm_ops {
     bool (*read)(void *user, uint16_t off, uint8_t *buf, uint16_t len);
     bool (*write_rows)(void *user, uint16_t off, const uint8_t *buf, uint16_t n_rows);
     bool (*erase_rows)(void *user, uint16_t off, uint16_t n_rows);
+    void (*feed)(void *user);
     void *user;
 } arlo_nvm_ops_t;
 

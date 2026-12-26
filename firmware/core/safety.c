@@ -11,9 +11,11 @@
 
 #include <stddef.h>
 
-/* Taxonomy codes 1–4 are the only valid mask bits (§5). */
+/* Taxonomy codes 1–4 plus code 6 (nvm_erase_failed, ADR-0033) are the only
+ * valid mask bits (§5; code 5 stays unused in v0). */
 static int code_valid(unsigned code) {
-    return code >= ARLO_FAULT_LOOP_OVERRUN && code <= ARLO_FAULT_ENCODER_IMPLAUSIBLE;
+    return (code >= ARLO_FAULT_LOOP_OVERRUN && code <= ARLO_FAULT_ENCODER_IMPLAUSIBLE) ||
+           code == ARLO_FAULT_NVM_ERASE_FAILED;
 }
 
 /* Latch a fault code: set the latched bit (once — a re-fire of an

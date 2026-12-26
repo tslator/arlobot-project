@@ -1714,6 +1714,557 @@ def smoke_nvm_commit_latency(binary: str, nvm_path: str) -> None:
             proc.wait(timeout=5)
 
 
+# ---- RESET / NVM_ERASE cases (bead arlobot-5l1, protocol §4, ADR-0033/0034) --
+
+
+def sim_spawn(binary: str, nvm_path: str, env: "dict[str, str] | None" = None):
+    """Launch the sim on a free port; returns (proc, port)."""
+    port = free_port()
+    proc = subprocess.Popen(
+        [binary, "--tcp", f"127.0.0.1:{port}", "--nvm-file", nvm_path],
+        stdout=subprocess.DEVNULL,
+        stderr=subprocess.DEVNULL,
+        env=dict(os.environ, **(env or {})),
+    )
+    return proc, port
+
+
+def sim_connect(proc, port) -> socket.socket:
+    """Connect to the sim's listener (no HELLO yet). Raises on failure."""
+    deadline = time.monotonic() + CONNECT_TIMEOUT_S
+    while True:
+        if proc.poll() is not None:
+            raise RuntimeError(f"sim exited early with code {proc.returncode}")
+        if time.monotonic() >= deadline:
+            raise RuntimeError("timed out connecting to the sim listener")
+        try:
+            sock = socket.create_connection(("127.0.0.1", port), timeout=RECV_TIMEOUT_S)
+            sock.settimeout(RECV_TIMEOUT_S)
+            return sock
+        except OSError:
+            time.sleep(0.05)
+
+
+def do_hello(sock: socket.socket, buf: bytearray, host_id: str, seq: int = 1) -> None:
+    """HELLO -> HELLO_ACK; raises if the handshake is wrong."""
+    hello = codec.hello_encode(
+        codec.HelloFields(major=PROTOCOL_MAJOR, minor=0, host_id=host_id)
+    )
+    sock.sendall(codec.frame_encode(int(codec.MsgId.HELLO), seq, hello))
+    if read_frame(sock, buf).msg_id != int(codec.MsgId.HELLO_ACK):
+        raise RuntimeError("expected HELLO_ACK")
+
+
+def drain_until_eof(sock: socket.socket, buf: bytearray, timeout_s: float):
+    """Read frames until the sim severs the link (a simulated reboot).
+    Returns (saw_eof, frames_read_after_this_call)."""
+    frames: list[codec.Frame] = []
+    end = time.monotonic() + timeout_s
+    while time.monotonic() < end:
+        sock.settimeout(max(0.05, end - time.monotonic()))
+        try:
+            frames.append(read_frame(sock, buf))
+        except RuntimeError:
+            return True, frames  # read_frame raises on a clean close
+        except OSError:
+            return False, frames  # recv timeout: the link is still open
+    return False, frames
+
+
+def sim_kill(proc) -> None:
+    if proc.poll() is None:
+        proc.terminate()
+    try:
+        proc.wait(timeout=5)
+    except subprocess.TimeoutExpired:
+        proc.kill()
+        proc.wait(timeout=5)
+
+
+def valid_cal_fields() -> "codec.CalWriteTableFields":
+    """A §6-valid table (same shape as the S17 case): 4 points/side, pwm
+    strictly increasing in [1500, 2000], cps in [0, 8000], embedded CRC."""
+    pwm = [1500, 1600, 1800, 2000] + [0] * 12
+    cps = [0, 1000, 3000, 6000] + [0] * 12
+    crc_buf = b"".join(struct.pack("<16h", *a) for a in (pwm, cps, pwm, cps))
+    return codec.CalWriteTableFields(
+        n_left=4, n_right=4, reserved=(0, 0),
+        pwm_l_us=tuple(pwm), cps_l=tuple(cps),
+        pwm_r_us=tuple(pwm), cps_r=tuple(cps),
+        table_crc=codec.crc16_ccitt_false(crc_buf),
+    )
+
+
+def fault_masks(sock: socket.socket, buf: bytearray, seq: int, label: str):
+    """FAULT_GET -> FAULT fields, or None (with a fail() recorded)."""
+    sock.sendall(codec.frame_encode(int(codec.MsgId.FAULT_GET), seq, b""))
+    fr = next_frame_of(sock, buf, {int(codec.MsgId.FAULT)}, RECV_TIMEOUT_S)
+    if fr is None:
+        fail(f"{label}: no FAULT reply to FAULT_GET")
+        return None
+    return codec.fault_decode(fr.body)
+
+
+def smoke_reset_magic(binary: str, nvm_path: str) -> None:
+    """RESET (0x08) over the wire (bead arlobot-5l1, protocol §4, ADR-0033):
+    the session gates run before the handler (pre-HELLO → NACK(NOT_READY)),
+    a magic mismatch or short body is NACK(BAD_PAYLOAD) with no effect, and
+    a valid RESET gets exactly one ACK whose bytes are fully drained before
+    the simulated reboot severs the link (C21 TX-drain). The reboot is a
+    clean command boot: §5 RESET-only recovery clears every latch, so the
+    reconnected sim reports zero fault masks."""
+    ACK, NACK = int(codec.MsgId.ACK), int(codec.MsgId.NACK)
+    RESET = int(codec.MsgId.RESET)
+    proc, port = sim_spawn(binary, nvm_path)
+    try:
+        sock = sim_connect(proc, port)
+        buf = bytearray()
+        try:
+            # Pre-HELLO: the session gate answers NACK(NOT_READY) before
+            # the magic check ever runs (ADR-0033 gate order).
+            sock.sendall(codec.frame_encode(
+                RESET, 1, codec.reset_encode(codec.ResetFields(magic=codec.RESET_MAGIC))))
+            fr = next_frame_of(sock, buf, {NACK}, RECV_TIMEOUT_S)
+            if fr is None:
+                fail("RESET: no NACK pre-HELLO")
+                return
+            if codec.nack_decode(fr.body).err_code != int(codec.NackCode.NOT_READY):
+                fail("RESET: pre-HELLO reply is not NACK(NOT_READY)")
+
+            do_hello(sock, buf, "sim-smoke-reset!")
+
+            # Wrong magic → NACK(BAD_PAYLOAD), no effect: the link stays
+            # up and the session stays READY (the PING proves it).
+            sock.sendall(codec.frame_encode(
+                RESET, 2, codec.reset_encode(codec.ResetFields(magic=0x12345678))))
+            fr = next_frame_of(sock, buf, {ACK, NACK}, RECV_TIMEOUT_S)
+            if fr is None or fr.msg_id != NACK or \
+                    codec.nack_decode(fr.body).err_code != int(codec.NackCode.BAD_PAYLOAD):
+                fail("RESET: wrong magic did not NACK(BAD_PAYLOAD)")
+                return
+            # Short body (2 B) → same NACK: decode fails before the magic.
+            sock.sendall(codec.frame_encode(RESET, 3, b"\x01\x02"))
+            fr = next_frame_of(sock, buf, {ACK, NACK}, RECV_TIMEOUT_S)
+            if fr is None or fr.msg_id != NACK or \
+                    codec.nack_decode(fr.body).err_code != int(codec.NackCode.BAD_PAYLOAD):
+                fail("RESET: short body did not NACK(BAD_PAYLOAD)")
+                return
+            sock.sendall(codec.frame_encode(
+                int(codec.MsgId.PING), 4, codec.ping_encode(codec.PingFields(t_ms=7))))
+            if next_frame_of(sock, buf, {int(codec.MsgId.PONG)}, RECV_TIMEOUT_S) is None:
+                fail("RESET: session not READY after the rejected RESETs (no PONG)")
+                return
+
+            # Valid RESET: exactly one ACK, then the link closes (reboot).
+            sock.sendall(codec.frame_encode(
+                RESET, 5, codec.reset_encode(codec.ResetFields(magic=codec.RESET_MAGIC))))
+            fr = next_frame_of(sock, buf, {ACK}, RECV_TIMEOUT_S)
+            if fr is None:
+                fail("RESET: no ACK for a valid magic")
+                return
+            a = codec.ack_decode(fr.body)
+            if a.ref_id != RESET or a.ref_seq != 5:
+                fail(f"RESET: ACK ref {a.ref_id:#04x}/{a.ref_seq} != {RESET:#04x}/5")
+            eof, extra = drain_until_eof(sock, buf, 3.0)
+            if not eof:
+                fail("RESET: link still open after a valid RESET (no reboot)")
+                return
+            if any(f.msg_id == NACK for f in extra):
+                fail("RESET: a second response followed the ACK (one response per frame)")
+
+            # The "rebooted" sim re-accepts HELLO, and the boot is clean:
+            # the §5 RESET-only recovery cleared every latch, so FAULT_GET
+            # reports zero masks (no boot-cause report was pushed either).
+            sock.close()
+            sock = sim_connect(proc, port)
+            buf = bytearray()
+            do_hello(sock, buf, "sim-smoke-reset2")
+            f = fault_masks(sock, buf, 6, "RESET")
+            if f is not None and (f.active_mask or f.latched_mask):
+                fail(f"RESET: clean-boot masks {f.active_mask:#06x}/{f.latched_mask:#06x} "
+                     "not zero")
+        finally:
+            sock.close()
+    finally:
+        sim_kill(proc)
+
+
+def smoke_nvm_erase(binary: str, nvm_path: str) -> None:
+    """NVM_ERASE (0x09) happy path (bead arlobot-5l1, nvram-blob §4 T16,
+    ADR-0033): same magic gate as RESET; a valid erase ACKs, wipes both
+    blobs, and reboots anyway. The reconnected sim boots FACTORY —
+    CAL_GET_TABLE returns the zeroed fallback, config back at the frozen
+    ROM default — with zero fault masks (a successful erase is silent, no
+    FAULT push)."""
+    ACK, NACK = int(codec.MsgId.ACK), int(codec.MsgId.NACK)
+    ERASE = int(codec.MsgId.NVM_ERASE)
+    proc, port = sim_spawn(binary, nvm_path)
+    try:
+        sock = sim_connect(proc, port)
+        buf = bytearray()
+        try:
+            do_hello(sock, buf, "sim-smoke-erase!")
+
+            # Persist a non-default config and a cal table so the FACTORY
+            # boot after the erase is observable.
+            kp = int(codec.ConfigKeyId.PID_KP_L)
+            kp_default = codec.CONFIG_BY_KEY[kp].default
+            sock.sendall(codec.frame_encode(
+                int(codec.MsgId.CFG_SET), 2,
+                codec.cfg_set_encode(codec.CfgSetFields(key=kp, value=5.0))))
+            if next_frame_of(sock, buf, {ACK}, RECV_TIMEOUT_S) is None:
+                fail("NVM_ERASE: no ACK for CFG_SET")
+                return
+            sock.sendall(codec.frame_encode(
+                int(codec.MsgId.CFG_SAVE), 3,
+                codec.cfg_save_encode(codec.CfgSaveFields(magic=int(codec.CFG_SAVE_MAGIC)))))
+            if next_frame_of(sock, buf, {ACK}, 1.0) is None:
+                fail("NVM_ERASE: no ACK for CFG_SAVE")
+                return
+            sock.sendall(codec.frame_encode(
+                int(codec.MsgId.CAL_WRITE_TABLE), 4,
+                codec.cal_write_table_encode(valid_cal_fields())))
+            if next_frame_of(sock, buf, {ACK}, 1.0) is None:
+                fail("NVM_ERASE: no ACK for CAL_WRITE_TABLE")
+                return
+            # CAL_GET_TABLE must echo the committed table (the sim never
+            # sets STATUS CAL_VALID, so the table read is the proof the
+            # cal blob is VALID before the erase).
+            sock.sendall(codec.frame_encode(
+                int(codec.MsgId.CAL_GET_TABLE), 5,
+                codec.cal_get_table_encode(codec.CalGetTableFields())))
+            fr = next_frame_of(sock, buf, {int(codec.MsgId.CAL_TABLE)}, RECV_TIMEOUT_S)
+            if fr is None or codec.cal_table_decode(fr.body).n_left != 4:
+                fail("NVM_ERASE: CAL_GET_TABLE does not echo the committed table")
+                return
+            next_frame_of(sock, buf, {ACK}, RECV_TIMEOUT_S)  # CAL_GET_TABLE's own ACK
+
+            # Bad magic → NACK(BAD_PAYLOAD), no effect (PING proves READY).
+            sock.sendall(codec.frame_encode(
+                ERASE, 6, codec.nvm_erase_encode(codec.NvmEraseFields(magic=0xDEAD))))
+            fr = next_frame_of(sock, buf, {ACK, NACK}, RECV_TIMEOUT_S)
+            if fr is None or fr.msg_id != NACK or \
+                    codec.nack_decode(fr.body).err_code != int(codec.NackCode.BAD_PAYLOAD):
+                fail("NVM_ERASE: bad magic did not NACK(BAD_PAYLOAD)")
+                return
+            sock.sendall(codec.frame_encode(
+                int(codec.MsgId.PING), 7, codec.ping_encode(codec.PingFields(t_ms=9))))
+            if next_frame_of(sock, buf, {int(codec.MsgId.PONG)}, RECV_TIMEOUT_S) is None:
+                fail("NVM_ERASE: session not READY after the rejected erase")
+                return
+
+            # Valid erase: one ACK, then the reboot severs the link. A
+            # successful erase is a clean boot — no FAULT push before EOF.
+            sock.sendall(codec.frame_encode(
+                ERASE, 8, codec.nvm_erase_encode(codec.NvmEraseFields(
+                    magic=codec.NVM_ERASE_MAGIC))))
+            fr = next_frame_of(sock, buf, {ACK}, 2.0)
+            if fr is None:
+                fail("NVM_ERASE: no ACK for a valid erase")
+                return
+            a = codec.ack_decode(fr.body)
+            if a.ref_id != ERASE or a.ref_seq != 8:
+                fail(f"NVM_ERASE: ACK ref {a.ref_id:#04x}/{a.ref_seq} != {ERASE:#04x}/8")
+            eof, extra = drain_until_eof(sock, buf, 5.0)
+            if not eof:
+                fail("NVM_ERASE: link still open after a valid erase (no reboot)")
+                return
+            if any(f.msg_id == int(codec.MsgId.FAULT) for f in extra):
+                fail("NVM_ERASE: a successful erase must not push a FAULT frame")
+
+            # FACTORY boot: cal gone, config back at ROM default, no faults.
+            sock.close()
+            sock = sim_connect(proc, port)
+            buf = bytearray()
+            do_hello(sock, buf, "sim-smoke-erase2")
+            st = next_status(sock, buf, 2.0)
+            if st is not None and st.flags & int(codec.StatusFlag.NVM_ERROR):
+                fail(f"NVM_ERASE: NVM_ERROR set after a clean erase: {st.flags:#06x}")
+            sock.sendall(codec.frame_encode(
+                int(codec.MsgId.CAL_GET_TABLE), 9,
+                codec.cal_get_table_encode(codec.CalGetTableFields())))
+            fr = next_frame_of(sock, buf, {int(codec.MsgId.CAL_TABLE)}, RECV_TIMEOUT_S)
+            if fr is None:
+                fail("NVM_ERASE: no CAL_TABLE after the erase reboot")
+            elif codec.cal_table_decode(fr.body).n_left != 0:
+                fail("NVM_ERASE: cal table survived the erase (not FACTORY)")
+            sock.sendall(codec.frame_encode(
+                int(codec.MsgId.CFG_GET), 10, codec.cfg_get_encode(codec.CfgGetFields(key=kp))))
+            fr = next_frame_of(sock, buf, {int(codec.MsgId.CFG_SNAPSHOT)}, RECV_TIMEOUT_S)
+            if fr is None:
+                fail("NVM_ERASE: no CFG_SNAPSHOT for the persisted key")
+            elif abs(codec.cfg_snapshot_decode(fr.body).value - kp_default) > 1e-6:
+                fail(f"NVM_ERASE: config not erased: {codec.cfg_snapshot_decode(fr.body).value} "
+                     f"!= default {kp_default}")
+            f = fault_masks(sock, buf, 11, "NVM_ERASE")
+            if f is not None and (f.active_mask or f.latched_mask):
+                fail(f"NVM_ERASE: clean-erase boot masks {f.active_mask:#06x}/"
+                     f"{f.latched_mask:#06x} not zero")
+        finally:
+            sock.close()
+    finally:
+        sim_kill(proc)
+
+
+def smoke_nvm_erase_fail(fi_binary: str, nvm_path: str) -> None:
+    """T18 (bead arlobot-5l1, nvram-blob §4, ADR-0033): an erase row fails
+    mid-erase (ARLO_SIM_NVM_ERASE_FAIL_ROW=8, one-shot). The contract: an
+    erase failure is NEVER NACK(NVM_ERROR) — the ACK is already on the
+    wire — the sim reboots anyway, and the boot latches taxonomy code 6
+    (nvm_erase_failed → mask bit 5 = 0x20) with STATUS fw_fault, never
+    NVM_ERROR bit3. A RESET clears the §5 RESET-only latch, and the
+    re-issued erase succeeds (the injected failure is transient)."""
+    ACK = int(codec.MsgId.ACK)
+    ERASE = int(codec.MsgId.NVM_ERASE)
+    CODE6_BIT = 0x20  # taxonomy code 6 → mask bit 5 (safety.h)
+    WDT_BIT = 0x02    # code 2 wdt_reset → mask bit 1 (must NOT appear)
+    proc, port = sim_spawn(fi_binary, nvm_path, {"ARLO_SIM_NVM_ERASE_FAIL_ROW": "8"})
+    try:
+        sock = sim_connect(proc, port)
+        buf = bytearray()
+        try:
+            do_hello(sock, buf, "sim-erase-fail0!")
+            sock.sendall(codec.frame_encode(
+                ERASE, 2, codec.nvm_erase_encode(codec.NvmEraseFields(
+                    magic=codec.NVM_ERASE_MAGIC))))
+            fr = next_frame_of(sock, buf, {ACK}, 2.0)
+            if fr is None:
+                fail("erase-fail: no ACK (an erase failure must never be NACKed)")
+                return
+            eof, extra = drain_until_eof(sock, buf, 5.0)
+            if not eof:
+                fail("erase-fail: link still open after the erase (must reboot anyway)")
+                return
+            faults = [codec.fault_decode(f.body) for f in extra
+                      if f.msg_id == int(codec.MsgId.FAULT)]
+            if not faults or not faults[0].latched_mask & CODE6_BIT:
+                fail("erase-fail: no boot FAULT push latching code 6 before the sever")
+
+            # Reconnected: code 6 latched, fw_fault set, NVM_ERROR clear.
+            sock.close()
+            sock = sim_connect(proc, port)
+            buf = bytearray()
+            do_hello(sock, buf, "sim-erase-fail1!")
+            f = fault_masks(sock, buf, 3, "erase-fail")
+            if f is None:
+                return
+            if not f.latched_mask & CODE6_BIT:
+                fail(f"erase-fail: latched mask {f.latched_mask:#06x} lacks code 6 bit")
+            if f.latched_mask & WDT_BIT:
+                fail("erase-fail: wdt_reset latched — the erase failure must own the boot")
+            st = next_status(sock, buf, 2.0)
+            if st is None:
+                fail("erase-fail: no STATUS after the erase-failure boot")
+            else:
+                if not st.flags & int(codec.StatusFlag.FW_FAULT):
+                    fail(f"erase-fail: STATUS fw_fault clear: {st.flags:#06x}")
+                if st.flags & int(codec.StatusFlag.NVM_ERROR):
+                    fail(f"erase-fail: STATUS NVM_ERROR set: {st.flags:#06x}")
+
+            # RESET clears the §5 RESET-only latch (clean boot, silent).
+            sock.sendall(codec.frame_encode(
+                int(codec.MsgId.RESET), 4,
+                codec.reset_encode(codec.ResetFields(magic=codec.RESET_MAGIC))))
+            if next_frame_of(sock, buf, {ACK}, RECV_TIMEOUT_S) is None:
+                fail("erase-fail: no ACK for the recovery RESET")
+                return
+            eof, extra = drain_until_eof(sock, buf, 3.0)
+            if not eof:
+                fail("erase-fail: RESET did not reboot")
+                return
+            sock.close()
+            sock = sim_connect(proc, port)
+            buf = bytearray()
+            do_hello(sock, buf, "sim-erase-fail2!")
+            f = fault_masks(sock, buf, 5, "erase-fail")
+            if f is not None and (f.active_mask or f.latched_mask):
+                fail(f"erase-fail: RESET did not clear the latch: "
+                     f"{f.active_mask:#06x}/{f.latched_mask:#06x}")
+
+            # Re-erase recovers (the injected failure was one-shot): ACK,
+            # clean reboot, zero masks.
+            sock.sendall(codec.frame_encode(
+                ERASE, 6, codec.nvm_erase_encode(codec.NvmEraseFields(
+                    magic=codec.NVM_ERASE_MAGIC))))
+            if next_frame_of(sock, buf, {ACK}, 2.0) is None:
+                fail("erase-fail: re-erase not ACKed")
+                return
+            eof, extra = drain_until_eof(sock, buf, 5.0)
+            if not eof:
+                fail("erase-fail: re-erase did not reboot")
+                return
+            if any(f.msg_id == int(codec.MsgId.FAULT) for f in extra):
+                fail("erase-fail: the recovered erase pushed a FAULT")
+            sock.close()
+            sock = sim_connect(proc, port)
+            buf = bytearray()
+            do_hello(sock, buf, "sim-erase-fail3!")
+            f = fault_masks(sock, buf, 7, "erase-fail")
+            if f is not None and (f.active_mask or f.latched_mask):
+                fail(f"erase-fail: masks after recovery: {f.active_mask:#06x}/"
+                     f"{f.latched_mask:#06x}")
+        finally:
+            sock.close()
+    finally:
+        sim_kill(proc)
+
+
+def smoke_reset_mid_commit(fi_binary: str, nvm_path: str) -> None:
+    """C21/ADR-0034 deferral over the wire (bead arlobot-5l1): a RESET
+    arrives while a CAL_WRITE_TABLE commit blocks the superloop
+    (ARLO_SIM_NVM_ROW_DELAY_MS=20 → ~200 ms). The RESET is DEFERRED —
+    never NACK(BUSY) — answered in arrival order after the commit's ACK,
+    then acted on once both ACKs are fully transmitted (the reboot
+    follows the second ACK). Assert: ACK(CAL) → ACK(RESET) → EOF, no
+    NACK anywhere."""
+    ACK, NACK = int(codec.MsgId.ACK), int(codec.MsgId.NACK)
+    CAL = int(codec.MsgId.CAL_WRITE_TABLE)
+    RESET = int(codec.MsgId.RESET)
+    proc, port = sim_spawn(fi_binary, nvm_path, {"ARLO_SIM_NVM_ROW_DELAY_MS": "20"})
+    try:
+        sock = sim_connect(proc, port)
+        buf = bytearray()
+        try:
+            do_hello(sock, buf, "sim-midcommit!!!")
+            burst = (codec.frame_encode(CAL, 2,
+                        codec.cal_write_table_encode(valid_cal_fields()))
+                     + codec.frame_encode(RESET, 3,
+                        codec.reset_encode(codec.ResetFields(magic=codec.RESET_MAGIC))))
+            sock.sendall(burst)  # both frames land while the commit blocks
+
+            replies = []
+            for _ in range(2):
+                fr = next_frame_of(sock, buf, {ACK, NACK}, 1.5)
+                if fr is None:
+                    break
+                replies.append(fr)
+            if len(replies) != 2:
+                fail(f"mid-commit RESET: expected 2 replies, got {len(replies)}")
+            if any(f.msg_id == NACK for f in replies):
+                fail("mid-commit RESET: a deferral was NACKed (must be deferred, "
+                     "never BUSY)")
+            elif len(replies) == 2:
+                a0, a1 = codec.ack_decode(replies[0].body), codec.ack_decode(replies[1].body)
+                if a0.ref_id != CAL or a0.ref_seq != 2:
+                    fail(f"mid-commit RESET: first ACK ref {a0.ref_id:#04x}/{a0.ref_seq} "
+                         f"!= {CAL:#04x}/2 (arrival order)")
+                if a1.ref_id != RESET or a1.ref_seq != 3:
+                    fail(f"mid-commit RESET: second ACK ref {a1.ref_id:#04x}/{a1.ref_seq} "
+                         f"!= {RESET:#04x}/3")
+            eof, _ = drain_until_eof(sock, buf, 3.0)
+            if not eof:
+                fail("mid-commit RESET: no reboot after both ACKs drained")
+                return
+            sock.close()
+            sock = sim_connect(proc, port)
+            buf = bytearray()
+            do_hello(sock, buf, "sim-midcommit2!!")  # the rebooted sim re-HELLOs
+        finally:
+            sock.close()
+    finally:
+        sim_kill(proc)
+
+
+def smoke_nvm_erase_wdt_feed(fi_binary: str, nvm_path: str) -> None:
+    """S18 (bead arlobot-5l1, ADR-0031): NVM_ERASE at worst-case row
+    timing — 64 rows × 20 ms ≈ 1.3 s ≫ the 200 ms sim WDT window. The
+    core's per-row feed hook (the sim ops table binds feed → wdt_feed) is
+    what keeps the watchdog quiet across the blocking erase: the erase
+    completes, the sim reboots cleanly, and the reconnected sim reports
+    zero masks — no wdt_reset latch, no erase fault."""
+    ACK = int(codec.MsgId.ACK)
+    ERASE = int(codec.MsgId.NVM_ERASE)
+    proc, port = sim_spawn(fi_binary, nvm_path, {"ARLO_SIM_NVM_ROW_DELAY_MS": "20"})
+    try:
+        sock = sim_connect(proc, port)
+        buf = bytearray()
+        try:
+            do_hello(sock, buf, "sim-s18-feed!!!!")
+            t0 = time.monotonic()
+            sock.sendall(codec.frame_encode(
+                ERASE, 2, codec.nvm_erase_encode(codec.NvmEraseFields(
+                    magic=codec.NVM_ERASE_MAGIC))))
+            if next_frame_of(sock, buf, {ACK}, 2.0) is None:
+                fail("S18 feed: no ACK for the erase")
+                return
+            # 64 rows × 20 ms injected latency ≈ 1.28 s, plus slack.
+            eof, extra = drain_until_eof(sock, buf, 6.0)
+            erase_s = time.monotonic() - t0
+            if not eof:
+                fail("S18 feed: link still open after the erase")
+                return
+            if erase_s < 0.5:
+                fail(f"S18 feed: erase took only {erase_s:.2f} s — the row-delay "
+                     "injection did not fire (the test would prove nothing)")
+            if any(f.msg_id == int(codec.MsgId.FAULT) for f in extra):
+                fail("S18 feed: a FAULT push arrived — the WDT fired mid-erase")
+            sock.close()
+            sock = sim_connect(proc, port)
+            buf = bytearray()
+            do_hello(sock, buf, "sim-s18-feed2!!!")
+            f = fault_masks(sock, buf, 3, "S18 feed")
+            if f is not None and (f.active_mask or f.latched_mask):
+                fail(f"S18 feed: masks {f.active_mask:#06x}/{f.latched_mask:#06x} "
+                     "not zero — the per-row feed failed to hold the WDT")
+            st = next_status(sock, buf, 2.0)
+            if st is not None and st.flags & int(codec.StatusFlag.FW_FAULT):
+                fail(f"S18 feed: STATUS fw_fault set: {st.flags:#06x}")
+        finally:
+            sock.close()
+    finally:
+        sim_kill(proc)
+
+
+def smoke_nvm_erase_unfed_control(fi_binary: str, nvm_path: str) -> None:
+    """S18 negative control (bead arlobot-5l1, ADR-0031): the same erase
+    at the same row timing, but ARLO_SIM_NVM_NO_FEED=1 gates the ops feed
+    hook off. The unfed 1.3 s erase must trip the 200 ms sim WDT: the
+    watchdog cause outranks the command cause, so the boot latches
+    wdt_reset (code 2 → mask bit 1) — proving the per-row feed hook, not
+    luck, is what holds the watchdog in the fed case."""
+    ACK = int(codec.MsgId.ACK)
+    ERASE = int(codec.MsgId.NVM_ERASE)
+    WDT_BIT = 0x02  # code 2 wdt_reset → mask bit 1
+    proc, port = sim_spawn(fi_binary, nvm_path, {
+        "ARLO_SIM_NVM_ROW_DELAY_MS": "20", "ARLO_SIM_NVM_NO_FEED": "1"})
+    try:
+        sock = sim_connect(proc, port)
+        buf = bytearray()
+        try:
+            do_hello(sock, buf, "sim-s18-nofed!!!")
+            sock.sendall(codec.frame_encode(
+                ERASE, 2, codec.nvm_erase_encode(codec.NvmEraseFields(
+                    magic=codec.NVM_ERASE_MAGIC))))
+            if next_frame_of(sock, buf, {ACK}, 2.0) is None:
+                fail("S18 unfed: no ACK (the ACK still precedes the erase)")
+                return
+            eof, extra = drain_until_eof(sock, buf, 6.0)
+            if not eof:
+                fail("S18 unfed: link still open after the erase")
+                return
+            faults = [codec.fault_decode(f.body) for f in extra
+                      if f.msg_id == int(codec.MsgId.FAULT)]
+            if not faults or not faults[0].latched_mask & WDT_BIT:
+                fail("S18 unfed: the unfed erase did not trip the WDT — the "
+                     "control case proves nothing")
+            sock.close()
+            sock = sim_connect(proc, port)
+            buf = bytearray()
+            do_hello(sock, buf, "sim-s18-nofed2!!")
+            f = fault_masks(sock, buf, 3, "S18 unfed")
+            if f is None:
+                return
+            if not f.latched_mask & WDT_BIT:
+                fail(f"S18 unfed: latched mask {f.latched_mask:#06x} lacks wdt_reset")
+            st = next_status(sock, buf, 2.0)
+            if st is not None and not st.flags & int(codec.StatusFlag.FW_FAULT):
+                fail(f"S18 unfed: STATUS fw_fault clear: {st.flags:#06x}")
+        finally:
+            sock.close()
+    finally:
+        sim_kill(proc)
+
+
 def smoke_enc_spike(binary: str, nvm_path: str) -> None:
     """S9 (bead arlobot-x85.7.3.2, E6-iii-b) — single encoder spike on the
     fi build: ARLO_SIM_ENC_SPIKE_* arms one +1000-count jump on the left
@@ -2545,6 +3096,12 @@ def main() -> int:
         smoke_loop_near_miss(fi_binary, str(Path(tmp) / "nvm7.bin"))
         smoke_loop_overrun(fi_binary, str(Path(tmp) / "nvm8.bin"))
         smoke_nvm_commit_latency(fi_binary, str(Path(tmp) / "nvm18.bin"))
+        smoke_reset_magic(binary, str(Path(tmp) / "nvm21.bin"))
+        smoke_nvm_erase(binary, str(Path(tmp) / "nvm22.bin"))
+        smoke_nvm_erase_fail(fi_binary, str(Path(tmp) / "nvm23.bin"))
+        smoke_reset_mid_commit(fi_binary, str(Path(tmp) / "nvm24.bin"))
+        smoke_nvm_erase_wdt_feed(fi_binary, str(Path(tmp) / "nvm25.bin"))
+        smoke_nvm_erase_unfed_control(fi_binary, str(Path(tmp) / "nvm26.bin"))
         smoke_enc_spike(fi_binary, str(Path(tmp) / "nvm9.bin"))
         smoke_enc_implausible_run(fi_binary, str(Path(tmp) / "nvm10.bin"))
         smoke_boot_hard_fault(fi_binary, str(Path(tmp) / "nvm11.bin"))

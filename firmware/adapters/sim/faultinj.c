@@ -327,41 +327,89 @@ void arlo_faultinj_loop_hook(void) {
 }
 
 /* ---- NVM commit-latency injection --------------------------------------
- * Env-armed per-row write delay (the model contract is in faultinj.h).
+ * Env-armed per-row latency and one-shot erase failure (the model
+ * contract is in faultinj.h).
  * The sim's nvm_file backend has no latency guarantee, so S17's
- * worst-case row timing (10 rows x 20 ms for a CAL commit) is modeled by
- * delaying every write_rows call: the blob core's commit loop is
+ * worst-case row timing (10 rows x 20 ms for a CAL commit) and S18's
+ * worst-case NVM_ERASE (64 rows x 20 ms) are modeled by delaying every
+ * row write and erase call: the blob core's commit and erase loops are
  * row-granular, so one delay per call is one delay per row. Stays armed
  * for the process lifetime (every commit is delayed, not just the next
  * one); the smoke case drives exactly one commit. */
 
 static uint32_t g_nvm_row_delay_ms; /* 0 = injection disabled (never armed) */
-static int g_nvm_env_checked;       /* the hook self-arms from env once per process */
+/* One-shot erase-failure row (T18 model): row index whose next single-row
+ * erase fails exactly once; FI_ROW_NONE = not armed. */
+#define FI_NVM_ROW_NONE 0xFFFFU
+/* Row geometry mirror (ports/nvm.h NVM_ROW_SIZE): faultinj builds without
+ * the ports include path, and 16 B rows are the frozen v0 geometry. */
+#define FI_NVM_ROW_BYTES 16U
+static uint16_t g_nvm_erase_fail_row = FI_NVM_ROW_NONE;
+static int g_nvm_no_feed;     /* 1 = ops feed hook is a no-op (S18 control) */
+static int g_nvm_env_checked; /* the hooks self-arm from env once per process */
 
 static void nvm_arm_from_env(void) {
-    const char *env = getenv("ARLO_SIM_NVM_ROW_DELAY_MS");
+    const char *env;
     unsigned long v = 0;
 
-    if (env == NULL || env[0] == '\0') {
-        return;
+    env = getenv("ARLO_SIM_NVM_ROW_DELAY_MS");
+    if (env != NULL && env[0] != '\0' &&
+        fi_parse_env("ARLO_SIM_NVM_ROW_DELAY_MS", env, 1UL, 50UL, &v)) {
+        g_nvm_row_delay_ms = (uint32_t)v;
+        fprintf(stderr,
+                "arlobot_sim: nvm-latency injection armed — every row write/erase delayed "
+                "by %lu ms\n",
+                v);
     }
-    if (!fi_parse_env("ARLO_SIM_NVM_ROW_DELAY_MS", env, 1UL, 50UL, &v)) {
-        return;
+    v = 0;
+    env = getenv("ARLO_SIM_NVM_ERASE_FAIL_ROW");
+    if (env != NULL && env[0] != '\0' &&
+        fi_parse_env("ARLO_SIM_NVM_ERASE_FAIL_ROW", env, 0UL, 63UL, &v)) {
+        g_nvm_erase_fail_row = (uint16_t)v;
+        fprintf(stderr, "arlobot_sim: nvm-erase-fail injection armed — row %lu fails once\n", v);
     }
-    g_nvm_row_delay_ms = (uint32_t)v;
-    fprintf(stderr,
-            "arlobot_sim: nvm-latency injection armed — every write_rows delayed by %lu ms\n", v);
+    v = 0;
+    env = getenv("ARLO_SIM_NVM_NO_FEED");
+    if (env != NULL && env[0] != '\0' && fi_parse_env("ARLO_SIM_NVM_NO_FEED", env, 1UL, 1UL, &v)) {
+        g_nvm_no_feed = 1;
+        fprintf(stderr, "arlobot_sim: nvm no-feed gate armed — the ops feed hook is a no-op\n");
+    }
 }
 
-void arlo_faultinj_nvm_hook(void) {
+static void nvm_arm_once(void) {
     if (!g_nvm_env_checked) {
         g_nvm_env_checked = 1;
         nvm_arm_from_env();
     }
-    if (g_nvm_row_delay_ms == 0u) {
-        return;
+}
+
+static void nvm_row_delay(void) {
+    if (g_nvm_row_delay_ms != 0u) {
+        lb_busy_wait(g_nvm_row_delay_ms);
     }
-    lb_busy_wait(g_nvm_row_delay_ms);
+}
+
+void arlo_faultinj_nvm_hook(void) {
+    nvm_arm_once();
+    nvm_row_delay();
+}
+
+int arlo_faultinj_nvm_erase_hook(uint16_t off, uint16_t n_rows) {
+    nvm_arm_once();
+    nvm_row_delay(); /* the row-latency knob delays erase rows too (S18) */
+    if (g_nvm_erase_fail_row != FI_NVM_ROW_NONE && n_rows == 1U &&
+        off == (uint16_t)(g_nvm_erase_fail_row * FI_NVM_ROW_BYTES)) {
+        unsigned row = g_nvm_erase_fail_row;
+        g_nvm_erase_fail_row = FI_NVM_ROW_NONE; /* one-shot: transient failure */
+        fprintf(stderr, "arlobot_sim: nvm-erase-fail injection firing on row %u\n", row);
+        return 1;
+    }
+    return 0;
+}
+
+int arlo_faultinj_nvm_no_feed(void) {
+    nvm_arm_once();
+    return g_nvm_no_feed;
 }
 
 /* ---- encoder-spike injection ------------------------------------------

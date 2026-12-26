@@ -66,6 +66,9 @@ static const uint8_t *g_plant_payload; /* CFG_PAYLOAD_ROWS rows for C */
 static int g_fail_read_off = -1;       /* D1/D2: one-shot read failure at this
                                         * medium offset (header or payload row) */
 static unsigned g_write_calls;         /* total write_rows calls observed (D1/D2) */
+static unsigned g_feed_calls;          /* ops feed hook calls observed (ADR-0031) */
+static int g_fail_erase_row = -1;      /* one-shot: the single-row erase of this
+                                        * row fails once (T18 transient model) */
 
 /* Plant helpers are defined with the medium helpers below. */
 static void plant_bad_slot(uint16_t off);
@@ -87,6 +90,8 @@ static void rig_reset(void) {
     g_plant_payload = NULL;
     g_fail_read_off = -1;
     g_write_calls = 0;
+    g_feed_calls = 0;
+    g_fail_erase_row = -1;
 }
 
 /* Forward: the CFG_* frame dispatcher replica (message-level contract,
@@ -186,10 +191,21 @@ static bool rig_erase(void *user, uint16_t off, uint16_t n_rows) {
     if (g_dead) {
         return false;
     }
+    if (g_fail_erase_row >= 0 && n_rows == 1U && (int)(off / ROW_BYTES) == g_fail_erase_row) {
+        g_fail_erase_row = -1; /* one-shot: this row's erase fails once (transient) */
+        return false;
+    }
     return nvm_file_erase_rows(&g_f, off, n_rows);
 }
 
-static const arlo_nvm_ops_t k_ops = {rig_read, rig_write, rig_erase, NULL};
+/* ADR-0031 feed hook: counts the core's per-row feeds so the tests can
+ * pin the exact feed schedule (one per completed row, none on failure). */
+static void rig_feed(void *user) {
+    (void)user;
+    g_feed_calls++;
+}
+
+static const arlo_nvm_ops_t k_ops = {rig_read, rig_write, rig_erase, rig_feed, NULL};
 
 /* Boot a fresh core view over the currently open backing file. */
 static void boot_core(void) {
@@ -1103,6 +1119,65 @@ void test_t13_erase_all(void) {
     TEST_ASSERT_FALSE(arlo_nvm_nvm_error(&g_nvm));
 }
 
+/* ---- ADR-0031: core-owned per-row WDT feed hook --------------------------
+ * The core owns the row loops, so it owns the feed schedule: exactly one
+ * feed per successfully completed row (erase or commit), none after a
+ * failed row, and a NULL feed must degrade to "never" without breaking
+ * any operation. */
+
+/* S18 budget: erase_all walks all 64 rows one row per call, feeding
+ * after each — 64 feeds, and the operation still wipes 0x0000..0x03FF. */
+void test_feed_hook_erase_all_rows(void) {
+    arlo_config_t cfg;
+    boot_core();
+    config_variant(&cfg, ARLO_CFG_KIN_CPR, 0.5f);
+    TEST_ASSERT_EQUAL_INT(ARLO_NVM_COMMIT_OK, arlo_nvm_commit_config(&g_nvm, &cfg));
+    g_feed_calls = 0U; /* count only the erase */
+    TEST_ASSERT_TRUE(arlo_nvm_erase_all(&g_nvm));
+    TEST_ASSERT_EQUAL_UINT_MESSAGE(64U, g_feed_calls, "one feed per erase row");
+}
+
+/* One feed per row write of a commit: config = header + 5 payload rows
+ * (76 B payload), cal = header + 9 payload rows (134 B payload). */
+void test_feed_hook_commit_rows(void) {
+    arlo_config_t cfg;
+    uint8_t cal[ARLO_NVM_CAL_PAYLOAD];
+    boot_core();
+    config_variant(&cfg, ARLO_CFG_KIN_CPR, 0.5f);
+    g_feed_calls = 0U;
+    TEST_ASSERT_EQUAL_INT(ARLO_NVM_COMMIT_OK, arlo_nvm_commit_config(&g_nvm, &cfg));
+    TEST_ASSERT_EQUAL_UINT_MESSAGE(6U, g_feed_calls, "config commit: 6 row writes");
+    g_feed_calls = 0U;
+    make_cal_body(cal);
+    TEST_ASSERT_EQUAL_INT(ARLO_NVM_COMMIT_OK, arlo_nvm_commit_cal(&g_nvm, cal, sizeof cal));
+    TEST_ASSERT_EQUAL_UINT_MESSAGE(10U, g_feed_calls, "cal commit: 10 row writes");
+}
+
+/* A failed erase row aborts the loop with no feed for that row (the
+ * failure path exits immediately — feeds count only completed rows). */
+void test_feed_hook_failed_row_no_feed(void) {
+    boot_core();
+    g_fail_erase_row = 10; /* row 10 fails once: rows 0..9 fed, row 10 not */
+    TEST_ASSERT_FALSE(arlo_nvm_erase_all(&g_nvm));
+    TEST_ASSERT_EQUAL_UINT_MESSAGE(10U, g_feed_calls, "no feed after the failed row");
+}
+
+/* NULL feed (an adapter with no WDT binding): every operation still
+ * works — the hook is optional (nvmcore.h). */
+void test_feed_hook_null_ops_ok(void) {
+    arlo_config_t cfg;
+    uint8_t cal[ARLO_NVM_CAL_PAYLOAD];
+    arlo_nvm_ops_t ops = k_ops;
+    ops.feed = NULL;
+    arlo_nvm_init(&g_nvm, &ops);
+    config_variant(&cfg, ARLO_CFG_KIN_CPR, 0.5f);
+    make_cal_body(cal);
+    TEST_ASSERT_EQUAL_INT(ARLO_NVM_COMMIT_OK, arlo_nvm_commit_config(&g_nvm, &cfg));
+    TEST_ASSERT_EQUAL_INT(ARLO_NVM_COMMIT_OK, arlo_nvm_commit_cal(&g_nvm, cal, sizeof cal));
+    TEST_ASSERT_TRUE(arlo_nvm_erase_all(&g_nvm));
+    TEST_ASSERT_EQUAL_INT(ARLO_NVM_BLOB_FACTORY, arlo_nvm_blob_state(&g_nvm, ARLO_NVM_BLOB_CONFIG));
+}
+
 /* T15: sim file policy (§9): missing → created 0x00-filled; wrong size →
  * refuse start, file untouched; exact 2048 B used as-is. */
 void test_t15_file_policy(void) {
@@ -1479,7 +1554,8 @@ static bool flash_erase_rows(void *user, uint16_t off, uint16_t n_rows) {
     return true;
 }
 
-static const arlo_nvm_ops_t k_flash_ops = {flash_read, flash_write_rows, flash_erase_rows, NULL};
+static const arlo_nvm_ops_t k_flash_ops = {flash_read, flash_write_rows, flash_erase_rows, NULL,
+                                           NULL};
 
 void test_erase_aware_flash_contract(void) {
     arlo_config_t cfg, v3;
@@ -1545,6 +1621,10 @@ int main(void) {
     RUN_CASE(test_cfg_save_load_magic_gate);
     RUN_CASE(test_t12_cfg_load_matrix_on_wire);
     RUN_CASE(test_t13_erase_all);
+    RUN_CASE(test_feed_hook_erase_all_rows);
+    RUN_CASE(test_feed_hook_commit_rows);
+    RUN_CASE(test_feed_hook_failed_row_no_feed);
+    RUN_CASE(test_feed_hook_null_ops_ok);
     RUN_CASE(test_t15_file_policy);
     RUN_CASE(test_t17_out_of_bounds_values_invalid);
     RUN_CASE(test_a_noop_write_stale_valid_rejected);

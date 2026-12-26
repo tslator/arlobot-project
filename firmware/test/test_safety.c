@@ -144,7 +144,7 @@ static bool fnvm_erase_rows(void *user, uint16_t off, uint16_t n_rows) {
     return true;
 }
 
-static const arlo_nvm_ops_t k_fake_ops = {fnvm_read, fnvm_write_rows, fnvm_erase_rows, NULL};
+static const arlo_nvm_ops_t k_fake_ops = {fnvm_read, fnvm_write_rows, fnvm_erase_rows, NULL, NULL};
 
 static void fnvm_reset(void) {
     memset(&fnvm, 0, sizeof fnvm);
@@ -626,9 +626,11 @@ void test_erase_window_resume_guaranteed(void) {
 
     assert_resume_gap_absorbed(1);
 
-    /* Erase failure: aborts on its first row (the medium's 2nd row op
-     * overall), still resumes (no leak). */
-    fnvm.fail_at_op = 2;
+    /* Erase failure: aborts mid-erase (the medium fails on the 40th row
+     * of this window — the erase loop is row-granular since ADR-0031, so
+     * a mid-loop failure is the realistic shape), still resumes (no leak)
+     * and the ~780 ms gap is absorbed like the success window's. */
+    fnvm.fail_at_op = (int)fnvm.row_ops + 40;
     TEST_ASSERT_FALSE(erase_all_in_window());
     TEST_ASSERT_EQUAL_UINT(0U, saf.suspended);
     assert_resume_gap_absorbed(2); /* the failed window's gap is absorbed too */
