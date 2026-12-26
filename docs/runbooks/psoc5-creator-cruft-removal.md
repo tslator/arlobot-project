@@ -1,30 +1,51 @@
-# Runbook — Strip USBUART-sample cruft from `firmware.cydsn` (Creator session)
+# Runbook — PSoC 5LP Creator session: remove SCB UART cruft + verify USBUART class artifacts
 
 Bead: `arlobot-ah9` (human-gated per D11 — no Windows/Creator in the agent
 environment). Audit basis: [omh-psoc5-cruft-audit.md](../reports/omh-psoc5-cruft-audit.md).
 Design basis: [psoc5-adapter-mapping](../design/psoc5-adapter-mapping.md),
 [mcu-firmware §4.1](../design/mcu-firmware.md).
 
-**What this session achieves:** the imported Creator project descends from the
-Cypress USBUART demo. Two pieces of that lineage must go:
+**Session status (2026-12-26): EXECUTED.** The maintainer ran the session
+on a separate Windows machine; build and flash succeeded, and the changes
+landed as commit `972515f` (`.cyprj`/`.cysch` UART component removed,
+`ARLO_SINCOS_BENCH` → 0). One deviation from V2: `.cydwr` still carries an
+orphan `UART_IntClock` clock group (inert — build and flash passed); a
+follow-up bead tracks removing it via the Creator Clock List on the next
+session. This runbook remains the authoritative procedure for that
+follow-up and any re-run.
 
-1. The USBUART component's unused USB classes — **Audio, MSC, MIDI, HID** —
-   which generate `USBUART_audio.*`, `USBUART_msc.*`, `USBUART_midi.*`,
-   `USBUART_hid.*`. Only **CDC** (virtual COM port) is used (F2 host link).
-2. The demo's SCB **UART** component (debug terminal, never called in this
-   design): `UART.*`, `UART_BOOT.c`, `UART_INT.c`, `UART_PM.c`, `UART_IntClock.*`.
+## Scope — what this session does and does not do
 
-Two cleanups ride along: disable the closed a4r benchmark stub in `main.c`,
-and resolve the orphaned `adapters/psoc_main.c`.
+**Does:**
 
-**What must NOT change:** USBUART CDC itself, the `EEPROM` component,
-`Left/Right_QuadDec` + encoder pins + `Encoder_Clock`, `Left/Right_HB25_PWM`
-+ enable pins + `PWM_Clock`, and all system files. These are the F2 adapter
-components.
+1. **Delete the demo SCB `UART` component** (the USBUART-sample debug
+   terminal, never called in this design). This removes `UART.*`,
+   `UART_BOOT.c`, `UART_INT.c`, `UART_PM.c`, and the `UART_IntClock` clock.
+2. **Verify** the USBUART class artifacts (`USBUART_audio/msc/midi/hid.*`)
+   are in their inert state (see below) and record the evidence.
+3. Disable the closed a4r benchmark stub in `main.c`
+   (`ARLO_SINCOS_BENCH` → `0`).
+4. Confirm the retired `adapters/psoc_main.c` placeholder stays deleted (see §7).
 
-Target device: **CY8C5888LTI-LP097**. Tool: **PSoC Creator 4.4** (project last
-saved with 4.4.0.80). No target hardware is required — this is a build-only
-session.
+**Does not — and cannot — remove the USBUART class files.** The USBUART
+component always generates all four class source pairs; component
+configuration cannot suppress them (maintainer finding, 2026-12-26,
+re-verified against the generated tree). They are inert:
+
+| Class file pair | Guard macro in `USBUART.h` | Effect |
+|---|---|---|
+| `USBUART_audio.*` | `USBUART_ENABLE_AUDIO_CLASS` — **not defined** | body compiles to nothing |
+| `USBUART_msc.*` | `USBUART_ENABLE_MSC_CLASS (0u)` | not compiled |
+| `USBUART_midi.*` | `USBUART_ENABLE_MIDI_CLASS (0u)` | not compiled |
+| `USBUART_hid.*` | `USBUART_ENABLE_HID_CLASS` — **defined (empty)** | **compiles**; link map shows zero HID symbols today. **Watch item:** re-check the map after F2 links the CDC adapter — the class dispatcher could pull HID code in. |
+
+**Must NOT change:** USBUART itself, `EEPROM`, `Left/Right_QuadDec` +
+encoder pins + `Encoder_Clock`, `Left/Right_HB25_PWM` + enable pins +
+`PWM_Clock`, all system files. These are the F2 adapter components.
+
+Target device: **CY8C5888LTI-LP097**. Tool: **PSoC Creator 4.4** (project
+last saved with 4.4.0.80). Flash step needs a board + programmer
+(KitProg/MiniProg3, SWD).
 
 ---
 
@@ -32,154 +53,168 @@ session.
 
 - **Never hand-edit `firmware.cyprj`, `TopDesign.cysch`, or `firmware.cydwr`
   in a text editor.** They are Creator-serialized (`.cysch` is binary; the
-  `.cyprj` header forbids hand edits). All changes happen through the Creator
-  GUI so the three files stay mutually consistent.
+  `.cyprj` header forbids hand edits). All project changes go through the
+  Creator GUI so the three files stay mutually consistent.
 - **Never delete files under `Generated_Source/`, `codegentemp/`, `CortexM3/`,
-  or `Export/` by hand.** They are regenerated output and are gitignored;
-  hand-deletion changes nothing durable and can desynchronize the build.
+  or `Export/` by hand.** Regenerated output, gitignored; hand-deletion
+  changes nothing durable and can desynchronize the build.
 - **Do not commit `Generated_Source/` or build intermediates.** They are
   gitignored; do not `git add -f` them.
-- Touch **only** the two components named above. If Creator warns about
-  anything else, stop and record the warning in the session notes rather than
-  clicking through.
+- Touch **only** the `UART` component. If Creator warns about anything else,
+  stop and record the warning in the session notes rather than clicking
+  through.
 
 ## Prerequisites
 
-- [ ] Windows machine with **PSoC Creator 4.4** installed (4.4.0.80 or newer
-      4.4 patch; PSoC 5LP device pack included).
-- [ ] Git for Windows; a fresh clone (or `git pull`) of the arlobot repo.
-- [ ] A dedicated branch, e.g. `git switch -c arlobot-ah9-psoc5-cruft`.
-- [ ] No firmware flashing or board needed.
+- [ ] Windows machine with **PSoC Creator 4.4** (4.4.0.80 or newer 4.4 patch).
+- [ ] Git for Windows; fresh clone or `git pull` of the arlobot repo.
+- [ ] Dedicated branch: `git switch -c arlobot-ah9-psoc5-cruft`.
+- [ ] For the flash step: CY8C5888LTI-LP097 board + SWD programmer + USB cable.
 
 ## Session steps
 
 ### 1. Baseline snapshot
 
-1. Open `firmware/adapters/psoc5/arlobot.cywrk` in Creator (double-click in
-   Explorer). Accept any "convert/upgrade" prompts only if Creator states the
-   project format is older than 4.4 — it should not prompt.
-2. Confirm the baseline state before touching anything:
-   - **TopDesign.cysch** shows components: `USBUART`, `UART`, `EEPROM`,
-     `Left_QuadDec`, `Right_QuadDec`, `Left_HB25_PWM`, `Right_HB25_PWM`,
-     enable pins, encoder pins, clocks.
-   - **Solution Explorer → Source Files** lists `..\..\..\core\*`,
-     `..\..\..\gen\arlobot_codec.c`, `..\..\..\ports\*.h`, and `main.c`.
-3. Baseline build: **Build → Clean “firmware"**, then **Build → Build firmware**
-   (F7). Record in the session notes: error count (must be 0) and the full
-   warning list (this is the comparison baseline — the post-change build must
-   add no new warnings).
-4. Baseline cruft presence (PowerShell, from `firmware/adapters/psoc5`):
+1. Open `firmware/adapters/psoc5/arlobot.cywrk` in Creator. Do not accept
+   any project-format conversion prompts (project is already 4.4).
+2. Confirm baseline state:
+   - **TopDesign.cysch** shows: `USBUART`, `UART`, `EEPROM`,
+     `Left/Right_QuadDec`, `Left/Right_HB25_PWM`, enable + encoder pins.
+   - **Solution Explorer → Source Files**: `..\..\..\core\*`,
+     `..\..\..\gen\arlobot_codec.c`, `..\..\..\ports\*.h`, `main.c`.
+3. Baseline build: **Build → Clean "firmware"**, then **Build → Build
+   firmware** (F7). Record error count (0) and the full warning list —
+   the post-change build must add no new warnings.
+4. Baseline UART-cruft presence (PowerShell, from `firmware/adapters/psoc5`):
 
    ```powershell
    Get-ChildItem firmware.cydsn\Generated_Source\PSoC5 |
-     Where-Object { $_.Name -match 'audio|msc|midi|hid|^UART' } |
+     Where-Object { $_.Name -match '^UART' } |
      Select-Object -ExpandProperty Name
    ```
 
-   Expect ~12 files: `USBUART_audio.c/.h`, `USBUART_msc.c/.h`,
-   `USBUART_midi.c/.h`, `USBUART_hid.c/.h`, `UART.c/.h`, `UART_BOOT.c`,
-   `UART_INT.c`, `UART_PM.c`, `UART_IntClock.c/.h`. If this list is empty,
-   the cruft was already removed — stop and reconcile with the bead before
-   proceeding.
+   Expect: `UART.c`, `UART.h`, `UART_BOOT.c`, `UART_INT.c`, `UART_PM.c`,
+   `UART_IntClock.c`, `UART_IntClock.h`. Empty result = already removed;
+   stop and reconcile with the bead before proceeding.
+5. Record the USBUART class macro state — open
+   `firmware.cydsn\Generated_Source\PSoC5\USBUART.h` and note the "Initial
+   Parameter Constants" block:
 
-### 2. Reconfigure USBUART to CDC-only
+   ```powershell
+   Select-String -Path firmware.cydsn\Generated_Source\PSoC5\USBUART.h `
+     -Pattern 'ENABLE_(AUDIO|MSC|MIDI|HID)_CLASS'
+   ```
 
-1. In **TopDesign.cysch**, double-click the **USBUART** component to open the
-   Component dialog. If it opens read-only, first right-click the component →
-   **Unlock** (Creator sometimes locks imported components).
-2. Go to the **Classes** tab (the tab listing USB class interfaces with
-   checkboxes). Uncheck **Audio**, **MSC**, **MIDI**, and **HID**. Leave
-   **CDC** checked. Leave **Vendor** as found (it is part of the base driver,
-   not a demo class).
-3. Check the **USB Settings** / **Device Description** tab still shows CDC
-   endpoint buffers (TX/RX sizes as found — do not change them in this
-   session).
-4. Click **OK**. Creator marks the project dirty and schedules regeneration.
+   Expected: `MIDI (0u)`, `MSC (0u)`, `HID` defined-empty, `AUDIO` absent.
+   If a class macro is *enabled* differently from this, stop and record it.
 
-### 3. Delete the SCB UART component
+### 2. Delete the SCB UART component
 
 1. In **TopDesign.cysch**, single-click the **UART** component and press
-   **Delete** (or right-click → **Delete**). Confirm the prompt.
-2. Open **Clock Finder / Clock List** (Tools menu or the clock icon) and
-   confirm `UART_IntClock` is gone from the UDB/derived clock list. If an
-   orphan `UART_IntClock` remains, delete it there.
-3. Open **Pin Editor** (TopDesign → Pin Editor) and note any pin that was
-   assigned to the UART SCB; it should now show as free/unassigned. Do not
-   reassign pins in this session.
+   **Delete** (or right-click → **Delete**). Confirm the prompt. If the
+   component is locked: right-click → **Unlock** first.
+2. Open the **Clock List / Clock Finder** and confirm `UART_IntClock` is
+   gone from the UDB/derived clocks. If an orphan remains, delete it there.
+3. Open **TopDesign → Pin Editor**: the SCB UART's pins should now show
+   unassigned. Do not reassign any pins in this session.
 
-### 4. Regenerate and rebuild
+### 3. Regenerate and rebuild
 
-1. **Build → Clean “firmware”**.
-2. **Build → Build firmware** (F7). Creator regenerates
-   `Generated_Source/PSoC5` from the edited `.cysch`.
-3. Build result must be **0 errors** and **no new warnings** versus the
-   §1.3 baseline. (The core/gen sources compile in this build — any error
-   there means the project was disturbed beyond the two components; stop and
-   roll back.)
+1. **Build → Clean "firmware"**, then **Build → Build firmware**.
+2. Result: **0 errors**, no new warnings vs §1.3. (The `core`/`gen` sources
+   compile in this build — an error there means the project was disturbed
+   beyond the UART component; roll back.)
 
-### 5. Verify the cruft is gone
+### 4. Verify
 
-1. Re-run the §1.4 PowerShell check. **Expected result: empty.**
-2. Open `Generated_Source/PSoC5/project.h` and confirm no `#include` lines
-   reference `UART.h`, `UART_BOOT.h`, `USBUART_audio.h`, `USBUART_msc.h`,
-   `USBUART_midi.h`, or `USBUART_hid.h`.
-3. Confirm the F2 components' generated files are still present:
-   `USBUART_cdc.c`, `EEPROM.c`, `cy_em_eeprom.c`, `Left_QuadDec.c`,
-   `Right_QuadDec.c`, `Left_HB25_PWM.c`, `Right_HB25_PWM.c`, `PWM_Clock.c`,
-   `Encoder_Clock.c`.
+1. UART files gone:
+
+   ```powershell
+   Get-ChildItem firmware.cydsn\Generated_Source\PSoC5 |
+     Where-Object { $_.Name -match '^UART' }
+   ```
+
+   **Expected: empty.**
+2. Class files still present — **this is expected and correct** (they
+   cannot be suppressed):
+
+   ```powershell
+   Get-ChildItem firmware.cydsn\Generated_Source\PSoC5 |
+     Where-Object { $_.Name -match 'USBUART_(audio|msc|midi|hid)' } |
+     Select-Object -ExpandProperty Name
+   ```
+
+   Expect the 8 `USBUART_{audio,msc,midi,hid}.{c,h}` files.
+3. Nothing class-related or UART-related is linked — check the linker map:
+
+   ```powershell
+   Select-String -Path firmware.cydsn\CortexM3\ARM_GCC_541\Debug\firmware.map `
+     -Pattern 'USBUART_(audio|msc|midi|hid)|UART_BOOT|UART_INT|UART_PM|UART_IntClock'
+   ```
+
+   **Expected: no matches.** (Reference: the pre-change map in the main
+   checkout already shows zero class symbols; the current stub build links
+   no USBUART code at all.)
+4. `Generated_Source/PSoC5/project.h` contains no `#include` of `UART.h` or
+   the class headers.
+5. F2 components intact: `USBUART_cdc.c`, `EEPROM.c`, `cy_em_eeprom.c`,
+   `Left_QuadDec.c`, `Right_QuadDec.c`, `Left_HB25_PWM.c`,
+   `Right_HB25_PWM.c`, `PWM_Clock.c`, `Encoder_Clock.c` all present.
+
+### 5. Flash smoke test (with board attached)
+
+1. **Debug → program** (F5/Program) to flash the Debug image to the
+   CY8C5888LTI-LP097.
+2. Confirm: programming completes without errors; board boots (with
+   `ARLO_SINCOS_BENCH` still 1 at this point, the a4r bench runs at startup —
+   live-watch `arlo_bench` in the debugger and confirm
+   `arlo_bench.ready == 0xA4B7C0DE`, per the a4r report).
+3. If step 2 passes, proceed to §6 to disable the bench, rebuild, and
+   re-flash once more.
 
 ### 6. Disable the a4r benchmark stub in `main.c`
 
-In `firmware.cydsn/main.c`, change:
+In `firmware.cydsn/main.c`, change `#define ARLO_SINCOS_BENCH 1` to `0`.
+The a4r measurement is closed and reported
+([a4r-sincos-psoc5-timing.md](../reports/a4r-sincos-psoc5-timing.md)); the
+harness files under `adapters/` stay for reproducibility. `main.c` is
+ordinary source — a plain text edit is fine here.
 
-```c
-#define ARLO_SINCOS_BENCH 1
-```
+### 7. `adapters/psoc_main.c` — resolved (deleted)
 
-to `0`. (The a4r measurement is closed and reported in
-[a4r-sincos-psoc5-timing.md](../reports/a4r-sincos-psoc5-timing.md); the
-harness files under `adapters/` stay for reproducibility.) This is a plain
-text edit — `main.c` is ordinary source, not Creator-serialized.
+This placeholder was a fossil of the retired sync-pipeline design and was
+never in the Creator source set. Decision (maintainer, 2026-12-26):
+**deleted** outright. `firmware.cydsn/main.c` is the boot translation
+unit: F2 includes `app.h` there (it is on the include path), binds the
+`adapters/` port adapters, and drives `arlo_app_init`/`arlo_app_step`
+like the sim's `adapters/sim/main.c` reference shell. Nothing to do in
+this session beyond confirming the file is gone.
 
-### 7. Resolve the orphaned `adapters/psoc_main.c`
+### 8. Final build + diff review
 
-`adapters/psoc_main.c` is not in the Creator source set and its header
-comment still describes the retired sync-manifest flow. Pick **one**:
-
-- **Option A (preferred, minimal):** keep the file for F2, and edit only its
-  stale header comment to describe the direct-path build model (see
-  `firmware/adapters/psoc5/README.md`). No Creator change. F2 adopts it as
-  the boot translation unit in its own bead.
-- **Option B:** delete the file and note the deletion in the commit message.
-
-Do **not** wire `psoc_main.c` into the project in this session — two `main()`
-definitions would break the build, and the boot-table work is F2 scope.
-
-### 8. Final build and diff review
-
-1. **Build → Clean**, **Build → Build**: 0 errors, warnings ≤ baseline.
-2. Close Creator (save all when prompted).
-3. `git status` — the expected changed-file set is:
+1. **Clean** + **Build**: 0 errors, warnings ≤ baseline. Re-flash if you
+   want the shipped image to be the bench-off build.
+2. Close Creator (save all).
+3. `git status` — expected changed-file set:
    - `firmware.cydsn/TopDesign/TopDesign.cysch`
    - `firmware.cydsn/firmware.cydwr`
    - `firmware.cydsn/firmware.cyprj`
    - `firmware.cydsn/main.c`
-   - `adapters/psoc_main.c` (Option A edit or deletion) — optional
-   - possibly `firmware.cydsn/firmware.cycdx` or `.cyfit` if Creator
-     re-stamped them — include them if changed.
-   Anything else (especially anything under `Generated_Source/`) means the
-   gitignore was bypassed — unstage it.
+   - `adapters/psoc_main.c` deletion (already landed separately) — optional
+   - possibly `firmware.cydsn/firmware.cycdx` / `.cyfit` if re-stamped
+   Anything under `Generated_Source/` in the status means the gitignore was
+   bypassed — unstage it.
 
 ### 9. Commit and hand back
 
 ```bash
 git add firmware/adapters/psoc5
-git commit -m "chore(psoc5): strip USBUART demo cruft (audio/msc/midi/hid classes, SCB UART) (arlobot-ah9)"
+git commit -m "chore(psoc5): remove demo SCB UART component; verify USBUART class artifacts inert (arlobot-ah9)"
 git push
 ```
 
-Then, from any environment: `bd close arlobot-ah9 --reason "<session date,
-verification evidence>"` and mark §2 of the audit report done.
+Then: `bd close arlobot-ah9 --reason "<session date + V1–V10 evidence>"`
+and mark §2 of the audit report done.
 
 ### 10. Rollback (if anything fails)
 
@@ -187,9 +222,9 @@ verification evidence>"` and mark §2 of the audit report done.
 git restore firmware/adapters/psoc5
 ```
 
-then reopen the workspace, **Clean**, **Build**, and confirm the §1.4 baseline
-list returns. No other cleanup is needed because generated trees are
-gitignored and regenerable.
+Reopen the workspace, **Clean**, **Build**, and confirm the §1.4 baseline
+UART list returns. No other cleanup needed — generated trees are gitignored
+and regenerable.
 
 ---
 
@@ -197,30 +232,38 @@ gitignored and regenerable.
 
 | # | Criterion | How checked |
 |---|---|---|
-| V1 | No cruft files regenerate | §5.1 PowerShell filter returns empty after clean rebuild |
-| V2 | `project.h` references no removed headers | §5.2 manual read |
-| V3 | F2 components intact | §5.3 file presence check |
-| V4 | Clean build, 0 errors, no new warnings vs baseline | Creator build output vs §1.3 |
-| V5 | USBUART component shows CDC-only classes | Component dialog screenshot or notes |
-| V6 | UART component and `UART_IntClock` absent | TopDesign + Clock List inspection |
-| V7 | `ARLO_SINCOS_BENCH` is 0 in `main.c` | text search |
-| V8 | `psoc_main.c` adopted or deleted, no stale sync-manifest claim | file content |
-| V9 | Commit contains only the expected tracked files | `git show --stat` |
-| V10 | Linux-side gate still green after pull | `tools/ci.sh` (Creator output is gitignored, so this mainly guards the `main.c`/`psoc_main.c` edits) |
+| V1 | `UART.*`, `UART_BOOT/INT/PM`, `UART_IntClock.*` gone after clean rebuild | §4.1 filter empty |
+| V2 | `UART_IntClock` absent from Clock List; UART pins unassigned | §2.2–2.3 |
+| V3 | USBUART class files present (expected) with inert macro state: Audio undefined, MSC `(0u)`, MIDI `(0u)`; HID state recorded | §1.5 + §4.2 |
+| V4 | Link map contains no `USBUART_(audio\|msc\|midi\|hid)` / `UART_*` symbols | §4.3 |
+| V5 | `project.h` references no removed headers | §4.4 |
+| V6 | F2 component files intact | §4.5 |
+| V7 | Clean build: 0 errors, no new warnings vs baseline | §3.2 |
+| V8 | Flash succeeds; board boots (bench readback OK while bench still on) | §5 |
+| V9 | `ARLO_SINCOS_BENCH` is 0 in `main.c`; `psoc_main.c` stays deleted | §6–§7 |
+| V10 | Commit contains only the expected tracked files; Linux-side `tools/ci.sh` green after pull | §8.3, §9 |
+
+**Standing watch item (not a gate for this session):** after F2 links the
+CDC adapter, re-run the V4 map check — `USBUART_ENABLE_HID_CLASS` is
+defined, so HID code compiles and could be pulled in by the class
+dispatcher once USBUART symbols are referenced.
 
 ## Session checklist
 
-- [ ] Branch created; Creator 4.4 opened `arlobot.cywrk` without conversion prompts
+- [ ] Branch created; Creator 4.4 opened `arlobot.cywrk` with no conversion prompts
 - [ ] Baseline build: 0 errors; warning list recorded
-- [ ] Baseline cruft list captured (~12 files)
-- [ ] USBUART: Audio/MSC/MIDI/HID unchecked, CDC kept
-- [ ] UART SCB component deleted; `UART_IntClock` gone from Clock List
+- [ ] Baseline UART file list captured (7 files)
+- [ ] USBUART class macro state recorded (Audio absent, MSC/MIDI `(0u)`, HID defined-empty)
+- [ ] UART SCB component deleted; `UART_IntClock` gone from Clock List; pins free
 - [ ] Clean + rebuild: 0 errors, no new warnings
-- [ ] Cruft file filter returns empty
+- [ ] `^UART` file filter returns empty
+- [ ] Class files present (8) — expected, not deleted
+- [ ] Link map: no class / UART symbols
 - [ ] `project.h` clean of removed headers
 - [ ] F2 component files present (CDC, EEPROM, QuadDec ×2, PWM ×2, clocks)
+- [ ] Flash smoke test passed (board boots; bench readback valid if bench still on)
 - [ ] `ARLO_SINCOS_BENCH` set to 0
-- [ ] `psoc_main.c` resolved (Option A or B)
+- [ ] `psoc_main.c` confirmed absent (deleted 2026-12-26; must not return)
 - [ ] `git status` shows only expected files; nothing from `Generated_Source/`
 - [ ] Committed and pushed with `arlobot-ah9` in the message
-- [ ] `arlobot-ah9` closed with session evidence; audit report §2 marked done
+- [ ] `arlobot-ah9` closed with V1–V10 evidence; audit report §2 marked done

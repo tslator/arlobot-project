@@ -82,11 +82,13 @@ is hardware-independent (and several modules are dead weight per the
   `link_tcp.c`, `plant.c`, `wdt.c`, `faultinj.c` cover the link/motor+encoder/
   time/fault roles **informally inside `main.c`** — those port headers are designed
   (mcu-firmware §4.1 table) but not yet extracted into `ports/`.
-- PSoC adapter: `adapters/psoc5/adapters/psoc_main.c` is an F1 placeholder
-  (`for(;;)`); `firmware.cydsn/` is a scaffold; `sync-manifest.json` vendors
-  `core|ports|gen|adapters` into `src/`, and CI (`tools/sync_psoc_sources.py --check`,
-  `host/tests/test_sync_psoc_sources.py`) enforces that the Creator project only
-  references `..\src\` paths.
+- PSoC adapter: `firmware.cydsn/main.c` is the entry-point stub and the
+  F2 boot translation unit (include `app.h`, bind the `adapters/` port
+  adapters, drive `arlo_app_init`/`arlo_app_step` like the sim's
+  `main.c`). The former `adapters/psoc_main.c` F1 placeholder and the
+  whole `sync-manifest.json`/`src/` vendoring scheme were retired
+  (arlobot-9r6 / ADR-0002 supersession; placeholder deleted 2026-12-26):
+  the Creator project references `core|ports|gen` in place.
 - Bead scope (repo-plan §, lines 436–439): **F2** = CDC UART, EEPROM nvm,
   PWM/encoder/timer, WDT/LVD adapters + boot table, reviewed against safety §2/§3;
   **F3** = Creator build session report; **F4** = on-target gate (safety §8.1 R1–R4,
@@ -170,7 +172,7 @@ Each item states what to investigate, why it matters, and where the answer lands
   safety §3 freezes: clocks → pins (verify relay low) → PWM compare=1500 → PWM
   start → encoders → 1 kHz tick → **WDT enable** → NVRAM load → link up. F2's
   boot table must follow the spec, not the legacy order; the review checklist
-  is safety §2/§3 (repo-plan F2 acceptance row). *Lands in: F2 `psoc_main.c`.*
+  is safety §2/§3 (repo-plan F2 acceptance row). *Lands in: F2 `firmware.cydsn/main.c`.*
 - **Q7 — Dropped channels.** Confirm no host-side or hardware consumer still
   needs EZI2C or CAN before deleting them from the new `.cydsn`; also do **not**
   replicate the legacy dead `UART` component. *Lands in: F2/F3 cydsn config;

@@ -14,7 +14,7 @@ was never built. See `arlobot-9r6` / ADR-0002 supersession for the re-derivation
 
 | Path              | Role                                                                                                                |
 | ----------------- | ------------------------------------------------------------------------------------------------------------------- |
-| `adapters/`       | Hand-written PSoC adapters (checked in, edited here). `psoc_main.c` is a placeholder entry point; F2 adds CDC UART, EEPROM nvm, PWM/encoder/timer, WDT/LVD adapters. |
+| `adapters/`       | Hand-written PSoC adapters (checked in, edited here). F2 adds CDC UART, EEPROM nvm, PWM/encoder/timer, WDT/LVD adapters here. |
 | `firmware.cydsn/` | PSoC Creator 4.x project. `main.c` here is the current entry-point stub; Creator regenerates project details when opened on Windows. |
 
 ## Source references (direct paths)
@@ -41,10 +41,13 @@ Two consequences to know:
   via *Add Existing Item* (or extend the `.cyprj` entries) so it compiles.
   Source-root auto-scan may replace this once Creator 4.4 semantics are
   confirmed on Windows (`arlobot-9r6.1`).
-- **Exactly one `main`.** `firmware.cydsn/main.c` is compiled;
-  `adapters/psoc_main.c` is deliberately **not** in the project — adding both
-  would double-define `main`. F2 replaces the stub with the real boot
-  sequence and removes the placeholder.
+- **Exactly one `main`.** `firmware.cydsn/main.c` is the only entry point
+  in the project. F2 turns it into the real boot translation unit:
+  include `app.h` (it is on the include path), bind the port adapters
+  from `adapters/`, and drive `arlo_app_init`/`arlo_app_step` — the same
+  pattern as the sim's `adapters/sim/main.c` reference shell. The former
+  `adapters/psoc_main.c` placeholder (a sync-pipeline fossil) was
+  deleted 2026-12-26 so no second `main()` can be wired in by accident.
 
 ## Path rules
 
