@@ -90,9 +90,25 @@
  *    and none runs in PID before the first accepted CMD_VEL (there is
  *    no setpoint to time out yet).
  *
+ * CMD_VEL non-finite payload guard (safety-v0 §7 Amendment C22, protocol
+ * Amendment v0.8 — precedence is normative):
+ *  - A CMD_VEL whose body decodes (exactly 8 bytes) but carries a NaN or
+ *    ±inf in either f32 word is NACK(BAD_PAYLOAD) in EVERY mode — the
+ *    finiteness check runs BEFORE the PID mode gate, never
+ *    NACK(WRONG_MODE) — and touches no timeout bookkeeping (the cmd
+ *    timeout is not refreshed, so a NaN-flooding host still times out
+ *    at 2 s, S11). The check inspects the raw little-endian binary32
+ *    bytes (exponent-all-ones test) before any decode, so no float is
+ *    ever formed: no libm, no arithmetic, independent of rounding mode
+ *    and -ffast-math. An UNDECODABLE body keeps the §5.2 mode rules:
+ *    NACK(WRONG_MODE) outside PID, NACK(BAD_PAYLOAD) inside PID, and
+ *    never counts as a non-finite reject. reject_reason reports
+ *    NONFINITE for exactly this guard and resets per call so the
+ *    dispatcher can count only these in cmd_reject_count (C22).
+ *
  * Scope boundaries (integration points):
- *  - CMD_VEL clamping to lim.v_max/lim.w_max, the NaN/inf payload guard
- *    and the accel ramp are applied downstream of this module (the
+ *  - CMD_VEL clamping to lim.v_max/lim.w_max and the accel ramp are
+ *    applied downstream of this module (the
  *    dispatcher and the PID pipeline in pid.h); the settle_hold flag is
  *    shared (PID off-center output must
  *    respect it too), and arlo_modectl_tick(now_ms) is the periodic
@@ -148,6 +164,21 @@ typedef enum {
                                    * fire-and-forget), and a post-expiry or
                                    * malformed frame is silently dropped. */
 } arlo_modectl_result_t;
+
+/* Reason for the most recent arlo_modectl_command() call's rejection, as
+ * reported by arlo_modectl_reject_reason(). Reset to NONE at the top of
+ * every call; only the CMD_VEL non-finite guard (safety-v0 §7 C22) sets
+ * NONFINITE, so the dispatcher can distinguish non-finite rejects — the
+ * only ones that count in cmd_reject_count — from malformed-body
+ * BAD_PAYLOADs and every other NACK. */
+typedef enum {
+    ARLO_MODECTL_REJECT_NONE = 0,     /* this call was not a non-finite
+                                       * CMD_VEL reject */
+    ARLO_MODECTL_REJECT_NONFINITE = 1 /* CMD_VEL with a NaN/±inf f32 word:
+                                       * NACK(BAD_PAYLOAD) emitted before
+                                       * the mode gate, no timeout
+                                       * bookkeeping touched */
+} arlo_modectl_reject_reason_t;
 
 /* Output sink: called once per emitted frame with the fully encoded wire
  * frame (arlo_frame_encode output: COBS body + trailing 0x00 delimiter).
@@ -270,6 +301,12 @@ typedef struct arlo_modectl {
     /* Last now_ms passed to arlo_modectl_tick (wrap-safe delta math per
      * protocol §9); recorded for the watchdog/timeout checks. */
     uint32_t last_tick_ms;
+    /* Reject reason for the most recent arlo_modectl_command() call
+     * (arlo_modectl_reject_reason_t): reset to NONE at the top of every
+     * call, set only by the CMD_VEL non-finite guard (safety-v0 §7 C22).
+     * Read it after a REJECTED result to decide whether the reject counts
+     * in cmd_reject_count. */
+    arlo_modectl_reject_reason_t reject_reason;
     arlo_modectl_mode_hook_fn on_mode_entry;
     void *on_mode_entry_user;
     arlo_modectl_mode_hook_fn on_mode_exit;
@@ -319,6 +356,16 @@ void arlo_modectl_set_ramp_to_zero(arlo_modectl_t *m, arlo_modectl_ramp_fn fn, v
  * zero-length body may be valid, but a NULL body is not generally a no-op. */
 arlo_modectl_result_t arlo_modectl_command(arlo_modectl_t *m, uint8_t msg_id, uint8_t seq,
                                            const uint8_t *body, size_t body_len);
+
+/* Reject reason recorded by the most recent arlo_modectl_command() call
+ * on this module (arlo_modectl_reject_reason_t): reset to
+ * ARLO_MODECTL_REJECT_NONE at the top of every call and set to
+ * ARLO_MODECTL_REJECT_NONFINITE only when the CMD_VEL non-finite guard
+ * rejected (safety-v0 §7 C22) — the only rejects that count in
+ * cmd_reject_count. Meaningful only after a call returned
+ * ARLO_MODECTL_REJECTED; any other result leaves it NONE. NULL module
+ * reports NONE. */
+arlo_modectl_reject_reason_t arlo_modectl_reject_reason(const arlo_modectl_t *m);
 
 /* Latch input setters (plain state setters — see the header note;
  * the integration layer wiring real sources adds the force-IDLE

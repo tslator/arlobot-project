@@ -123,6 +123,16 @@ static int is_active_mode(uint8_t mode) {
     return mode == ARLO_MODE_PID || mode == ARLO_MODE_RAW;
 }
 
+/* Non-finite test on one raw little-endian binary32 word (CMD_VEL f32
+ * payload, safety-v0 §7 C22): exponent-all-ones (0xFF) means ±inf or
+ * NaN — quiet OR signaling — so the word is rejected without ever
+ * forming a float. Pure integer byte arithmetic (no libm, no float
+ * operations, independent of rounding mode and -ffast-math): byte 3
+ * holds sign + exponent MSBs, byte 2 the exponent LSB + mantissa MSB. */
+static int f32_raw_nonfinite(const uint8_t *b) {
+    return (((uint32_t)(b[3] & 0x7FU) << 1) | (uint32_t)(b[2] >> 7)) == 0xFFU;
+}
+
 /* Zero the applied PWM output (1500 µs center on both channels). */
 static void zero_pwm(arlo_modectl_t *m) {
     m->pwm_l_us = 0;
@@ -215,6 +225,11 @@ arlo_modectl_result_t arlo_modectl_command(arlo_modectl_t *m, uint8_t msg_id, ui
     if (m == NULL) {
         return ARLO_MODECTL_NOT_CONTROL;
     }
+    /* Per-call reject-reason reset: only the CMD_VEL non-finite guard
+     * below sets NONFINITE (safety-v0 §7 C22), so a stale value from an
+     * earlier call can never leak into the dispatcher's
+     * cmd_reject_count accounting. */
+    m->reject_reason = ARLO_MODECTL_REJECT_NONE;
     if (msg_id == ARLO_MSG_PING && m->mode == ARLO_MODE_RAW && !m->raw_expired) {
         /* §3.2: only a decodable PING feeds the RAW watchdog alongside
          * RAW_MOTOR — a garbage-body PING must not hold the watchdog
@@ -321,9 +336,27 @@ arlo_modectl_result_t arlo_modectl_command(arlo_modectl_t *m, uint8_t msg_id, ui
     }
     case ARLO_MSG_CMD_VEL: {
         arlo_cmd_vel_fields_t f;
+        /* C22/v0.8 precedence: length validation, then the finiteness
+         * guard on the RAW wire bytes, both BEFORE the PID mode gate —
+         * a decodable NaN/inf CMD_VEL is NACK(BAD_PAYLOAD) in every
+         * mode, never WRONG_MODE, and touches no timeout bookkeeping
+         * (a NaN-flooding host still times out at 2 s, S11). An
+         * UNDECODABLE body keeps the §5.2 mode rules: WRONG_MODE
+         * outside PID, BAD_PAYLOAD inside, and never a counted
+         * non-finite reject. */
+        if (body == NULL || body_len != ARLO_CMD_VEL_BODY_BYTES) {
+            emit_nack(m, msg_id, seq,
+                      m->mode == ARLO_MODE_PID ? ARLO_NACK_BAD_PAYLOAD : ARLO_NACK_WRONG_MODE);
+            return ARLO_MODECTL_REJECTED;
+        }
+        if (f32_raw_nonfinite(body) || f32_raw_nonfinite(body + 4)) {
+            m->reject_reason = ARLO_MODECTL_REJECT_NONFINITE;
+            emit_nack(m, msg_id, seq, ARLO_NACK_BAD_PAYLOAD);
+            return ARLO_MODECTL_REJECTED;
+        }
         if (m->mode != ARLO_MODE_PID) {
             /* §4: CMD_VEL is PID mode only — IDLE and RAW both
-             * NACK(WRONG_MODE). */
+             * NACK(WRONG_MODE) for a finite payload. */
             emit_nack(m, msg_id, seq, ARLO_NACK_WRONG_MODE);
             return ARLO_MODECTL_REJECTED;
         }
@@ -415,6 +448,13 @@ arlo_modectl_result_t arlo_modectl_command(arlo_modectl_t *m, uint8_t msg_id, ui
          * (protocol B2). */
         return ARLO_MODECTL_NOT_CONTROL;
     }
+}
+
+arlo_modectl_reject_reason_t arlo_modectl_reject_reason(const arlo_modectl_t *m) {
+    if (m == NULL) {
+        return ARLO_MODECTL_REJECT_NONE;
+    }
+    return m->reject_reason;
 }
 
 void arlo_modectl_force_idle(arlo_modectl_t *m) {
