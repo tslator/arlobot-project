@@ -17,7 +17,8 @@ Rules for this directory (bead workspace-6zf.1.4, V0d):
 - License: MIT (`unity/LICENSE.txt`)
 - Used for: C unit-test framework; CMake target `unity` (see `CMakeLists.txt` here).
 - Pruned: see "Pruning" below. Retained: `src/unity.c`, `src/unity.h`,
-  `src/unity_internals.h`, `LICENSE.txt`.
+  `src/unity_internals.h`, `auto/type_sanitizer.rb` (restored — see "Pruning"),
+  `LICENSE.txt`.
 
 ## cmock
 
@@ -46,7 +47,10 @@ Removed from `unity/` (upstream v2.7.0):
 
 - `test/`, `examples/`, `docs/`, `extras/`, `auto/` — Unity's own tests,
   examples, docs, and Ruby/throwaway tooling; not needed to build or run our
-  tests.
+  tests. **Restored later:** `auto/type_sanitizer.rb` (pristine upstream file
+  from the pinned commit, bead arlobot-m09) — CMock's generator hard-requires
+  it (`cmock/lib/cmock_generator.rb` requires `../../unity/auto/type_sanitizer`),
+  so mock generation from `ports/*.h` fails without it.
 - `CMakeLists.txt`, `meson.build`, `meson_options.txt`, `unityConfig.cmake`,
   `src/meson.build`, `platformio-build.py`, `library.json` — upstream build
   and packaging files; we build Unity via our own `CMakeLists.txt`.
