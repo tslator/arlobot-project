@@ -52,7 +52,7 @@ static void app_tx_sink(void *user, const uint8_t *frame, size_t frame_len) {
  * singleton). */
 #define EMIT(app, msg_id, body, body_len)                                                          \
     do {                                                                                           \
-        uint8_t frame_[ARLO_FRAME_MAX_PAYLOAD_BYTES + 3U];                                         \
+        uint8_t frame_[ARLO_FRAME_MAX_PAYLOAD_BYTES + 2U];                                         \
         size_t flen_ = 0;                                                                          \
         if (arlo_frame_encode(frame_, sizeof frame_, &flen_, (msg_id), 0U, (body), (body_len)) ==  \
             ARLO_OK) {                                                                             \

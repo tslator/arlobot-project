@@ -609,6 +609,8 @@ bool arlo_nvm_erase_all(arlo_nvm_t *n) {
     }
     /* Guaranteed true FACTORY state, no nvm_error (§4): the post-erase
      * reboot would boot both blobs FACTORY. */
+    /* FACTORY-state normalization, not a BUSY-contract release: deferral
+     * (ADR-0033) means no commit can be in flight here. */
     n->busy = 0u;
     {
         uint8_t b;

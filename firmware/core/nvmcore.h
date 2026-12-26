@@ -237,7 +237,15 @@ arlo_nvm_load_result_t arlo_nvm_cfg_load(arlo_nvm_t *n, arlo_config_t *live);
  * FACTORY with faults cleared and default images — the state a clean
  * FACTORY reboot (§10) would boot into. Returns false if any erase row
  * failed (faults left as they were). Forcing IDLE before the erase is
- * the integrator's job (safety-v0 §4 A4). */
+ * the integrator's job (safety-v0 §4 A4).
+ *
+ * No busy check (intentional asymmetry with the commit entry points,
+ * ADR-0033): NACK(BUSY) is reserved for reentrant save commits (§4 step 6)
+ * and is explicitly NOT the mid-commit response for NVM_ERASE — a
+ * mid-commit NVM_ERASE is deferred by the synchronous dispatcher until the
+ * commit returns (§4 req. 7 A5, safety-v0 C21), so this function never
+ * runs with a commit in flight. The success path clears the in-flight flag
+ * as part of the guaranteed FACTORY reset, not as a lock release. */
 bool arlo_nvm_erase_all(arlo_nvm_t *n);
 
 #ifdef __cplusplus

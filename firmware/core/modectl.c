@@ -14,9 +14,11 @@
 
 #include <string.h>
 
-/* Reply buffer size: COBS(160-byte payload) ≤ 161 bytes + the
- * 0x00 delimiter (§1.1), plus one byte of headroom. */
-#define MODECTL_WIRE_MAX (ARLO_FRAME_MAX_PAYLOAD_BYTES + 3U)
+/* Reply buffer size: exact worst-case wire frame for the frozen §1 bound —
+ * COBS(n) ≤ n + ceil(n/254) = 161 for n ≤ 160, plus the 0x00 delimiter
+ * = 162. arlo_frame_encode bounds every write (NO_SPACE, never overflow),
+ * so the worst case fits exactly. */
+#define MODECTL_WIRE_MAX (ARLO_FRAME_MAX_PAYLOAD_BYTES + 2U)
 
 /* Wrap-safe elapsed time between two tick-clock stamps. */
 static uint32_t elapsed_ms(uint32_t now_ms, uint32_t then_ms) {

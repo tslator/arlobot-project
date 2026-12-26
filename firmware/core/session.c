@@ -22,9 +22,12 @@
 #include "caltab.h"
 #include "odom.h"
 
-/* Reply buffer size: COBS(160-byte payload) ≤ 161 bytes + the
- * 0x00 delimiter (§1.1), plus one byte of headroom. */
-#define SESSION_WIRE_MAX (ARLO_FRAME_MAX_PAYLOAD_BYTES + 3U)
+/* Reply buffer size: exact worst-case wire frame for the frozen §1 bound —
+ * COBS(n) ≤ n + ceil(n/254) = 161 for n ≤ 160, plus the 0x00 delimiter
+ * = 162. arlo_frame_encode bounds every write (NO_SPACE, never overflow),
+ * so the worst case fits exactly. Re-derive if the §1 payload bound moves
+ * past 508 B (where COBS overhead reaches +2). */
+#define SESSION_WIRE_MAX (ARLO_FRAME_MAX_PAYLOAD_BYTES + 2U)
 
 void arlo_session_init(arlo_session_t *s, const arlo_session_init_t *id, arlo_session_sink sink,
                        void *user) {
