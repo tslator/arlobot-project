@@ -93,13 +93,8 @@ static uint32_t bench_overhead(void) {
     uint32_t best = 0xFFFFFFFFu;
     uint32_t r;
     for (r = 0; r < 64u; r++) {
-        union {
-            uint32_t u;
-            float f;
-        } in;
         float s = 0.0f, c = 0.0f;
         uint32_t t0, dt;
-        in.u = 0x3F800000u;
         t0 = DWT->CYCCNT;
         dt = DWT->CYCCNT - t0;
         bench_sink = s + c;
@@ -170,16 +165,15 @@ void arlo_sincos_bench(void) {
     overhead = bench_overhead();
     arlo_bench.loop_overhead = overhead;
 
-    bench_run(bench_typical, sizeof(bench_typical) / sizeof(uint32_t),
-              overhead, &arlo_bench.typical);
-    bench_run(bench_wrap_far, sizeof(bench_wrap_far) / sizeof(uint32_t),
-              overhead, &arlo_bench.wrap_far);
-    bench_run(bench_corr_1, sizeof(bench_corr_1) / sizeof(uint32_t), overhead,
-              &arlo_bench.corr_1);
+    bench_run(bench_typical, sizeof(bench_typical) / sizeof(uint32_t), overhead,
+              &arlo_bench.typical);
+    bench_run(bench_wrap_far, sizeof(bench_wrap_far) / sizeof(uint32_t), overhead,
+              &arlo_bench.wrap_far);
+    bench_run(bench_corr_1, sizeof(bench_corr_1) / sizeof(uint32_t), overhead, &arlo_bench.corr_1);
     /* corr_2 / corr_3: never run — no reachable inputs, stats stay at
      * iterations == 0 (see header comment and a4r report) */
-    bench_run(bench_nan_class, sizeof(bench_nan_class) / sizeof(uint32_t),
-              overhead, &arlo_bench.nan_class);
+    bench_run(bench_nan_class, sizeof(bench_nan_class) / sizeof(uint32_t), overhead,
+              &arlo_bench.nan_class);
 
     __set_PRIMASK(primask);
 

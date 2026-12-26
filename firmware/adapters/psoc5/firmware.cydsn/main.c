@@ -8,7 +8,7 @@
  * WHICH IS THE PROPERTY OF your company.
  *
  * ========================================
-*/
+ */
 #include "project.h"
 
 /* arlobot-a4r: startup timing sweep of arlo_sincos (DWT cycle counter).
@@ -21,8 +21,7 @@
 #include "../adapters/sincos_bench.h"
 #endif
 
-int main(void)
-{
+int main(void) {
     CyGlobalIntEnable; /* Enable global interrupts. */
 
     /* Place your initialization/startup code here (e.g. MyInst_Start()) */
@@ -33,8 +32,7 @@ int main(void)
     arlo_sincos_bench();
 #endif
 
-    for(;;)
-    {
+    for (;;) {
         /* Place your application code here. */
     }
 }

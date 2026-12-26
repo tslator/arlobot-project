@@ -26,9 +26,9 @@
 #define ARLO_BENCH_READY_MAGIC 0xA4B7C0DEu
 
 typedef struct {
-    uint32_t min_cycles;    /* per-call, loop overhead already subtracted */
-    uint32_t max_cycles;    /* per-call worst case — the number the AC wants */
-    uint32_t total_cycles;  /* sum over `iterations` calls */
+    uint32_t min_cycles;   /* per-call, loop overhead already subtracted */
+    uint32_t max_cycles;   /* per-call worst case — the number the AC wants */
+    uint32_t total_cycles; /* sum over `iterations` calls */
     uint32_t iterations;
 } ArloBenchStat;
 
