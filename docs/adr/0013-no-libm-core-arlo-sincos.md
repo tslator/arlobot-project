@@ -1,6 +1,6 @@
 # ADR-0013 — No libm in `arlobot_core`; core-internal `arlo_sincos` (decision A6)
 
-**Status:** Accepted (2026-12-20); amended 2026-12-22 and 2026-12-25; 2026-12-25 amendment accepted as-written by maintainer (Tim Slator) 2026-12-26
+**Status:** Accepted (2026-12-20); amended 2026-12-22, 2026-12-25, and 2026-12-26; 2026-12-25 amendment accepted as-written by maintainer (Tim Slator) 2026-12-26
 **Source:** [repo-plan-v0 §3.1 A6, §7 E4](../specs/repo-plan-v0.md)
 
 ## Context
@@ -69,3 +69,24 @@ float-arithmetic wrap can actually guarantee:
 
 Evidence: bead arlobot-bd4; `test_odom`
 `test_huge_finite_angle_returns_nan` / `test_large_finite_angle`.
+
+## Amendment (2026-12-26, arlobot-a4r — measured wall clock closes item 2's caveat)
+
+Item 2's "wall-clock timing on the PSoC 5 target is not separately
+measured" is now measured. On CY8C5888LTI-LP097 silicon at SysClk
+24 MHz, using the DWT `CYCCNT` cycle counter (`arlo_sincos_bench`,
+overhead-subtracted, 256 reps per probe):
+
+- **Worst case across every reachable path: 2675 cycles = 111.5 µs =
+  0.56 % of the 480,000-cycle 20 ms tick** (~180× margin).
+- Typical integrator path (|θ| ≤ π): mean 2152 cycles (89.7 µs).
+- The correction loop's "≤ 3" is a proven bound, not a reachable count:
+  an exhaustive float32 scan of 2^21 ≤ |θ| < 2^27 (both signs) plus a
+  random sweep of the rest shows only **0 or 1 corrections are ever
+  reachable**; the measured 1-correction worst case (2675 cycles) is
+  therefore the true worst case.
+
+Method, probe sets, and reproduction steps:
+[docs/reports/a4r-sincos-psoc5-timing.md](../reports/a4r-sincos-psoc5-timing.md);
+harness `firmware/adapters/psoc5/adapters/sincos_bench.{c,h}`;
+reachability tool `tools/measure_sincos_reachability.py`.
