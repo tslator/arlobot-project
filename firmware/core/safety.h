@@ -8,9 +8,12 @@
  * counters (event_count, near_miss_count, enc_spike_count,
  * cmd_reject_count, §5.1) that the 0x50 FAULT frame carries. Protocol
  * wiring (FAULT/FAULT_GET framing, the event-driven push, the force-IDLE
- * handover to arlo_modectl_force_idle, and the CMD_VEL NaN/inf payload
- * check) is owned by the protocol integration layer — this module only
- * computes and records the state those paths consume.
+ * handover to arlo_modectl_force_idle) is owned by the protocol
+ * integration layer — this module only computes and records the state
+ * those paths consume. The CMD_VEL NaN/inf payload guard is modectl-owned
+ * (arlo_modectl_command runs it on the raw wire bytes before the mode
+ * gate, safety-v0 §7 C22); this module only counts what the dispatcher
+ * reports through arlo_safety_cmd_reject.
  *
  * Fault taxonomy (§5). Codes 1–4 are the v0 set (code 5 is unused in v0);
  * code c occupies mask bit (c - 1) in both masks — the module-level
@@ -90,7 +93,7 @@ typedef struct arlo_safety {
     uint16_t event_count;      /* faults latched (each code once) */
     uint16_t near_miss_count;  /* §4 near-miss gaps */
     uint16_t enc_spike_count;  /* §6 substituted samples */
-    uint16_t cmd_reject_count; /* §7 rejected CMD_VEL frames */
+    uint16_t cmd_reject_count; /* §7 non-finite CMD_VEL rejects (C22) */
     /* One-shot "mask changed" flag: set whenever
      * active_mask or latched_mask changes (set or clear); the protocol
      * owner takes-and-clears it with arlo_safety_take_mask_changed to
@@ -198,12 +201,17 @@ void arlo_safety_set_suspend(arlo_safety_t *s, unsigned suspended);
  * module returns 0 and records nothing. */
 int32_t arlo_safety_enc_sample(arlo_safety_t *s, unsigned wheel, int32_t delta, uint32_t dt_ms);
 
-/* §7 command-guard bookkeeping: the dispatcher calls this once per
- * CMD_VEL rejected for a NaN/inf payload. Contract (caller-owned):
- * the frame is NACK(BAD_PAYLOAD), the command is untouched,
- * and cmd_age_ms is NOT refreshed — a NaN-flooding host still times out
- * at 2 s. This module only counts (cmd_reject_count++). NULL module is
- * a no-op. */
+/* §7 command-guard bookkeeping (C22). Detection is modectl-owned:
+ * arlo_modectl_command applies the NaN/inf finiteness guard to the raw
+ * wire bytes before the mode gate and emits the NACK(BAD_PAYLOAD) itself
+ * (see arlo_modectl_reject_reason in modectl.h). Counting is
+ * dispatcher-owned: the dispatcher calls this once per counted reject —
+ * only when arlo_modectl_command returned ARLO_MODECTL_REJECTED and
+ * arlo_modectl_reject_reason reported ARLO_MODECTL_REJECT_NONFINITE —
+ * so malformed-body BAD_PAYLOADs and every other NACK never bump the
+ * counter. The rejected command is untouched and cmd_age_ms is NOT
+ * refreshed — a NaN-flooding host still times out at 2 s (S11). This
+ * module only counts (cmd_reject_count++). NULL module is a no-op. */
 void arlo_safety_cmd_reject(arlo_safety_t *s);
 
 /* Take-and-clear the "mask changed" flag (see the mask_changed field):
