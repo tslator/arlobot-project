@@ -9,7 +9,12 @@
  *    the two-pi reduction is exact over this range),
  *  - edge cases: exact 0, +-pi/2, +-pi, +-2pi and values just past +-pi,
  *  - quadrant monotonicity of the computed sin/cos,
- *  - exact structural properties: odd/even symmetry, NULL-output guards.
+ *  - exact structural properties: odd/even symmetry, NULL-output guards,
+ *  - the declared no-bound band 2*pi < |theta| < 2^27 (odom.h:29-31): a
+ *    log-stratified seeded sweep pinning termination, finiteness and
+ *    range, a per-octave graceful-degradation envelope vs libm, and a
+ *    generous CPU-budget stall guard for the hard O(1) claim (odom.h:
+ *    37-40).
  *
  * Part 2 exercises the fixed-dt (20 ms) integrator against a
  * double + libm ground-truth integration of the same §4.1(4) midpoint
@@ -30,6 +35,7 @@
 #include <stdint.h>
 #include <stdio.h>
 #include <string.h>
+#include <time.h>
 
 #include "odom.h"
 #include "unity.h"
@@ -301,6 +307,235 @@ void test_huge_finite_angle_returns_nan(void) {
     arlo_sincos(134217720.0f, &s, &c);
     TEST_ASSERT_FALSE_MESSAGE(isnan(s) || isinf(s), "sin(2^27-8) finite");
     TEST_ASSERT_FALSE_MESSAGE(isnan(c) || isinf(c), "cos(2^27-8) finite");
+}
+
+/* ============ Part 1b: the declared no-bound band (2*pi < |theta| < 2^27) ==
+ *
+ * odom.h:29-31 (the ADR-0013 accuracy paragraph): "For 2*pi < |theta| <
+ * 2^27 the wrap terminates in bounded (O(1)) time but each reduction step
+ * rounds, degrading accuracy gracefully with the input magnitude (no
+ * bound)." And odom.h:37-40: "The wrap is therefore guaranteed to
+ * terminate for every input with a hard O(1) bound — safe for the fixed
+ * 20 ms tick".
+ *
+ * The band carries no promised accuracy VALUE (the 5e-7 bound stops at
+ * 2*pi), but it does promise: (a) termination in O(1) time, (b) finite
+ * components for every in-band input (NaN is reserved for non-finite and
+ * |theta| >= 2^27 inputs, odom.h:33-36), and (c) graceful degradation —
+ * the error grows with the input magnitude instead of collapsing or
+ * jumping discontinuously. These cases pin (a)-(c) without inventing a
+ * tighter accuracy claim than the header makes.
+ */
+#define BAND_HI 134217728.0f /* 2^27: exclusive upper edge (odom.h:33-36) */
+
+/* Range tolerance for the in-band components. The cos path
+ * sin_poly(pi/2 - x) can round one ulp past +-1 (measured max overshoot
+ * 1.192e-7 = 1 ulp at 1.0) — and it does so inside the bounded region too
+ * (e.g. theta = 6.56e-7), consistent with the float-evaluation error
+ * odom.h:22 documents (measured worst case 2.1e-7 per component). The
+ * header's contract is an error bound, not a hard clamp, so the range
+ * assertion carries a loose 1e-6 tolerance; finiteness is asserted
+ * strictly. */
+#define BAND_RANGE_TOL 1e-6f
+
+/* Octaves of magnitude covering the band: [2^2, 2^27), with the 2^2 octave
+ * clipped at the lower edge to the open interval above 2*pi. */
+#define BAND_OCTAVE_LO 2
+#define BAND_OCTAVE_HI 26
+
+/* One log-stratified seeded sample in [lo, hi) (double log-uniform, cast
+ * to float; caller clips to the open band). */
+static float band_sample(double lo, double hi) {
+    double u = (double)rng_next() / 4294967296.0; /* [0, 1) */
+    return (float)exp(log(lo) + u * (log(hi) - log(lo)));
+}
+
+/* Log-stratified seeded sweep of the open band: assert every in-band angle
+ * (both signs) terminates (the loop completing IS the termination check —
+ * the CTest TIMEOUT property is the hard backstop) and returns finite
+ * components within [-1 - tol, 1 + tol]. This is the band-wide extension
+ * of the +/-1e6 spot checks test_large_finite_angle used to be. */
+void test_no_bound_band_finiteness_sweep(void) {
+    float edges[] = {float_next_up(TEST_TWO_PI), -float_next_up(TEST_TWO_PI),
+                     134217720.0f /* 2^27 - 8: largest float below BAND_HI */, -134217720.0f};
+    const long per_octave = 1000L;
+    float worst_over = 0.0f;
+    long samples = 0;
+    int k;
+    size_t e;
+    for (e = 0; e < sizeof edges / sizeof edges[0]; e++) {
+        float s, c;
+        char msg[96];
+        arlo_sincos(edges[e], &s, &c);
+        snprintf(msg, sizeof msg, "theta=%.9g s=%.9g c=%.9g", (double)edges[e], (double)s,
+                 (double)c);
+        TEST_ASSERT_TRUE_MESSAGE(isfinite(s), msg);
+        TEST_ASSERT_TRUE_MESSAGE(isfinite(c), msg);
+        TEST_ASSERT_TRUE_MESSAGE(fabsf(s) <= 1.0f + BAND_RANGE_TOL, msg);
+        TEST_ASSERT_TRUE_MESSAGE(fabsf(c) <= 1.0f + BAND_RANGE_TOL, msg);
+    }
+    for (k = BAND_OCTAVE_LO; k <= BAND_OCTAVE_HI; k++) {
+        long i;
+        double lo = ldexp(1.0, k);
+        double hi = ldexp(1.0, k + 1);
+        if (lo < 2.0 * TEST_PI_D) {
+            lo = 2.0 * TEST_PI_D; /* open lower edge: strictly above 2*pi */
+        }
+        if (hi > (double)BAND_HI) {
+            hi = (double)BAND_HI;
+        }
+        for (i = 0; i < per_octave; i++) {
+            float theta = band_sample(lo, hi);
+            float s, c;
+            char msg[96];
+            if (!(fabsf(theta) > TEST_TWO_PI && fabsf(theta) < BAND_HI)) {
+                continue; /* float rounding pushed the sample onto an edge */
+            }
+            arlo_sincos(theta, &s, &c);
+            snprintf(msg, sizeof msg, "theta=%.9g s=%.9g c=%.9g", (double)theta, (double)s,
+                     (double)c);
+            TEST_ASSERT_TRUE_MESSAGE(isfinite(s), msg);
+            TEST_ASSERT_TRUE_MESSAGE(isfinite(c), msg);
+            TEST_ASSERT_TRUE_MESSAGE(fabsf(s) <= 1.0f + BAND_RANGE_TOL, msg);
+            TEST_ASSERT_TRUE_MESSAGE(fabsf(c) <= 1.0f + BAND_RANGE_TOL, msg);
+            if (fabsf(s) - 1.0f > worst_over) {
+                worst_over = fabsf(s) - 1.0f;
+            }
+            if (fabsf(c) - 1.0f > worst_over) {
+                worst_over = fabsf(c) - 1.0f;
+            }
+            samples += 2;
+            arlo_sincos(-theta, &s, &c); /* sign symmetry: same checks */
+            TEST_ASSERT_TRUE_MESSAGE(isfinite(s) && isfinite(c), msg);
+            TEST_ASSERT_TRUE_MESSAGE(
+                fabsf(s) <= 1.0f + BAND_RANGE_TOL && fabsf(c) <= 1.0f + BAND_RANGE_TOL, msg);
+        }
+    }
+    printf("  band finiteness sweep (%ld angles): max |component|-1 = %.3e (tol %.0e)\n", samples,
+           (double)worst_over, (double)BAND_RANGE_TOL);
+}
+
+/* Graceful-degradation characterization: per octave of magnitude, the max
+ * |error| vs double + libm ground truth (evaluated at the exact float
+ * value of theta, same basis as check_bound). The envelope is the loose
+ * monotone-nondecreasing bound env(k) = min(2 + 1e-6, 2^(k-22)): >= 4x
+ * slack over the measured actuals in the growth region, and the cap is
+ * the mathematical ceiling (both components lie in [-1 - tol, 1 + tol]
+ * and the true values in [-1, 1], so the error cannot exceed 2 + tol).
+ * It is a characterization of the observed degradation, NOT a new
+ * accuracy contract — the header deliberately states "no bound"
+ * (odom.h:31). The second assertion pins the "graceful" half: in the
+ * growth region (below the ceiling) the per-octave max never collapses
+ * below the previous octave's (slack 1e-6), i.e. error grows with
+ * magnitude rather than oscillating down; at the ceiling the check is
+ * exempt (see the in-loop note — sample noise at saturation is
+ * toolchain-dependent).
+ *
+ * Measured actuals (this case, plain zig-cc build; max over both
+ * components, 256 log-uniform samples per octave):
+ *   2^2:2.38e-7  2^3:4.40e-7  2^4:8.74e-7  2^5:1.73e-6  2^6:3.50e-6
+ *   2^7:7.08e-6  2^8:1.40e-5  2^9:2.84e-5  2^10:5.66e-5 2^11:1.13e-4
+ *   2^12:2.27e-4 2^13:4.53e-4 2^14:8.95e-4 2^15:1.79e-3 2^16:3.59e-3
+ *   2^17:7.23e-3 2^18:1.41e-2  2^19:2.88e-2 2^20:5.77e-2 2^21:1.15e-1
+ *   2^22:2.25e-1 2^23:4.42e-1  2^24:8.96e-1 2^25:1.57e+0 2^26:2.00e+0
+ * — the error doubles per octave (one extra rounded reduction step per
+ * doubling of |theta|) and saturates near 2 just below 2^27, exactly the
+ * "degrades gracefully with the input magnitude" shape odom.h:29-31
+ * describes. */
+void test_no_bound_band_degradation_envelope(void) {
+    const long per_octave = 256L;
+    double prev_err = -1.0;
+    int k;
+    printf("  band degradation envelope (max |err| vs libm, per octave):\n");
+    for (k = BAND_OCTAVE_LO; k <= BAND_OCTAVE_HI; k++) {
+        long i;
+        double lo = ldexp(1.0, k);
+        double hi = ldexp(1.0, k + 1);
+        double env = exp2((double)k - 22.0);
+        double err_max = 0.0;
+        if (lo < 2.0 * TEST_PI_D) {
+            lo = 2.0 * TEST_PI_D;
+        }
+        if (hi > (double)BAND_HI) {
+            hi = (double)BAND_HI;
+        }
+        if (env > 2.0 + 1e-6) {
+            env = 2.0 + 1e-6;
+        }
+        for (i = 0; i < per_octave; i++) {
+            float theta = band_sample(lo, hi);
+            float s, c;
+            double es, ec, e;
+            if (!(fabsf(theta) > TEST_TWO_PI && fabsf(theta) < BAND_HI)) {
+                continue;
+            }
+            arlo_sincos(theta, &s, &c);
+            es = fabs((double)s - sin((double)theta));
+            ec = fabs((double)c - cos((double)theta));
+            e = es > ec ? es : ec;
+            if (e > err_max) {
+                err_max = e;
+            }
+        }
+        /* Negative angles need no separate pass: the fold makes sin odd
+         * and cos even bit-exactly (test_odd_even_symmetry), and libm is
+         * exactly antisymmetric/symmetric, so the errors are identical. */
+        printf("    2^%-2d: max |err| = %.3e  (envelope %.3e)\n", k, err_max, env);
+        TEST_ASSERT_TRUE_MESSAGE(err_max <= env, "octave error within loose envelope");
+        /* The "graceful" half applies to the GROWTH region only. Once the
+         * per-octave max has reached the mathematical ceiling (cap 2 +
+         * tol), the 256-sample max only varies with the draw: the same
+         * source measures 2^25:1.57/2^26:2.00 under zig-cc but
+         * 2^25:2.00/2^26:1.999 under the container cc (FMA/libm codegen
+         * differences), so strict monotonicity at the ceiling is
+         * toolchain noise, not a collapse. Saturation IS the terminal
+         * state odom.h:29-31 describes; exempt it from the check. */
+        if (prev_err >= 0.0 && prev_err < 2.0 - 1e-2) {
+            TEST_ASSERT_TRUE_MESSAGE(err_max + 1e-6 >= prev_err,
+                                     "error envelope is nondecreasing with magnitude");
+        }
+        prev_err = err_max;
+    }
+}
+
+/* Stall regression guard for the band (companion to
+ * test_huge_finite_angle_returns_nan, which guards |theta| >= 2^27): the
+ * hard O(1) claim (odom.h:37-40) makes a wall-clock guard unnecessary in
+ * principle, but this keeps a deliberately generous CPU budget so a
+ * regression to the old subtract-2*pi loop — which needed ~18M
+ * subtractions per call just below 2^27 — fails as a reported assertion
+ * instead of only as the CTest TIMEOUT 60 backstop. Measured cost of the
+ * batch below: ~1.5e-3 s on the fixed code; the old code would need
+ * minutes here, and the budget (5 s) leaves >1000x headroom for slow or
+ * sanitizer-instrumented hosts. */
+void test_no_bound_band_terminates_bounded_time(void) {
+    const long n = 20000L;
+    clock_t t0 = clock();
+    long i;
+    float s, c;
+    double worst_over = 0.0;
+    for (i = 0; i < n; i++) {
+        /* Worst case for the old stall: angles just below 2^27, where the
+         * pre-fix loop spun ~18M times; mixed with mid-band angles. */
+        float theta = (i & 1) ? (134217720.0f - (float)(i % 4096)) : band_sample(1024.0, 65536.0);
+        arlo_sincos(theta, &s, &c);
+        {
+            double over = fabs((double)s) - 1.0;
+            if (fabs((double)c) - 1.0 > over) {
+                over = fabs((double)c) - 1.0;
+            }
+            if (over > worst_over) {
+                worst_over = over;
+            }
+        }
+        TEST_ASSERT_TRUE_MESSAGE(isfinite(s) && isfinite(c), "stall-guard sample finite");
+    }
+    {
+        double dt = (double)(clock() - t0) / (double)CLOCKS_PER_SEC;
+        printf("  band stall guard: %ld sincos calls in %.6f s CPU (budget 5 s)\n", n, dt);
+        TEST_ASSERT_TRUE_MESSAGE(dt < 5.0, "band terminates well within generous budget");
+        TEST_ASSERT_TRUE_MESSAGE(worst_over <= (double)BAND_RANGE_TOL, "stall-guard range ok");
+    }
 }
 
 /* ==================== Part 2: fixed-dt integrator ======================== */
@@ -762,6 +997,27 @@ void test_odom_huge_dtheta_nan_pose_recovers(void) {
     TEST_ASSERT_FALSE_MESSAGE(isnan(o.theta) || isinf(o.theta), "recovered theta finite");
 }
 
+/* Companion to the huge-dtheta case, pinning the no-guard decision
+ * (arlobot-6jf, odom.h DECISION note): a huge delta that stays INSIDE the
+ * sincos domain (|dtheta| < 2^27) is integrated by the frozen model, not
+ * rejected or clamped — degraded accuracy, but a finite pose with theta
+ * still normalized to (-pi, pi]. Worst-case legal params r=0.5, L=0.05,
+ * cpr=100 give |dtheta| = (2*pi*r/cpr)/L * |dn_r - dn_l| = 0.6283 *
+ * delta_counts; the delta pair (-2^25, +3*2^25) gives |dtheta| ~ 8.4e7 <
+ * 2^27 and |dd| ~ 1.05e6 m (both far beyond physical, but in-domain). */
+void test_odom_inband_huge_dtheta_integrates(void) {
+    arlo_odom_t o;
+    arlo_odom_init(&o, &(arlo_odom_params_t){0.5f, 0.05f, 100.0f});
+    arlo_odom_update(&o, -33554432, 100663296); /* -2^25, +3*2^25 */
+    TEST_ASSERT_FALSE_MESSAGE(isnan(o.x) || isinf(o.x), "in-band huge dtheta: x finite");
+    TEST_ASSERT_FALSE_MESSAGE(isnan(o.y) || isinf(o.y), "in-band huge dtheta: y finite");
+    TEST_ASSERT_FALSE_MESSAGE(isnan(o.theta) || isinf(o.theta), "in-band huge dtheta: theta finite");
+    /* No guard means no rejection: the pose actually moved (frozen-model
+     * integration, not a dropped tick). */
+    TEST_ASSERT_TRUE_MESSAGE(o.x != 0.0f || o.y != 0.0f, "in-band huge dtheta: pose integrated");
+    TEST_ASSERT_TRUE_MESSAGE(o.theta > -TEST_PI && o.theta <= TEST_PI, "theta normalized");
+}
+
 /* ------------------------------------------------------------- main ----- */
 
 #define RUN_CASE(t) UnityDefaultTestRun(t, #t, __LINE__)
@@ -779,6 +1035,9 @@ int main(void) {
     RUN_CASE(test_nonfinite_inputs);
     RUN_CASE(test_large_finite_angle);
     RUN_CASE(test_huge_finite_angle_returns_nan);
+    RUN_CASE(test_no_bound_band_finiteness_sweep);
+    RUN_CASE(test_no_bound_band_degradation_envelope);
+    RUN_CASE(test_no_bound_band_terminates_bounded_time);
     RUN_CASE(test_odom_straight_line);
     RUN_CASE(test_odom_pure_rotation);
     RUN_CASE(test_odom_arc);
@@ -790,5 +1049,6 @@ int main(void) {
     RUN_CASE(test_odom_skipped_ticks);
     RUN_CASE(test_odom_clears_independent);
     RUN_CASE(test_odom_huge_dtheta_nan_pose_recovers);
+    RUN_CASE(test_odom_inband_huge_dtheta_integrates);
     return (int)UNITY_END();
 }

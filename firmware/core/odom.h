@@ -86,8 +86,40 @@ void arlo_sincos(float theta, float *s, float *c);
  * (track_width >= 0.05 m, cpr >= 100) a NaN pose is unreachable from
  * legal counts; a corrupted count delta large enough to push
  * |dtheta| >= 2^27 propagates NaN into x, y, theta (sincos domain,
- * above) with no diagnostic — arlo_odom_clear_pose recovers. Pinned by
+ * above) with no fault flag — arlo_odom_clear_pose recovers. Pinned by
  * test_odom's huge-dtheta case.
+ *
+ * DECISION (arlobot-6jf, 2026-12-26): NO plausibility guard on per-tick
+ * dtheta — arlo_odom_update integrates every delta exactly as the frozen
+ * §4.1 model prescribes. Rejected: ignoring implausible ticks, clamping
+ * dtheta to a lim.w_max-derived bound, and latching a fault flag in
+ * arlo_odom_t. Rationale:
+ *   - No sound threshold exists inside the integrator. dtheta measures
+ *     ACTUAL wheel motion, while lim.w_max (ROM cap 6.0 rad/s, spec key
+ *     0x0301) bounds the CMD_VEL target, not the wheels — pushed/towed
+ *     motion, slope roll, or hand-turned wheels are legal at any rate.
+ *     Any threshold tight enough to fire well below 2^27 can reject real
+ *     motion, converting a fault-only failure into a frequent silent
+ *     odometry error; a threshold loose enough to never misfire is the
+ *     2^27 sincos domain limit itself, which already returns NaN in
+ *     O(1), so a guard there changes nothing.
+ *   - NaN is the loudest diagnostic available without a protocol change:
+ *     the pose streams to the host in the ODOM frame (§4 0x21), so the
+ *     poison is visible to every downstream consumer and latches until
+ *     arlo_odom_clear_pose. Clamping or tick-ignoring replaces it with a
+ *     plausible-but-wrong pose — strictly worse for safety.
+ *   - A fault flag in arlo_odom_t has no exposure path: the frozen v0
+ *     STATUS/ODOM codec carries no odom-fault bit, so the flag would be
+ *     write-only state.
+ *   - The condition requires an upstream fault (glitched counter latch,
+ *     RAM corruption); under RAM corruption the guard's own state is
+ *     equally suspect, and the system-level mitigation is the
+ *     watchdog/safety layer, not the integrator.
+ * If a guard is ever required it belongs in a layer that sees lim.* and
+ * owns fault reporting, behind a protocol amendment (ADR-0016) — not in
+ * the frozen §4.1 equations (ADR-0019). Assumption kept: the update
+ * stays O(1) and allocation-free with all state inside arlo_odom_t
+ * (reentrant per instance), driven once per 20 ms tick from app.c.
  * ------------------------------------------------------------------------ */
 
 /* Fixed integration period per tick, ms (protocol §4.1(4), repo-plan B10). */
@@ -140,7 +172,8 @@ void arlo_odom_cps_to_vw(const arlo_odom_params_t *params, float cps_l, float cp
  * (-pi, pi], and v/w refreshed from the tick's measured cps
  * (dN / dt — a zero-count tick measures v = w = 0). Call exactly once per
  * nominal 20 ms tick with the latest counts; a skipped tick is a call with
- * unchanged counts. NULL o is a no-op. */
+ * unchanged counts. No plausibility guard on the delta (DECISION note,
+ * above). NULL o is a no-op. */
 void arlo_odom_update(arlo_odom_t *o, int32_t enc_l, int32_t enc_r);
 
 /* ODOM_CLEAR effect (§4.1(1)): zero x, y, theta, v, w. Encoder counters
