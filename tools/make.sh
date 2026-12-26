@@ -32,6 +32,8 @@
 # Environment: ARLBOT_BUILD_DIR (default build-tools — the container's CMake
 # tree, separate from any host tree per ADR-0027 decision 2), plus the
 # tools/run.sh knobs (ARLBOT_TOOLS_IMAGE, ARLBOT_CONTAINER_CLI, ...).
+# Build/test commands hard-fail when the target tree's CMakeCache.txt was
+# configured from a different environment root (bead arlobot-8bw).
 set -eu
 
 repo_root=$(cd "$(dirname "$0")/.." && pwd)
@@ -65,8 +67,63 @@ need_cli() {
   [ -n "$cli" ] || { echo "ERROR: no docker/podman CLI found (set ARLBOT_CONTAINER_CLI)" >&2; exit 1; }
 }
 
+# ---- stale-cache guard (bead arlobot-8bw) ------------------------------------
+# A CMakeCache.txt configured in a different environment (e.g. a host-side
+# ci.sh run at /workspace vs the container's /work mount) lets the build and
+# sim steps no-op against stale artifacts: step_sim/step_test only check that
+# binaries and a cache exist, so the gate can print PASS without ever
+# rebuilding current sources. Detect the mismatch up front — before any step
+# runs — and fail loudly instead. cmake records a cache's origin in
+# CMAKE_CACHEFILE_DIR (build tree) and CMAKE_HOME_DIRECTORY (source tree);
+# every gate command runs in the tools container with the repo mounted at
+# /work (tools/run.sh), so a valid cache may only carry /work-based paths.
+container_path() {
+  # Map a build dir as ci.sh sees it (repo-relative or absolute) to the path
+  # it has inside the tools container.
+  case "$1" in
+    /*) printf '%s\n' "$1" ;;
+    *)  printf '/work/%s\n' "$1" ;;
+  esac
+}
+
+guard_stale_cache() {
+  # $1: build dir to check (repo-relative or absolute). Silent pass when the
+  # tree is not configured (nothing stale to trip on yet).
+  dir=$1
+  case "$dir" in
+    /*) cache="$dir/CMakeCache.txt" ;;
+    *)  cache="$repo_root/$dir/CMakeCache.txt" ;;
+  esac
+  [ -f "$cache" ] || return 0
+  for entry in CMAKE_CACHEFILE_DIR CMAKE_HOME_DIRECTORY; do
+    got=$(sed -n "s/^${entry}:INTERNAL=//p" "$cache")
+    case "$entry" in
+      CMAKE_CACHEFILE_DIR)  want=$(container_path "$dir") ;;
+      CMAKE_HOME_DIRECTORY) want=/work/firmware ;;
+    esac
+    if [ -n "$got" ] && [ "$got" != "$want" ]; then
+      printf 'ERROR: %s was configured from a different environment: %s="%s", but this run uses "%s".\n' \
+        "$cache" "$entry" "$got" "$want" >&2
+      printf 'ERROR: refusing to build or test against this stale cache (a PASS would only prove the old binaries work).\n' >&2
+      printf 'Remove the tree and rerun, e.g.: rm -rf "%s" (or ./tools/make.sh build-clean)\n' "$dir" >&2
+      exit 1
+    fi
+  done
+}
+
 cmd=${1:-ci}
 [ $# -gt 0 ] && shift || :
+
+# Guard every command that builds or tests against a CMake tree, before any
+# step runs. The sanitize leg uses its own tree (ci.sh derives
+# "${ARLBOT_BUILD_DIR}-sanitize"; tools/run.sh does not forward
+# ARLBOT_SANITIZE_BUILD_DIR into the container).
+case "$cmd" in
+  ci|container-ci|build|test|valgrind|plt-scan|sim|cal)
+    guard_stale_cache "$ARLBOT_BUILD_DIR" ;;
+  sanitize)
+    guard_stale_cache "${ARLBOT_BUILD_DIR}-sanitize" ;;
+esac
 
 case "$cmd" in
   ci|container-ci)     gate ;;
