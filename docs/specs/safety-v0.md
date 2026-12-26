@@ -68,6 +68,17 @@ non-controlling-client gates (§7). (4) "ACK, then reboot" now states the ACK
 must be **fully transmitted** (adapter drains the UART TX FIFO) before the
 reset acts (§3). Items (1)–(2) are behavioral decisions; (3) codifies uniform
 implemented behavior; (4) is editorial for the sim, binding for PSoC.
+**Amendment C22 (2026-12-26):** adjudicated-precedence clarification — the
+`CMD_VEL` **non-finite payload check runs before the PID mode gate** (§7): a
+decodable `CMD_VEL` with a NaN/inf payload is `NACK(BAD_PAYLOAD)` in **every**
+mode (never `NACK(WRONG_MODE)`) and counts in `cmd_reject_count`, while an
+**undecodable** `CMD_VEL` body outside PID keeps `NACK(WRONG_MODE)` (protocol
+§5.2 mode rules) and does **not** count — only non-finite rejections count.
+This codifies the implemented sim behavior (the adapter applies the finiteness
+guard ahead of the mode gate, `firmware/adapters/sim/main.c`); moving the guard
+into the core command path is tracked as follow-up work. Mirrored in the
+protocol spec as amendment **v0.8** (§4, §5.2). No protocol, format, or
+firmware-behavior change.
 **Companions:** `arlobot-protocol-v0.md` (frozen), `nvram-blob-v0.md` (frozen,
 incl. A1 datasheet corrections: erased state 0x00, row write 10/20 ms, 500 ms
 save-ACK timeout, reset-during-write prohibition).
@@ -322,6 +333,17 @@ the relay open between attempts.
 - **`CMD_VEL` NaN/inf:** `NACK(BAD_PAYLOAD)`; command untouched; `cmd_age_ms`
   **not** refreshed (a NaN-flooding host still times out at 2 s). Rejection
   counted in `cmd_reject_count`.
+  - **Precedence vs the mode gate (C22):** the finiteness check runs **before**
+    the PID mode gate, so the unqualified wording above is deliberate — a
+    decodable NaN/inf `CMD_VEL` is `NACK(BAD_PAYLOAD)` in **every** mode
+    (IDLE and RAW included), never `NACK(WRONG_MODE)`. An **undecodable** body
+    outside PID keeps `NACK(WRONG_MODE)`: the mode gate is what rejects it
+    (protocol §5.2 mode rules), and the finiteness check never sees a body it
+    cannot decode.
+  - **Counter semantics (C22):** only non-finite payload rejections increment
+    `cmd_reject_count`. Malformed (undecodable) bodies never count — neither
+    the out-of-PID `NACK(WRONG_MODE)` nor the in-PID `NACK(BAD_PAYLOAD)` for a
+    body that fails to decode.
 - **Magic-mismatch / malformed body (C21):** the magic-bearing commands —
   `RESET`, `NVM_ERASE`, `ESTOP_CLEAR` here; `CFG_SAVE`, `CFG_LOAD`, `CFG_CLEAR`,
   `CAL_CLEAR` per nvram-blob §10 — reject a magic mismatch or malformed body
@@ -462,7 +484,7 @@ these reports (ADR-0011).
 | S8 | VALID config slot with `lim.v_max=500` planted in sim file | slot INVALID → defaults + `nvm_error`; `SET_MODE(PID)` → `NACK(NVM_ERROR)` |
 | S9 | Encoder spike: single tick at 50 000 cps | rate substituted; `enc_spike_count`++; motion unaffected |
 | S10 | Encoder implausible ≥ 5 consecutive ticks | `fw_fault(encoder_implausible)` → IDLE + latch |
-| S11 | `CMD_VEL` NaN / inf | `NACK(BAD_PAYLOAD)`; `cmd_age_ms` keeps growing; 2 s timeout still fires |
+| S11 | `CMD_VEL` NaN / inf | `NACK(BAD_PAYLOAD)`; `cmd_age_ms` keeps growing; 2 s timeout still fires; same result in IDLE/RAW — finiteness precedes the mode gate, and the reject counts in `cmd_reject_count` (§7, C22) |
 | S12 | `ESTOP` in each mode, incl. mid-ramp and RAW pre-arm | latch everywhere; `ESTOP_CLEAR` releases; mode entry blocked while latched |
 | S13 | Relay-on → immediate off-center `RAW_MOTOR` | output held at 1500 µs for the 500 ms settle window, then applied |
 | S14 | `CFG_SET` at each bound edge (in/out) | in-range applies + ACK; out-of-range `NACK(BAD_PAYLOAD)`, live config untouched |
@@ -485,7 +507,8 @@ streak-break on suspend and resume-gap absorption (§4, C20); `fw_fault` = STATU
 minor bump v0.2 (0x50 `FAULT` event-driven + 0x51 `FAULT_GET`, error code 11
 `FW_FAULT`); encoder substitute-previous + 8000 cps bound + 5-tick fault rule;
 ROM bounds table enforced at set/save/**load** (load violation ⇒ slot INVALID,
-mirrored as nvram-blob T17); NaN/inf rejection without timeout refresh;
+mirrored as nvram-blob T17); NaN/inf rejection without timeout refresh, finiteness
+check preceding the mode gate in every mode (C22);
 `/emergency_stop` `std_msgs/Bool` rising edge; uniform ESTOP in all states
 (protocol amendment v0.2 adds `ESTOP` to the IDLE-accepted set, protocol §5.2);
 immediate RESET except **deferral** behind an in-flight commit (C21: queued,

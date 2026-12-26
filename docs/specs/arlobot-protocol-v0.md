@@ -70,6 +70,18 @@ only — pre-`HELLO` `RAW_MOTOR` is still `NACK(NOT_READY)` per §2. No framing,
 message, key, or error-code changes. Driven by the owner RAW_MOTOR
 validation-policy decision of 2026-12-26 (beads arlobot-my8.1/my8.5);
 implemented in `firmware/core/modectl.c` and `firmware/core/session.c`.
+**Amendment v0.8 (2026-12-26):** semantic clarification — pins the previously
+implicit `CMD_VEL` (0x10) NACK ordering: the MCU-side **non-finite payload
+check (NaN/inf, `safety-v0.md` §7) runs before the PID mode gate**, so a
+decodable non-finite `CMD_VEL` yields `NACK(BAD_PAYLOAD)` in **every** mode
+(never `WRONG_MODE`), while an undecodable body outside PID keeps
+`NACK(WRONG_MODE)` per the §5.2 mode rules (§4, §5.2; `safety-v0.md`
+Amendment C22). Only non-finite rejections count in `cmd_reject_count` —
+malformed bodies never do (§4, 0x50 `FAULT`). No framing, message, key, or
+error-code changes. Driven by the `CMD_VEL` guard-precedence adjudication
+(beads arlobot-ev2); the sim already implements this ordering
+(`firmware/adapters/sim/main.c`), and moving the guard into the core command
+path is tracked as follow-up work.
 **Provenance:** open-item-1 discussion brief reconstructed 2026-12-20 (C4) — see `open-item-1-protocol-brief.md`.
 **Scope:** communication between the ArloBot MCU firmware core and host-side tools
 (ROS2 bridge, console/calibration CLI). Firmware update is **out of scope**
@@ -349,7 +361,7 @@ High nibble = class. `Dir`: H = host→MCU, M = MCU→host.
 
 | ID | Name | Dir | Body |
 |---|---|---|---|
-| 0x10 | `CMD_VEL` | H | `f32 v_m_s, f32 w_rad_s` — PID mode only; refreshes cmd timeout |
+| 0x10 | `CMD_VEL` | H | `f32 v_m_s, f32 w_rad_s` — PID mode only; refreshes cmd timeout. NACK ordering (v0.8): a decodable non-finite (NaN/inf) payload is `NACK(BAD_PAYLOAD)` in **every** mode — the finiteness check precedes the mode gate (`safety-v0.md` §7 C22); an undecodable body outside PID is `NACK(WRONG_MODE)` per §5.2 |
 | 0x11 | `SET_MODE` | H | `u8 mode` (0 IDLE, 1 PID, 2 RAW) |
 | 0x12 | `ESTOP` | H | — (empty) |
 | 0x13 | `ESTOP_CLEAR` | H | `u32 magic = 0x53544F50` ("STOP") |
@@ -485,7 +497,9 @@ dtheta = (dd_r - dd_l)/L
   poll `FAULT_GET` anytime. No periodic stream. Neither message is ever ACKed
   (§3.4). Mask codes are the `safety-v0.md` §5 fault taxonomy (`loop_overrun`,
   `wdt_reset`, `hard_fault`, `encoder_implausible`; code 5 `config_out_of_range`
-  unused in v0). Counters accumulate since boot.
+  unused in v0). Counters accumulate since boot. `cmd_reject_count` counts only
+  non-finite-payload `CMD_VEL` rejections (`safety-v0.md` §7 C22) — malformed
+  bodies never count, in any mode (v0.8).
 - **Capability probe:** `caps` gains no new bit — hosts probe by sending
   `FAULT_GET`; `NACK(UNKNOWN_MSG)` on older firmware is the negative probe
   (`safety-v0.md` §5.1, S16).
@@ -533,6 +547,10 @@ Total body: 29 bytes.
 - **IDLE**: relay off, PWM centered (1500 µs). Only System/Config/`SET_MODE`/
   `ESTOP_CLEAR` accepted, plus `ESTOP` (v0.2: accepted in every mode; in IDLE it
   latches — see `safety-v0.md` §8); other control messages → `NACK(WRONG_MODE)`.
+  **v0.8 qualification:** the `WRONG_MODE` rule applies to bodies that decode (or
+  carry no payload); a decodable `CMD_VEL` with a NaN/inf payload is
+  `NACK(BAD_PAYLOAD)` even in IDLE/RAW — the finiteness check precedes the mode
+  gate (`safety-v0.md` §7 C22).
 - **PID**: relay on, closed-loop rate tracking (2 wheel PIDs). `CMD_VEL` clamped
   to `lim.v_max` / `lim.w_max`; timeout ramps the command to zero through the
   accel limiter.
