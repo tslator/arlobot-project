@@ -692,14 +692,6 @@ static void handle_config_frame(const arlo_frame_t *frame) {
     }
 }
 
-/* Non-finite float check for the §7 CMD_VEL guard: x != x is NaN;
- * a nonzero x with x + x == x is ±inf (inf + inf == inf, and no finite
- * nonzero float satisfies it). Arithmetic form on purpose — arlobot_sim
- * links no libm, so isnan/isinf are off the table here. */
-static int sim_float_bad(float x) {
-    return x != x || (x != 0.0f && x + x == x);
-}
-
 /* Framing sink: hand each validated frame to the session. UNHANDLED means
  * a known command the session leaves to this dispatcher; unclaimed frames
  * are dropped with a note so the link keeps flowing. RAW_MOTOR and PING
@@ -744,26 +736,20 @@ static void framing_frame_sink(void *user, const arlo_frame_t *frame) {
             handle_cal_frame(frame);
             return;
         }
-        /* §7 command guard: a CMD_VEL with a NaN/inf payload is
-         * rejected before modectl ever sees it — NACK(BAD_PAYLOAD), the
-         * stored command is untouched, cmd_age_ms is NOT refreshed (a
-         * NaN-flooding host still times out at 2 s), and the monitor
-         * counts the reject. Undecodable bodies fall through: modectl
-         * answers the single NACK(BAD_PAYLOAD) itself. */
-        if (frame->msg_id == ARLO_MSG_CMD_VEL) {
-            arlo_cmd_vel_fields_t cv;
-            if (arlo_cmd_vel_decode(frame->body, frame->body_len, &cv) == ARLO_OK &&
-                (sim_float_bad(cv.v_m_s) || sim_float_bad(cv.w_rad_s))) {
-                emit_nack(frame->msg_id, frame->seq, ARLO_NACK_BAD_PAYLOAD);
-                arlo_safety_cmd_reject(&safety);
-                return;
-            }
-        }
         /* Control-class (0x1) commands go through the mode gate; modectl
-         * emits the single ACK/NACK through the shared tx sink. */
+         * emits the single ACK/NACK through the shared tx sink. The §7
+         * CMD_VEL non-finite guard lives in modectl: a NaN/inf payload is
+         * NACK(BAD_PAYLOAD) there before the mode gate, the stored
+         * command is untouched, cmd_age_ms is NOT refreshed (a
+         * NaN-flooding host still times out at 2 s), and the dispatcher
+         * counts only those rejects here (safety-v0 §7 C22: a
+         * malformed-body BAD_PAYLOAD never bumps cmd_reject_count). */
         arlo_modectl_result_t mr =
             arlo_modectl_command(&modectl, frame->msg_id, frame->seq, frame->body, frame->body_len);
-        if (mr == ARLO_MODECTL_ACCEPTED && frame->msg_id == ARLO_MSG_CMD_VEL) {
+        if (mr == ARLO_MODECTL_REJECTED &&
+            arlo_modectl_reject_reason(&modectl) == ARLO_MODECTL_REJECT_NONFINITE) {
+            arlo_safety_cmd_reject(&safety);
+        } else if (mr == ARLO_MODECTL_ACCEPTED && frame->msg_id == ARLO_MSG_CMD_VEL) {
             arlo_cmd_vel_fields_t cv;
             if (arlo_cmd_vel_decode(frame->body, frame->body_len, &cv) == ARLO_OK) {
                 arlo_pid_set_target(&pid, cv.v_m_s, cv.w_rad_s);
