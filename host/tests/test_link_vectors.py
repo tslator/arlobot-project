@@ -227,16 +227,27 @@ def read_frames_from_peer(
     """Decode one frame with msg id ``expect`` arriving on the raw peer
     socket, within a load-scaled window.
 
+    A single recv may coalesce several frames into one chunk (e.g. a HELLO
+    retransmission glued to the following command), so every frame the
+    framer yields from every chunk is examined until the expected id
+    appears — never one frame per recv.
+
     Frames whose id is in ``skip`` are identical retransmissions of an
     earlier command (§3.1: the client retries on its frozen ACK budget,
     which the scripted peer can exceed under load); they are correct
     protocol behavior and get passed over. Any other unexpected id is
-    still a hard failure.
+    still a hard failure. A recv timeout just re-checks the deadline; the
+    deadline (not the socket timeout) owns the failure, so a slow-but-
+    arriving frame still passes and a missing one fails with a clear
+    assertion instead of a bare socket.timeout.
     """
     framer = FrameFramer()
     deadline = time.monotonic() + 5.0 * SCALE
     while time.monotonic() < deadline:
-        chunk = peer.recv(4096)
+        try:
+            chunk = peer.recv(4096)
+        except TimeoutError:  # socket.timeout is this alias since 3.10
+            continue
         assert chunk, "client closed the socket early"
         for frame in framer.feed(chunk, time.monotonic()):
             if frame.msg_id == expect:

@@ -27,8 +27,23 @@ pytest.importorskip("pytest_textual_snapshot")
 from arlobot.console.telemetry import LINK_LOSS_S
 from arlobot.gen import codec
 from arlobot.tui.topdown import TopDownPane
-from test_tui_app import Setup, connected, status_frame, wait_for
+from load_timeouts import timeout_scale
+from test_tui_app import Setup, connected, status_frame
+from test_tui_app import wait_for as _base_wait_for
 from textual.widgets import Input
+
+# One load measurement shared by the module (same pattern as
+# test_tui_repl.py, arlobot-87a): every ``wait_for`` window below is
+# widened with measured scheduler jitter, so a loaded runner gets the
+# same trail/key transitions as a quiet one. Widening only ever adds
+# patience — every assertion still gates the same semantics.
+_SCALE = timeout_scale()
+
+
+async def wait_for(predicate, what: str, timeout: float = 3.0) -> None:
+    """``test_tui_app.wait_for`` with a load-scaled default window."""
+    await _base_wait_for(predicate, what, timeout * _SCALE)
+
 
 # Wide enough that the pane renders the canvas, not the narrow strip.
 WIDE = (160, 50)
@@ -157,12 +172,15 @@ async def _t_toggles_scale_mode():
 
         await pilot.press("escape")
         await pilot.press("t")
-        assert not pane.auto_fit
+        # Poll the flag instead of asserting right after the press: under
+        # full-suite load the key can still be in the message pump when
+        # press returns, and wait_for is the deterministic sync point.
+        await wait_for(lambda: not pane.auto_fit, "fixed scale")
         text = pane.rendered_text()
         assert "fixed" in text and "0.25 m/cell" in text
 
         await pilot.press("t")
-        assert pane.auto_fit
+        await wait_for(lambda: pane.auto_fit, "auto scale")
 
 
 def test_t_toggles_scale_mode():
