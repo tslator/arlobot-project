@@ -4,7 +4,8 @@
  * implementations). All blob logic (header, CRC, state machines, commit
  * algorithm) lives in the pure-C core (nvmcore, D epic) on top of exactly
  * these three operations; adapters provide them per target:
- *   - PSoC 5LP: EEPROM component (adapters/psoc5/adapters/nvm_eeprom.c)
+ *   - PSoC 5LP: EEPROM component (planned, not yet implemented; the intended
+ *     adapter file adapters/psoc5/adapters/nvm_eeprom.c does not exist yet)
  *   - Linux sim: 2048 B backing file (adapters/sim/nvm_file.c)
  * Identical format, identical tests on both.
  *
