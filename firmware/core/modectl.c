@@ -138,6 +138,20 @@ static void apply_raw_pwm(arlo_modectl_t *m, int16_t l_us, int16_t r_us) {
     m->pwm_center = (l_us == 0 && r_us == 0) ? 1U : 0U;
 }
 
+/* RAW PWM clamp (CLAMP policy, see modectl.h): saturate one RAW_MOTOR
+ * offset to ±ARLO_RAW_PWM_MAX_US. Applied at ingest so every downstream
+ * consumer — the energize test, the settle-hold store, the apply path,
+ * and the watchdog stamp — sees only in-range values. */
+static int16_t clamp_raw_pwm_us(int16_t us) {
+    if (us > (int16_t)ARLO_RAW_PWM_MAX_US) {
+        return (int16_t)ARLO_RAW_PWM_MAX_US;
+    }
+    if (us < -(int16_t)ARLO_RAW_PWM_MAX_US) {
+        return -(int16_t)ARLO_RAW_PWM_MAX_US;
+    }
+    return us;
+}
+
 /* Clear the RAW sub-state and settle bookkeeping on leaving an active
  * mode. raw_expired is NOT touched: it records a watchdog expiry and is
  * cleared on the next successful PID or RAW entry. */
@@ -355,6 +369,16 @@ arlo_modectl_result_t arlo_modectl_command(arlo_modectl_t *m, uint8_t msg_id, ui
              * from ACK scope (protocol B2), so there is nothing to answer. */
             return ARLO_MODECTL_RAW_MOTOR;
         }
+        /* CLAMP policy (see modectl.h): saturate both offsets to
+         * ±ARLO_RAW_PWM_MAX_US right here at ingest — before the
+         * energize test, the settle-hold store, and the liveness
+         * refresh below — so a clamped frame is treated exactly like an
+         * in-range one: it refreshes the watchdog and energizes on
+         * nonzero clamped PWM (a saturated ±32767 request still
+         * energizes — accepted under CLAMP, consistent with CMD_VEL
+         * clamping and the PID output saturation). */
+        f.pwm_l_us = clamp_raw_pwm_us(f.pwm_l_us);
+        f.pwm_r_us = clamp_raw_pwm_us(f.pwm_r_us);
         if (m->raw_expired) {
             /* Post-expiry rejection (§5.2, S2): no liveness refresh, no
              * energize, no output — until RAW is re-entered. Defensive:

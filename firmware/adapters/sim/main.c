@@ -702,12 +702,14 @@ static int sim_float_bad(float x) {
 
 /* Framing sink: hand each validated frame to the session. UNHANDLED means
  * a known command the session leaves to this dispatcher; unclaimed frames
- * are dropped with a note so the link keeps flowing. RAW_MOTOR is the
- * exception: the session consumes it for liveness accounting (returns
- * HANDLED) but modectl still owns the RAW watchdog + PWM (modectl.h), so
- * the sink routes it whenever the session accepted it (READY;
- * single-client, so the controlling-client check is implicit). Pre-HELLO
- * RAW_MOTOR is NACK'd by the session and must not feed the watchdog.
+ * are dropped with a note so the link keeps flowing. RAW_MOTOR and PING
+ * are the exceptions: the session consumes both (liveness accounting /
+ * PONG, returns HANDLED) but modectl still owns the RAW watchdog
+ * (§3.2: a valid PING feeds it alongside RAW_MOTOR; modectl re-validates
+ * the PING body itself), so the sink routes both whenever the session
+ * accepted the frame (READY; single-client, so the controlling-client
+ * check is implicit). Pre-HELLO RAW_MOTOR is NACK'd by the session and
+ * must not feed the watchdog.
  * Routing order for frames the session leaves UNHANDLED: FAULT_GET → the
  * FAULT push; config-class (0x4x) → handle_config_frame (protocol §4/§7
  * — that dispatcher owns the per-command CFG_* contract); calibration-
@@ -716,8 +718,8 @@ static int sim_float_bad(float x) {
  */
 static void framing_frame_sink(void *user, const arlo_frame_t *frame) {
     sim_state_t *s = user;
-    int raw_for_modectl =
-        frame->msg_id == ARLO_MSG_RAW_MOTOR && s->session.state == ARLO_SESSION_READY;
+    int raw_for_modectl = s->session.state == ARLO_SESSION_READY &&
+                          (frame->msg_id == ARLO_MSG_RAW_MOTOR || frame->msg_id == ARLO_MSG_PING);
     arlo_session_result_t r =
         arlo_session_handle(&s->session, frame->msg_id, frame->seq, frame->body, frame->body_len);
     if (r == ARLO_SESSION_UNHANDLED || raw_for_modectl) {
@@ -766,7 +768,11 @@ static void framing_frame_sink(void *user, const arlo_frame_t *frame) {
             if (arlo_cmd_vel_decode(frame->body, frame->body_len, &cv) == ARLO_OK) {
                 arlo_pid_set_target(&pid, cv.v_m_s, cv.w_rad_s);
             }
-        } else if (mr == ARLO_MODECTL_NOT_CONTROL && frame->msg_id != ARLO_MSG_RAW_MOTOR) {
+        } else if (mr == ARLO_MODECTL_NOT_CONTROL && frame->msg_id != ARLO_MSG_RAW_MOTOR &&
+                   frame->msg_id != ARLO_MSG_PING) {
+            /* PING is answered by the session (PONG) and modectl only
+             * refreshes its RAW liveness stamp on it, so neither frame is
+             * an unclaimed drop here (modectl.h). */
             fprintf(stderr, "arlobot_sim: no dispatcher yet; dropping msg 0x%02x seq %u\n",
                     frame->msg_id, (unsigned)frame->seq);
         }

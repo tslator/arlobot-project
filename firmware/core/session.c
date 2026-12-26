@@ -279,8 +279,21 @@ arlo_session_result_t arlo_session_handle_from(arlo_session_t *s, uint32_t clien
             /* protocol B2: fire-and-forget. No ACK, no window/pending interaction;
              * it only feeds the RAW-watchdog liveness counter (§3.2). The
              * PWM application itself is the motor path's job (the watchdog
-             * owner reads the counter through the getter). */
-            s->raw_motor_liveness++;
+             * owner reads the counter through the getter).
+             *
+             * Liveness contract (mirrors the modectl RAW watchdog, which
+             * refreshes only after a successful arlo_raw_motor_decode):
+             * only a successfully decoded RAW_MOTOR frame feeds the
+             * counter. A malformed (undecodable) body is consumed silently
+             * — B2 forbids any reply — and does NOT feed it, so the counter
+             * never reports liveness for traffic the motor path would
+             * drop. Out-of-range payloads are the motor path's clamp
+             * problem, not the session's: any body that decodes counts as
+             * a valid frame and feeds the counter. */
+            arlo_raw_motor_fields_t raw;
+            if (arlo_raw_motor_decode(body, body_len, &raw) == ARLO_OK) {
+                s->raw_motor_liveness++;
+            }
             return ARLO_SESSION_HANDLED;
         }
         if (msg_id == ARLO_MSG_CAL_WRITE_TABLE) {
@@ -349,6 +362,15 @@ int arlo_session_pending(const arlo_session_t *s, uint8_t *msg_id, uint8_t *seq)
     return 1;
 }
 
+/* RAW_MOTOR liveness counter (§3.2 RAW watchdog, protocol B2).
+ * Contract (mirrors the modectl watchdog semantics): one increment per
+ * successfully decoded RAW_MOTOR frame accepted in the READY state from
+ * the controlling client. Frames rejected before this point (pre-HELLO
+ * NACK(NOT_READY), silent late-RAW drop from a non-controlling client)
+ * and malformed frames that fail arlo_raw_motor_decode (consumed silently,
+ * no reply per B2) never feed it. Out-of-range payloads clamp in the
+ * motor path, not here: a clamped frame is a valid decode and does feed
+ * the counter. */
 uint32_t arlo_session_raw_motor_liveness(const arlo_session_t *s) {
     if (s == NULL) {
         return 0U;

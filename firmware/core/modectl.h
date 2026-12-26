@@ -52,6 +52,15 @@
  *    so handling it emits nothing and reports ARLO_MODECTL_RAW_MOTOR;
  *    outside RAW mode it stays NOT_CONTROL (the session owns its liveness
  *    accounting, protocol B2 — modectl stays independent of session.c).
+ *  - RAW PWM clamp (CLAMP policy): at ingest, each RAW_MOTOR offset is
+ *    saturated to ±ARLO_RAW_PWM_MAX_US (500 µs) BEFORE the energize
+ *    test, the settle-hold store, and the watchdog liveness refresh, so
+ *    a clamped frame behaves exactly like an in-range one: it refreshes
+ *    the watchdog and energizes on nonzero clamped PWM (a saturated
+ *    ±32767 µs request still energizes — accepted under CLAMP, and
+ *    consistent with CMD_VEL clamping and the PID output saturation in
+ *    pid.h). Malformed (undecodable) bodies keep the previous behavior:
+ *    silent drop, no liveness refresh, no energize.
  *  - Settle hold (safety-v0 §3, S13): ARLO_SETTLE_HOLD_MS (500 ms,
  *    compile-time constant — deliberately not a config key) after relay
  *    energizes, off-center PWM output is refused: the RAW request is
@@ -170,6 +179,15 @@ typedef int (*arlo_modectl_ramp_fn)(void *user);
  * config key (ROM bounds [50, 500], safety-v0 §7 C5) is applied by the
  * integrator if it ever needs a non-default value. */
 #define ARLO_RAW_WATCHDOG_MS 200U
+
+/* RAW PWM clamp bound (CLAMP policy — see the rule summary): a
+ * RAW_MOTOR offset outside [-ARLO_RAW_PWM_MAX_US, +ARLO_RAW_PWM_MAX_US]
+ * saturates to the bound at ingest and the frame is then applied like
+ * any valid frame. Shared integer constant for the ingest validation;
+ * deliberately separate from the float ARLO_PID_PWM_MAX_US in pid.h
+ * (that one is the PID output domain, in the same ±500 µs actuator
+ * range but a different quantity). */
+#define ARLO_RAW_PWM_MAX_US 500
 
 /* Settle hold (safety-v0 §3): off-center PWM output is refused until this
  * long after the relay energizes, then the remembered request is applied
