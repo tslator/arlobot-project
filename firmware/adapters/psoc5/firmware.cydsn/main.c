@@ -13,7 +13,7 @@
 
 /* arlobot-a4r: startup timing sweep of arlo_sincos (DWT cycle counter).
  * Set to 0 to restore the bare stub; see adapters/sincos_bench.h. */
-#define ARLO_SINCOS_BENCH 1
+#define ARLO_SINCOS_BENCH 0
 
 #if ARLO_SINCOS_BENCH
 /* Relative path: firmware.cydsn is not on the include path for
