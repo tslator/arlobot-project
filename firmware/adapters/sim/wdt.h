@@ -27,8 +27,9 @@ typedef void (*wdt_expired_fn)(void *user);
  * wdt_feed(). timeout_ms is in milliseconds; on_expiry may be NULL (no
  * callback on expiry); user is passed back to the callback and must stay
  * valid until the monitor thread has exited (wdt_stop returns or expiry
- * fired). Returns 0 on success, -1 if the thread cannot start (errno is
- * NOT set). Calling it again while running restarts the monitor. */
+ * fired). Returns 0 on success; on failure returns -1 with errno set to
+ * the pthread_create error (the caller may report it with strerror).
+ * Calling it again while running restarts the monitor. */
 int wdt_start(uint32_t timeout_ms, wdt_expired_fn on_expiry, void *user);
 
 /* Feed the watchdog (called from the 20 ms control tick). Restarts the

@@ -64,6 +64,7 @@ int wdt_start(uint32_t timeout_ms, wdt_expired_fn on_expiry, void *user) {
     rc = pthread_create(&g_wdt.thread, NULL, wdt_thread, NULL);
     if (rc != 0) {
         g_wdt.running = 0;
+        errno = rc; /* pthread_create returns errors instead of setting errno */
         return -1;
     }
     g_wdt.started = 1;
