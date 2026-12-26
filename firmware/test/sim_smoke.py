@@ -9,7 +9,13 @@ unparseable port/host, and unknown args exit nonzero with a clear message,
 plus the nvram §9 file policy at the binary level (T15: missing file ->
 created 0x00-filled; wrong size -> refuse start, file untouched). Also
 drives the S1-iii tick driver over the wire: 5 Hz STATUS stream, the S2
-RAW watchdog, the CMD_VEL timeout ramp through the real limiter, and the
+RAW watchdog (RAW_MOTOR half in smoke_control, PING half in
+smoke_ping_watchdog: PING-only liveness holds RAW, PING absence trips,
+malformed PING never feeds; the RAW_MOTOR clamp liveness in
+smoke_raw_clamp_liveness: out-of-range RAW_MOTOR frames feed the
+watchdog end-to-end, cessation trips, malformed RAW_MOTOR never feeds),
+the CMD_VEL timeout ramp through the real
+limiter, and the
 S5 WDT expiry (injected hang -> FAULT(wdt_reset) -> boot-state reconnect).
 Also drives the S14 config surface (bead arlobot-x85.6.2, E5-ii): CFG_SET
 ACK/NACK (bounds, unknown key, telem rate cap), CFG_GET echo + full
@@ -347,6 +353,282 @@ def smoke_control(binary: str, nvm_path: str) -> None:
                 fail("ctrl: cmd_timeout STATUS bit never set during ramp")
             if done is None:
                 fail("ctrl: timeout ramp did not end in IDLE with v_cmd == 0")
+        finally:
+            sock.close()
+    finally:
+        if proc.poll() is None:
+            proc.terminate()
+        try:
+            proc.wait(timeout=5)
+        except subprocess.TimeoutExpired:
+            proc.kill()
+            proc.wait(timeout=5)
+
+
+def smoke_ping_watchdog(binary: str, nvm_path: str) -> None:
+    """S2 RAW watchdog, PING half (protocol §3.2): the session answers PING
+    with PONG (HANDLED), so the sim dispatcher must still forward it to
+    modectl's RAW watchdog end-to-end. Three legs: PING-only liveness (no
+    RAW_MOTOR at all) keeps RAW + relay alive across ~1 s of STATUS frames
+    — far past the 200 ms window; PING absence then trips the watchdog
+    (forced IDLE + relay off); and a malformed-PING flood does NOT feed
+    (modectl re-validates the PING body, §3.2): the watchdog trips while
+    the flood runs, proving only the validated PING path feeds it."""
+    port = free_port()
+    proc = subprocess.Popen(
+        [binary, "--tcp", f"127.0.0.1:{port}", "--nvm-file", nvm_path],
+        stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+    )
+    seq = 10
+    RELAY_FLAG = int(codec.StatusFlag.MOTOR_RELAY_ON)
+    ACK_ID = int(codec.MsgId.ACK)
+    NACK_ID = int(codec.MsgId.NACK)
+    REPLY_IDS = {ACK_ID, NACK_ID}
+
+    def send(msg_id: int, body: bytes) -> None:
+        nonlocal seq
+        sock.sendall(codec.frame_encode(msg_id, seq, body))
+        seq += 1
+
+    try:
+        deadline = time.monotonic() + CONNECT_TIMEOUT_S
+        sock: socket.socket | None = None
+        while time.monotonic() < deadline:
+            if proc.poll() is not None:
+                raise RuntimeError(f"sim exited early with code {proc.returncode}")
+            try:
+                sock = socket.create_connection(("127.0.0.1", port), timeout=RECV_TIMEOUT_S)
+                break
+            except OSError:
+                time.sleep(0.05)
+        if sock is None:
+            raise RuntimeError("timed out connecting to the sim listener")
+        sock.settimeout(RECV_TIMEOUT_S)
+        try:
+            buf = bytearray()
+            hello = codec.hello_encode(
+                codec.HelloFields(major=PROTOCOL_MAJOR, minor=0, host_id="sim-smoke-pingwd")
+            )
+            sock.sendall(codec.frame_encode(int(codec.MsgId.HELLO), 1, hello))
+            if read_frame(sock, buf).msg_id != int(codec.MsgId.HELLO_ACK):
+                fail("ping-wd: expected HELLO_ACK")
+                return
+
+            # Leg 1 — RAW entry, then PING-only liveness. Every frame
+            # after the SET_MODE ACK was emitted post-entry (the stream is
+            # ordered), so any non-RAW STATUS here is a watchdog trip.
+            send(int(codec.MsgId.SET_MODE),
+                 codec.set_mode_encode(codec.SetModeFields(mode=int(codec.Mode.RAW))))
+            fr = next_frame_of(sock, buf, REPLY_IDS, RECV_TIMEOUT_S)
+            if fr is None or fr.msg_id != ACK_ID:
+                fail(f"ping-wd: SET_MODE(RAW) not ACKed: {fr}")
+                return
+            statuses = []
+            end = time.monotonic() + 1.0
+            next_ping = 0.0
+            while time.monotonic() < end:
+                now = time.monotonic()
+                if now >= next_ping:
+                    send(int(codec.MsgId.PING),
+                         codec.ping_encode(codec.PingFields(t_ms=int(now * 1000) & 0xFFFFFFFF)))
+                    next_ping = now + 0.06
+                st = next_status(sock, buf, 0.05)
+                if st is not None:
+                    statuses.append(st)
+                    if st.mode != int(codec.Mode.RAW) or not st.flags & RELAY_FLAG:
+                        fail(f"ping-wd: RAW dropped while PING-fed: mode={st.mode} "
+                             f"flags={st.flags:#06x} at uptime {st.uptime_ms}")
+                        break
+            if not statuses:
+                fail("ping-wd: no STATUS frames while PING-fed")
+            elif len(statuses) < 3:
+                fail(f"ping-wd: only {len(statuses)} STATUS frames while PING-fed")
+            elif statuses[-1].uptime_ms - statuses[0].uptime_ms < 600:
+                fail(f"ping-wd: PING-fed window {statuses[0].uptime_ms}.."
+                     f"{statuses[-1].uptime_ms} ms too short to clear the 200 ms watchdog")
+
+            # Leg 2 — PING absence trips the watchdog: go silent, the mode
+            # must fall to IDLE with the relay cut.
+            idle = None
+            end = time.monotonic() + 1.5
+            while time.monotonic() < end:
+                st = next_status(sock, buf, 0.5)
+                if st is not None and st.mode == int(codec.Mode.IDLE):
+                    idle = st
+                    break
+            if idle is None:
+                fail("ping-wd: PING absence did not trip the RAW watchdog")
+            elif idle.flags & RELAY_FLAG:
+                fail(f"ping-wd: relay still energized after the PING-absence trip: "
+                     f"{idle.flags:#06x}")
+
+            # Leg 3 — malformed PING must not feed: re-enter RAW and flood
+            # wrong-length PING bodies (the session NACKs each; modectl's
+            # §3.2 decode gate must reject them too). The watchdog still
+            # trips ~200 ms after entry while the flood runs.
+            send(int(codec.MsgId.PING), b"\x01\x02")
+            fr = next_frame_of(sock, buf, REPLY_IDS, RECV_TIMEOUT_S)
+            if fr is None or fr.msg_id != NACK_ID:
+                fail(f"ping-wd: malformed PING in IDLE not NACKed: {fr}")
+                return
+            send(int(codec.MsgId.SET_MODE),
+                 codec.set_mode_encode(codec.SetModeFields(mode=int(codec.Mode.RAW))))
+            fr = next_frame_of(sock, buf, REPLY_IDS, RECV_TIMEOUT_S)
+            if fr is None or fr.msg_id != ACK_ID:
+                fail(f"ping-wd: SET_MODE(RAW) re-entry not ACKed: {fr}")
+                return
+            tripped = None
+            end = time.monotonic() + 1.5
+            next_ping = time.monotonic()
+            while time.monotonic() < end and tripped is None:
+                now = time.monotonic()
+                if now >= next_ping:
+                    send(int(codec.MsgId.PING), b"\x01\x02")
+                    next_ping = now + 0.06
+                st = next_status(sock, buf, 0.05)
+                if st is not None and st.mode == int(codec.Mode.IDLE):
+                    tripped = st
+            if tripped is None:
+                fail("ping-wd: malformed-PING flood kept RAW alive "
+                     "(only a decodable PING may feed the watchdog)")
+        finally:
+            sock.close()
+    finally:
+        if proc.poll() is None:
+            proc.terminate()
+        try:
+            proc.wait(timeout=5)
+        except subprocess.TimeoutExpired:
+            proc.kill()
+            proc.wait(timeout=5)
+
+
+def smoke_raw_clamp_liveness(binary: str, nvm_path: str) -> None:
+    """RAW_MOTOR clamp + liveness end-to-end through the sim dispatcher
+    (protocol §3.2 + CLAMP policy): an out-of-range RAW_MOTOR saturates
+    to ±500 at modectl ingest and is then treated exactly like a valid
+    frame — it feeds the 200 ms RAW watchdog. Legs: an out-of-range
+    RAW_MOTOR flood (±32767/-32768, no in-range frame at all) holds
+    RAW + relay across ~1 s of STATUS; liveness cessation then trips
+    the watchdog (IDLE + relay off); and a malformed-RAW_MOTOR flood
+    (wrong body length — dropped by both the session's and modectl's
+    decode gates) does NOT feed, so the watchdog trips while the flood
+    runs. STATUS carries no PWM field, so the clamped output VALUES are
+    pinned by the test_modectl.c unit suite; this test pins the
+    dispatcher path + liveness semantics over the wire."""
+    port = free_port()
+    proc = subprocess.Popen(
+        [binary, "--tcp", f"127.0.0.1:{port}", "--nvm-file", nvm_path],
+        stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+    )
+    seq = 10
+    RELAY_FLAG = int(codec.StatusFlag.MOTOR_RELAY_ON)
+    ACK_ID = int(codec.MsgId.ACK)
+    REPLY_IDS = {ACK_ID, int(codec.MsgId.NACK)}
+
+    def send(msg_id: int, body: bytes) -> None:
+        nonlocal seq
+        sock.sendall(codec.frame_encode(msg_id, seq, body))
+        seq += 1
+
+    try:
+        deadline = time.monotonic() + CONNECT_TIMEOUT_S
+        sock: socket.socket | None = None
+        while time.monotonic() < deadline:
+            if proc.poll() is not None:
+                raise RuntimeError(f"sim exited early with code {proc.returncode}")
+            try:
+                sock = socket.create_connection(("127.0.0.1", port), timeout=RECV_TIMEOUT_S)
+                break
+            except OSError:
+                time.sleep(0.05)
+        if sock is None:
+            raise RuntimeError("timed out connecting to the sim listener")
+        sock.settimeout(RECV_TIMEOUT_S)
+        try:
+            buf = bytearray()
+            hello = codec.hello_encode(
+                codec.HelloFields(major=PROTOCOL_MAJOR, minor=0, host_id="sim-smoke-rawclp")
+            )
+            sock.sendall(codec.frame_encode(int(codec.MsgId.HELLO), 1, hello))
+            if read_frame(sock, buf).msg_id != int(codec.MsgId.HELLO_ACK):
+                fail("raw-clamp: expected HELLO_ACK")
+                return
+
+            # Leg 1 — out-of-range RAW_MOTOR-only liveness: every frame
+            # after the SET_MODE ACK was emitted post-entry (the stream
+            # is ordered), so any non-RAW STATUS here is a watchdog trip
+            # despite the flood — clamped frames must feed the watchdog.
+            send(int(codec.MsgId.SET_MODE),
+                 codec.set_mode_encode(codec.SetModeFields(mode=int(codec.Mode.RAW))))
+            fr = next_frame_of(sock, buf, REPLY_IDS, RECV_TIMEOUT_S)
+            if fr is None or fr.msg_id != ACK_ID:
+                fail(f"raw-clamp: SET_MODE(RAW) not ACKed: {fr}")
+                return
+            statuses = []
+            end = time.monotonic() + 1.0
+            next_feed = 0.0
+            while time.monotonic() < end:
+                now = time.monotonic()
+                if now >= next_feed:
+                    send(int(codec.MsgId.RAW_MOTOR),
+                         codec.raw_motor_encode(codec.RawMotorFields(
+                             pwm_l_us=32767, pwm_r_us=-32768)))
+                    next_feed = now + 0.06
+                st = next_status(sock, buf, 0.05)
+                if st is not None:
+                    statuses.append(st)
+                    if st.mode != int(codec.Mode.RAW) or not st.flags & RELAY_FLAG:
+                        fail(f"raw-clamp: RAW dropped while clamped-frame-fed: mode={st.mode} "
+                             f"flags={st.flags:#06x} at uptime {st.uptime_ms}")
+                        break
+            if not statuses:
+                fail("raw-clamp: no STATUS frames while clamped-frame-fed")
+            elif len(statuses) < 3:
+                fail(f"raw-clamp: only {len(statuses)} STATUS frames while clamped-frame-fed")
+            elif statuses[-1].uptime_ms - statuses[0].uptime_ms < 600:
+                fail(f"raw-clamp: clamped-fed window {statuses[0].uptime_ms}.."
+                     f"{statuses[-1].uptime_ms} ms too short to clear the 200 ms watchdog")
+
+            # Leg 2 — liveness cessation trips the watchdog: go silent,
+            # the mode must fall to IDLE with the relay cut.
+            idle = None
+            end = time.monotonic() + 1.5
+            while time.monotonic() < end:
+                st = next_status(sock, buf, 0.5)
+                if st is not None and st.mode == int(codec.Mode.IDLE):
+                    idle = st
+                    break
+            if idle is None:
+                fail("raw-clamp: liveness cessation did not trip the RAW watchdog")
+            elif idle.flags & RELAY_FLAG:
+                fail(f"raw-clamp: relay still energized after the trip: {idle.flags:#06x}")
+
+            # Leg 3 — malformed RAW_MOTOR must not feed: re-enter RAW and
+            # flood wrong-length bodies (RAW_MOTOR is exempt from ACK
+            # scope, so the flood is silent; both the session's and
+            # modectl's decode gates drop it). The watchdog still trips
+            # ~200 ms after entry while the flood runs.
+            send(int(codec.MsgId.SET_MODE),
+                 codec.set_mode_encode(codec.SetModeFields(mode=int(codec.Mode.RAW))))
+            fr = next_frame_of(sock, buf, REPLY_IDS, RECV_TIMEOUT_S)
+            if fr is None or fr.msg_id != ACK_ID:
+                fail(f"raw-clamp: SET_MODE(RAW) re-entry not ACKed: {fr}")
+                return
+            tripped = None
+            end = time.monotonic() + 1.5
+            next_feed = time.monotonic()
+            while time.monotonic() < end and tripped is None:
+                now = time.monotonic()
+                if now >= next_feed:
+                    send(int(codec.MsgId.RAW_MOTOR), b"\x01\x02")
+                    next_feed = now + 0.06
+                st = next_status(sock, buf, 0.05)
+                if st is not None and st.mode == int(codec.Mode.IDLE):
+                    tripped = st
+            if tripped is None:
+                fail("raw-clamp: malformed-RAW_MOTOR flood kept RAW alive "
+                     "(only a decodable RAW_MOTOR may feed the watchdog)")
         finally:
             sock.close()
     finally:
@@ -2253,6 +2535,8 @@ def main() -> int:
         check_nvm_policy(binary, tmp)
         smoke_session(binary, str(Path(tmp) / "nvm.bin"))
         smoke_control(binary, str(Path(tmp) / "nvm2.bin"))
+        smoke_ping_watchdog(binary, str(Path(tmp) / "nvm19.bin"))
+        smoke_raw_clamp_liveness(binary, str(Path(tmp) / "nvm20.bin"))
         smoke_config(binary, str(Path(tmp) / "nvm4.bin"))
         smoke_cfg_persist(binary, tmp)
         smoke_plant(binary, str(Path(tmp) / "nvm5.bin"))

@@ -14,7 +14,9 @@
  * ACKed-class id (session-owned answers plus the pending-slot record the
  * dispatcher's ACK pairs with), in-order responses for back-to-back
  * commands, RAW_MOTOR fire-and-forget (no ACK, pending slot undisturbed,
- * liveness counter observable), HELLO freeing the pending slot, NACKs
+ * liveness counter observable — decode-gated: only successfully decoded
+ * frames feed it, malformed bodies are dropped silently), HELLO freeing
+ * the pending slot, NACKs
  * carrying the correct err_code with exactly one response per reject, and
  * never-ACKed classes emitting nothing. A repeated HELLO with no handover
  * hooks installed re-sends HELLO_ACK and frees the slot (hooks are opt-in).
@@ -613,7 +615,7 @@ static void test_hello_frees_pending(void) {
  * pending interaction — it only feeds the RAW-watchdog liveness counter —
  * and it never disturbs the ordering of the commands around it. */
 static void test_raw_motor_fire_and_forget(void) {
-    uint8_t pwm[] = {0x01, 0x00, 0x00, 0x02}; /* payload irrelevant to the session */
+    uint8_t pwm[] = {0x01, 0x00, 0x00, 0x02}; /* valid 4-byte RAW_MOTOR body */
     handle_hello(TEST_FW_MAJOR, 0U, 1);
     TEST_ASSERT_EQUAL_INT_MESSAGE(ARLO_ACK_SCOPE_NEVER, arlo_session_ack_scope(ARLO_MSG_RAW_MOTOR),
                                   "RAW_MOTOR never ACKed");
@@ -640,7 +642,7 @@ static void test_raw_motor_fire_and_forget(void) {
 /* The liveness counter starts at 0, is NOT fed by a pre-HELLO
  * RAW_MOTOR (the §2 gate still rejects it with NACK(NOT_READY) — the
  * fire-and-forget rule exempts ACK scope and the window, not the
- * handshake), and counts one per accepted frame. */
+ * handshake), and counts one per successfully decoded frame. */
 static void test_raw_motor_liveness_counter(void) {
     uint8_t pwm[] = {0x00, 0x00, 0x00, 0x00};
     TEST_ASSERT_EQUAL_UINT_MESSAGE(0, arlo_session_raw_motor_liveness(&session), "starts at 0");
@@ -658,8 +660,63 @@ static void test_raw_motor_liveness_counter(void) {
             "accepted RAW_MOTOR");
     }
     TEST_ASSERT_EQUAL_UINT_MESSAGE(5, arlo_session_raw_motor_liveness(&session),
-                                   "one increment per accepted frame");
+                                   "one increment per successfully decoded frame");
     TEST_ASSERT_EQUAL_UINT_MESSAGE(2, cap.count, "only the pre-HELLO NACK + HELLO_ACK");
+}
+
+/* Liveness contract (mirrors the modectl RAW watchdog): only a
+ * successfully decoded RAW_MOTOR frame feeds the counter. A malformed
+ * (undecodable) body is consumed silently — B2 forbids any reply — and
+ * never feeds it. Out-of-range payloads are clamped by the motor path,
+ * not the session: a decodable frame feeds even when out of range. */
+static void test_raw_motor_liveness_decode_gated(void) {
+    static const struct {
+        const uint8_t *body;
+        size_t len;
+    } malformed[] = {
+        {NULL, 0},                                    /* NULL body */
+        {(const uint8_t *)"\x01", 1},                 /* truncated */
+        {(const uint8_t *)"\x01\x00\x00", 3},         /* truncated */
+        {(const uint8_t *)"\x01\x00\x00\x02\x00", 5}, /* too long */
+    };
+    handle_hello(TEST_FW_MAJOR, 0U, 1);
+    for (unsigned i = 0; i < sizeof malformed / sizeof malformed[0]; i++) {
+        char where[48];
+        snprintf(where, sizeof where, "malformed RAW_MOTOR %u consumed", i);
+        TEST_ASSERT_EQUAL_INT_MESSAGE(ARLO_SESSION_HANDLED,
+                                      arlo_session_handle(&session, ARLO_MSG_RAW_MOTOR,
+                                                          (uint8_t)(2 + i), malformed[i].body,
+                                                          malformed[i].len),
+                                      where);
+    }
+    TEST_ASSERT_EQUAL_UINT_MESSAGE(1, cap.count, "malformed RAW_MOTOR gets no reply");
+    TEST_ASSERT_EQUAL_UINT_MESSAGE(0, arlo_session_raw_motor_liveness(&session),
+                                   "malformed frames do not feed the counter");
+    /* A successfully decoded frame feeds. */
+    arlo_raw_motor_fields_t f;
+    uint8_t body[ARLO_RAW_MOTOR_BODY_BYTES];
+    size_t n = 0;
+    f.pwm_l_us = 1500;
+    f.pwm_r_us = -1500;
+    TEST_ASSERT_EQUAL_INT_MESSAGE(ARLO_OK, arlo_raw_motor_encode(&f, body, sizeof body, &n),
+                                  "raw_motor_encode");
+    TEST_ASSERT_EQUAL_INT_MESSAGE(ARLO_SESSION_HANDLED,
+                                  arlo_session_handle(&session, ARLO_MSG_RAW_MOTOR, 10, body, n),
+                                  "valid RAW_MOTOR handled");
+    TEST_ASSERT_EQUAL_UINT_MESSAGE(1, arlo_session_raw_motor_liveness(&session),
+                                   "valid frame feeds the counter");
+    /* Out-of-range but decodable: the session gate is decode-only, the
+     * clamp policy lives in the motor path, so this still feeds. */
+    f.pwm_l_us = 600;
+    f.pwm_r_us = -600;
+    TEST_ASSERT_EQUAL_INT_MESSAGE(ARLO_OK, arlo_raw_motor_encode(&f, body, sizeof body, &n),
+                                  "raw_motor_encode");
+    TEST_ASSERT_EQUAL_INT_MESSAGE(ARLO_SESSION_HANDLED,
+                                  arlo_session_handle(&session, ARLO_MSG_RAW_MOTOR, 11, body, n),
+                                  "out-of-range RAW_MOTOR handled");
+    TEST_ASSERT_EQUAL_UINT_MESSAGE(2, arlo_session_raw_motor_liveness(&session),
+                                   "out-of-range decodable frame still feeds");
+    TEST_ASSERT_EQUAL_UINT_MESSAGE(1, cap.count, "still no reply to any RAW_MOTOR");
 }
 
 /* Never-ACKed classes produce no ACK and never touch the pending
@@ -1043,6 +1100,7 @@ int main(void) {
     RUN_CASE(test_hello_frees_pending);
     RUN_CASE(test_raw_motor_fire_and_forget);
     RUN_CASE(test_raw_motor_liveness_counter);
+    RUN_CASE(test_raw_motor_liveness_decode_gated);
     RUN_CASE(test_never_acked_emit_nothing);
     RUN_CASE(test_nack_single_response_err_codes);
     RUN_CASE(test_handover_ack_then_act);

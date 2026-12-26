@@ -21,8 +21,18 @@
  * IDLE transition), liveness refresh by RAW_MOTOR/PING, post-expiry
  * RAW_MOTOR rejection + RAW re-entry, the malformed-PING case (a garbage
  * body does not feed the watchdog), and the 500 ms settle hold that
- * blocks then releases off-center PWM. Sim-level execution of these cases
- * is deferred to the Z1 slice gate.
+ * blocks then releases off-center PWM, and the RAW PWM clamp (CLAMP
+ * policy: out-of-range offsets saturate to ±ARLO_RAW_PWM_MAX_US at
+ * ingest, and a clamped frame still energizes and refreshes the
+ * watchdog). Sim-level execution of these cases
+ * is deferred to the Z1 slice gate. The clamp suite additionally pins
+ * the boundary matrix (±500 inclusive, ±501, the int16 extremes
+ * +32767/-32768), mixed in/out-of-range channels, clamping on both the
+ * immediate-apply and the settle-held pending path (a malformed frame
+ * leaves a clamped pending request untouched), persistence of clamped
+ * behavior + watchdog liveness when an out-of-range frame lands over an
+ * applied output or a pending request, and the armed -> energized
+ * transition driven by a clamped-nonzero garbage frame.
  *
  * The PID CMD_VEL 2 s timeout +
  * ramp-to-zero stub cases encode the sim case (§3.2 PID timeout row,
@@ -1018,6 +1028,321 @@ static void test_raw_malformed_dropped(void) {
                                    "malformed frame did not feed the watchdog");
 }
 
+static void test_raw_pwm_clamp_at_ingest(void) {
+    /* CLAMP policy: out-of-range RAW_MOTOR offsets saturate to
+     * ±ARLO_RAW_PWM_MAX_US at ingest — before the energize test, the
+     * settle-hold store, and the liveness refresh — so a clamped frame
+     * behaves exactly like an in-range one: it energizes, is
+     * remembered/applied at the bound, and feeds the watchdog.
+     * In-range values pass through untouched. */
+    arlo_modectl_tick(&mc, 0U);
+    enter_mode(ARLO_MODE_RAW);
+
+    /* Far-out-of-range frame during the settle hold: clamped BEFORE the
+     * energize test and the settle-hold store, so the saturated
+     * ±32767 request energizes and the remembered request is the bound,
+     * not the raw payload. */
+    memset(&cap, 0, sizeof cap);
+    TEST_ASSERT_EQUAL_INT(ARLO_MODECTL_RAW_MOTOR, send_raw_motor(32767, -32767, 70));
+    TEST_ASSERT_EQUAL_UINT_MESSAGE(0, cap.count, "still never answered");
+    TEST_ASSERT_EQUAL_UINT_MESSAGE(1, mc.raw_energized, "clamped nonzero PWM energizes");
+    TEST_ASSERT_EQUAL_UINT_MESSAGE(1, mc.pwm_center, "settle hold still blocks output");
+    TEST_ASSERT_EQUAL_INT_MESSAGE(ARLO_RAW_PWM_MAX_US, mc.pwm_l_req_us, "clamped store (left)");
+    TEST_ASSERT_EQUAL_INT_MESSAGE(-ARLO_RAW_PWM_MAX_US, mc.pwm_r_req_us, "clamped store (right)");
+
+    /* Keep the watchdog alive while the settle window runs, then the
+     * remembered (clamped) request is applied at the bound. */
+    arlo_modectl_tick(&mc, 100U);
+    send_ping(71);
+    arlo_modectl_tick(&mc, 200U);
+    send_ping(72);
+    arlo_modectl_tick(&mc, 300U);
+    send_ping(73);
+    arlo_modectl_tick(&mc, 400U);
+    send_ping(74);
+    arlo_modectl_tick(&mc, 500U);
+    TEST_ASSERT_EQUAL_UINT_MESSAGE(0, mc.settle_hold, "settle window elapsed");
+    TEST_ASSERT_EQUAL_INT_MESSAGE(ARLO_RAW_PWM_MAX_US, mc.pwm_l_us, "clamped left applied");
+    TEST_ASSERT_EQUAL_INT_MESSAGE(-ARLO_RAW_PWM_MAX_US, mc.pwm_r_us, "clamped right applied");
+    TEST_ASSERT_EQUAL_UINT_MESSAGE(0, mc.pwm_center, "off-center after apply");
+
+    /* In-range passthrough after the hold (no clamping distortion). */
+    TEST_ASSERT_EQUAL_INT(ARLO_MODECTL_RAW_MOTOR, send_raw_motor(120, -80, 75));
+    TEST_ASSERT_EQUAL_INT_MESSAGE(120, mc.pwm_l_us, "in-range left passthrough");
+    TEST_ASSERT_EQUAL_INT_MESSAGE(-80, mc.pwm_r_us, "in-range right passthrough");
+    /* Exactly at the bound: unchanged (boundary is inclusive). */
+    TEST_ASSERT_EQUAL_INT(ARLO_MODECTL_RAW_MOTOR,
+                          send_raw_motor(ARLO_RAW_PWM_MAX_US, -ARLO_RAW_PWM_MAX_US, 76));
+    TEST_ASSERT_EQUAL_INT_MESSAGE(ARLO_RAW_PWM_MAX_US, mc.pwm_l_us, "bound left passthrough");
+    TEST_ASSERT_EQUAL_INT_MESSAGE(-ARLO_RAW_PWM_MAX_US, mc.pwm_r_us, "bound right passthrough");
+
+    /* Just past the bound: saturate to the bound on apply. */
+    TEST_ASSERT_EQUAL_INT(ARLO_MODECTL_RAW_MOTOR, send_raw_motor(501, -501, 77));
+    TEST_ASSERT_EQUAL_INT_MESSAGE(ARLO_RAW_PWM_MAX_US, mc.pwm_l_us, "above bound clamps (left)");
+    TEST_ASSERT_EQUAL_INT_MESSAGE(-ARLO_RAW_PWM_MAX_US, mc.pwm_r_us, "below bound clamps (right)");
+
+    /* A clamped frame refreshes the liveness stamp like any valid frame:
+     * the clamped frame below at t=650 is the last liveness, so the
+     * watchdog fires at t=850, not 200 ms after the t=500 frames. */
+    arlo_modectl_tick(&mc, 650U);
+    TEST_ASSERT_EQUAL_INT(ARLO_MODECTL_RAW_MOTOR, send_raw_motor(-32767, 32767, 78));
+    TEST_ASSERT_EQUAL_INT_MESSAGE(-ARLO_RAW_PWM_MAX_US, mc.pwm_l_us, "clamped applied");
+    TEST_ASSERT_EQUAL_INT_MESSAGE(ARLO_RAW_PWM_MAX_US, mc.pwm_r_us, "clamped applied");
+    arlo_modectl_tick(&mc, 849U);
+    TEST_ASSERT_EQUAL_UINT_MESSAGE(ARLO_MODE_RAW, mc.mode, "199 ms after the clamped frame");
+    TEST_ASSERT_EQUAL_UINT_MESSAGE(0, mc.raw_expired, "not expired at 849 ms");
+    arlo_modectl_tick(&mc, 850U);
+    TEST_ASSERT_EQUAL_UINT_MESSAGE(ARLO_MODE_IDLE, mc.mode,
+                                   "200 ms after the clamped frame: expired");
+    TEST_ASSERT_EQUAL_UINT_MESSAGE(1, mc.raw_expired, "expiry observable");
+}
+
+static void test_raw_pwm_clamp_boundaries_and_mixed(void) {
+    /* CLAMP boundary matrix on the immediate-apply path (settle hold
+     * already elapsed): ±500 pass through untouched (the bound is
+     * inclusive), ±501 saturate by one, the int16 extremes saturate
+     * (note the wire field is int16, so the negative extreme is
+     * -32768 and the positive one +32767), and mixed frames clamp only
+     * the out-of-range channel while the in-range channel passes. */
+    arlo_modectl_tick(&mc, 0U);
+    enter_mode(ARLO_MODE_RAW);
+    /* Run out the settle window with PINGs so every frame below takes
+     * the immediate apply path. */
+    arlo_modectl_tick(&mc, 100U);
+    send_ping(80);
+    arlo_modectl_tick(&mc, 200U);
+    send_ping(81);
+    arlo_modectl_tick(&mc, 300U);
+    send_ping(82);
+    arlo_modectl_tick(&mc, 400U);
+    send_ping(83);
+    arlo_modectl_tick(&mc, 500U);
+    TEST_ASSERT_EQUAL_UINT_MESSAGE(0, mc.settle_hold, "settle window elapsed");
+    memset(&cap, 0, sizeof cap);
+
+    /* Exactly at the bound: inclusive passthrough. */
+    TEST_ASSERT_EQUAL_INT(ARLO_MODECTL_RAW_MOTOR, send_raw_motor(500, -500, 84));
+    TEST_ASSERT_EQUAL_INT_MESSAGE(500, mc.pwm_l_us, "+500 passthrough");
+    TEST_ASSERT_EQUAL_INT_MESSAGE(-500, mc.pwm_r_us, "-500 passthrough");
+
+    /* Just outside the bound: saturate by one. */
+    TEST_ASSERT_EQUAL_INT(ARLO_MODECTL_RAW_MOTOR, send_raw_motor(501, -501, 85));
+    TEST_ASSERT_EQUAL_INT_MESSAGE(500, mc.pwm_l_us, "+501 clamps to +500");
+    TEST_ASSERT_EQUAL_INT_MESSAGE(-500, mc.pwm_r_us, "-501 clamps to -500");
+
+    /* int16 wire extremes: +32767 and -32768 both saturate. */
+    TEST_ASSERT_EQUAL_INT(ARLO_MODECTL_RAW_MOTOR, send_raw_motor(32767, -32768, 86));
+    TEST_ASSERT_EQUAL_INT_MESSAGE(500, mc.pwm_l_us, "+32767 clamps to +500");
+    TEST_ASSERT_EQUAL_INT_MESSAGE(-500, mc.pwm_r_us, "-32768 clamps to -500");
+
+    /* Mixed channels: only the out-of-range side saturates. */
+    TEST_ASSERT_EQUAL_INT(ARLO_MODECTL_RAW_MOTOR, send_raw_motor(100, 32767, 87));
+    TEST_ASSERT_EQUAL_INT_MESSAGE(100, mc.pwm_l_us, "in-range left untouched");
+    TEST_ASSERT_EQUAL_INT_MESSAGE(500, mc.pwm_r_us, "out-of-range right clamps");
+    TEST_ASSERT_EQUAL_INT(ARLO_MODECTL_RAW_MOTOR, send_raw_motor(-32768, -250, 88));
+    TEST_ASSERT_EQUAL_INT_MESSAGE(-500, mc.pwm_l_us, "out-of-range left clamps");
+    TEST_ASSERT_EQUAL_INT_MESSAGE(-250, mc.pwm_r_us, "in-range right untouched");
+    /* Out-of-range against a zero channel: the clamped side still makes
+     * the frame off-center. */
+    TEST_ASSERT_EQUAL_INT(ARLO_MODECTL_RAW_MOTOR, send_raw_motor(501, 0, 89));
+    TEST_ASSERT_EQUAL_INT_MESSAGE(500, mc.pwm_l_us, "clamped side applies");
+    TEST_ASSERT_EQUAL_INT_MESSAGE(0, mc.pwm_r_us, "zero side stays zero");
+    TEST_ASSERT_EQUAL_UINT_MESSAGE(0, mc.pwm_center, "clamped nonzero is off-center");
+    TEST_ASSERT_EQUAL_UINT_MESSAGE(0, cap.count, "RAW_MOTOR still never answered");
+}
+
+static void test_raw_pwm_clamp_settle_pending_replace(void) {
+    /* CLAMP on the settle-held path with a request already pending: the
+     * out-of-range frame replaces the remembered request with its
+     * clamped value (last one wins), the output stays centered through
+     * the hold, and a malformed frame does not disturb the pending
+     * request (the decode gate precedes the store). */
+    arlo_modectl_tick(&mc, 0U);
+    enter_mode(ARLO_MODE_RAW);
+    TEST_ASSERT_EQUAL_UINT_MESSAGE(1, mc.settle_hold, "settle hold active");
+    memset(&cap, 0, sizeof cap);
+
+    /* Valid request lands in the pending slot (blocked by the hold). */
+    TEST_ASSERT_EQUAL_INT(ARLO_MODECTL_RAW_MOTOR, send_raw_motor(300, -250, 90));
+    TEST_ASSERT_EQUAL_INT_MESSAGE(300, mc.pwm_l_req_us, "valid request stored");
+    TEST_ASSERT_EQUAL_INT_MESSAGE(-250, mc.pwm_r_req_us, "valid request stored");
+
+    /* Out-of-range frame while pending: the store keeps the CLAMPED
+     * value (last one wins), output still centered. */
+    TEST_ASSERT_EQUAL_INT(ARLO_MODECTL_RAW_MOTOR, send_raw_motor(32767, -32768, 91));
+    TEST_ASSERT_EQUAL_INT_MESSAGE(500, mc.pwm_l_req_us, "pending replaced by clamped left");
+    TEST_ASSERT_EQUAL_INT_MESSAGE(-500, mc.pwm_r_req_us, "pending replaced by clamped right");
+    TEST_ASSERT_EQUAL_UINT_MESSAGE(1, mc.pwm_req_pending, "still pending through the hold");
+    TEST_ASSERT_EQUAL_UINT_MESSAGE(1, mc.pwm_center, "hold keeps output centered");
+    TEST_ASSERT_EQUAL_INT_MESSAGE(0, mc.pwm_l_us, "nothing applied yet");
+
+    /* Malformed RAW_MOTOR during the hold: dropped before the store, so
+     * the clamped pending request survives untouched. */
+    const uint8_t short_body[3] = {0x01, 0x02, 0x03};
+    TEST_ASSERT_EQUAL_INT_MESSAGE(
+        ARLO_MODECTL_RAW_MOTOR,
+        arlo_modectl_command(&mc, ARLO_MSG_RAW_MOTOR, 92, short_body, sizeof short_body),
+        "malformed body");
+    TEST_ASSERT_EQUAL_INT_MESSAGE(500, mc.pwm_l_req_us, "malformed frame left pending alone");
+    TEST_ASSERT_EQUAL_INT_MESSAGE(-500, mc.pwm_r_req_us, "malformed frame left pending alone");
+    TEST_ASSERT_EQUAL_UINT_MESSAGE(0, cap.count, "malformed frame answered by nothing");
+
+    /* PINGs hold the watchdog across the window; at 500 ms the clamped
+     * pending request is applied. */
+    arlo_modectl_tick(&mc, 100U);
+    send_ping(93);
+    arlo_modectl_tick(&mc, 200U);
+    send_ping(94);
+    arlo_modectl_tick(&mc, 300U);
+    send_ping(95);
+    arlo_modectl_tick(&mc, 400U);
+    send_ping(96);
+    arlo_modectl_tick(&mc, 499U);
+    TEST_ASSERT_EQUAL_UINT_MESSAGE(1, mc.settle_hold, "499 ms: still held");
+    TEST_ASSERT_EQUAL_UINT_MESSAGE(1, mc.pwm_center, "499 ms: still centered");
+    arlo_modectl_tick(&mc, 500U);
+    TEST_ASSERT_EQUAL_UINT_MESSAGE(0, mc.settle_hold, "window elapsed");
+    TEST_ASSERT_EQUAL_INT_MESSAGE(500, mc.pwm_l_us, "clamped pending applied (left)");
+    TEST_ASSERT_EQUAL_INT_MESSAGE(-500, mc.pwm_r_us, "clamped pending applied (right)");
+    TEST_ASSERT_EQUAL_UINT_MESSAGE(0, mc.pwm_center, "off-center after release");
+}
+
+static void test_raw_clamp_persistence_after_apply(void) {
+    /* Persistence case (a): an out-of-range frame arrives while a
+     * previous valid output is applied (post-settle). The clamped value
+     * replaces the applied output, and liveness persists across the
+     * clamped frame plus the PING/valid-frame follow-up: the watchdog
+     * is measured from the LAST liveness frame, not from the clamped
+     * one. */
+    arlo_modectl_tick(&mc, 0U);
+    enter_mode(ARLO_MODE_RAW);
+    arlo_modectl_tick(&mc, 100U);
+    send_ping(100);
+    arlo_modectl_tick(&mc, 200U);
+    send_ping(101);
+    arlo_modectl_tick(&mc, 300U);
+    send_ping(102);
+    arlo_modectl_tick(&mc, 400U);
+    send_ping(103);
+    arlo_modectl_tick(&mc, 500U); /* settle released */
+
+    /* Valid output applied at t=500. */
+    TEST_ASSERT_EQUAL_INT(ARLO_MODECTL_RAW_MOTOR, send_raw_motor(200, -150, 104));
+    TEST_ASSERT_EQUAL_INT_MESSAGE(200, mc.pwm_l_us, "valid output applied");
+    TEST_ASSERT_EQUAL_INT_MESSAGE(-150, mc.pwm_r_us, "valid output applied");
+
+    /* Out-of-range frame over the applied output: clamped on apply,
+     * energize and liveness unaffected. */
+    TEST_ASSERT_EQUAL_INT(ARLO_MODECTL_RAW_MOTOR, send_raw_motor(32767, 0, 105));
+    TEST_ASSERT_EQUAL_INT_MESSAGE(500, mc.pwm_l_us, "clamped over the applied output");
+    TEST_ASSERT_EQUAL_INT_MESSAGE(0, mc.pwm_r_us, "in-range zero side applied");
+    TEST_ASSERT_EQUAL_UINT_MESSAGE(1, mc.raw_energized, "energize persists");
+
+    /* Follow-up liveness: PING at 600, valid RAW frame at 650, PING at
+     * 750 — the mode must survive the whole chain. */
+    arlo_modectl_tick(&mc, 600U);
+    send_ping(106);
+    arlo_modectl_tick(&mc, 650U);
+    TEST_ASSERT_EQUAL_INT(ARLO_MODECTL_RAW_MOTOR, send_raw_motor(40, -60, 107));
+    TEST_ASSERT_EQUAL_INT_MESSAGE(40, mc.pwm_l_us, "valid follow-up applied");
+    TEST_ASSERT_EQUAL_INT_MESSAGE(-60, mc.pwm_r_us, "valid follow-up applied");
+    arlo_modectl_tick(&mc, 750U);
+    send_ping(108);
+    arlo_modectl_tick(&mc, 849U);
+    TEST_ASSERT_EQUAL_UINT_MESSAGE(ARLO_MODE_RAW, mc.mode, "liveness persisted to 849 ms");
+    TEST_ASSERT_EQUAL_UINT_MESSAGE(0, mc.raw_expired, "not expired while fed");
+    /* Boundary: 200 ms after the last liveness (the t=750 PING). */
+    arlo_modectl_tick(&mc, 950U);
+    TEST_ASSERT_EQUAL_UINT_MESSAGE(ARLO_MODE_IDLE, mc.mode, "expiry 200 ms after the last PING");
+    TEST_ASSERT_EQUAL_UINT_MESSAGE(1, mc.raw_expired, "expiry observable");
+}
+
+static void test_raw_clamp_persistence_pending_replace(void) {
+    /* Persistence case (b): an out-of-range frame arrives while a
+     * settle request is pending. The pending slot ends up clamped, the
+     * PING follow-up keeps the watchdog alive across the whole settle
+     * window, and after the release a valid frame applies immediately —
+     * liveness persists end to end and the expiry still lands exactly
+     * 200 ms after the last liveness frame. */
+    arlo_modectl_tick(&mc, 0U);
+    enter_mode(ARLO_MODE_RAW);
+    TEST_ASSERT_EQUAL_INT(ARLO_MODECTL_RAW_MOTOR, send_raw_motor(300, -250, 110));
+    /* Out-of-range replaces the pending request with the clamped pair. */
+    TEST_ASSERT_EQUAL_INT(ARLO_MODECTL_RAW_MOTOR, send_raw_motor(-32768, 501, 111));
+    TEST_ASSERT_EQUAL_INT_MESSAGE(-500, mc.pwm_l_req_us, "pending clamped (left)");
+    TEST_ASSERT_EQUAL_INT_MESSAGE(500, mc.pwm_r_req_us, "pending clamped (right)");
+
+    /* PING follow-up across the settle window: liveness persists. */
+    arlo_modectl_tick(&mc, 100U);
+    send_ping(112);
+    arlo_modectl_tick(&mc, 200U);
+    send_ping(113);
+    arlo_modectl_tick(&mc, 300U);
+    send_ping(114);
+    arlo_modectl_tick(&mc, 400U);
+    send_ping(115);
+    arlo_modectl_tick(&mc, 500U);
+    TEST_ASSERT_EQUAL_UINT_MESSAGE(ARLO_MODE_RAW, mc.mode, "alive through the settle window");
+    TEST_ASSERT_EQUAL_UINT_MESSAGE(0, mc.raw_expired, "no spurious expiry");
+    TEST_ASSERT_EQUAL_INT_MESSAGE(-500, mc.pwm_l_us, "clamped pending applied at release");
+    TEST_ASSERT_EQUAL_INT_MESSAGE(500, mc.pwm_r_us, "clamped pending applied at release");
+
+    /* Valid frame right after the release applies immediately, then the
+     * watchdog expires exactly 200 ms after it (no liveness credit from
+     * the earlier clamped frame). */
+    arlo_modectl_tick(&mc, 550U);
+    TEST_ASSERT_EQUAL_INT(ARLO_MODECTL_RAW_MOTOR, send_raw_motor(10, -10, 116));
+    TEST_ASSERT_EQUAL_INT_MESSAGE(10, mc.pwm_l_us, "post-release frame applied immediately");
+    arlo_modectl_tick(&mc, 749U);
+    TEST_ASSERT_EQUAL_UINT_MESSAGE(ARLO_MODE_RAW, mc.mode, "199 ms after the last frame");
+    arlo_modectl_tick(&mc, 750U);
+    TEST_ASSERT_EQUAL_UINT_MESSAGE(ARLO_MODE_IDLE, mc.mode, "expired 200 ms after the last frame");
+}
+
+static void test_raw_clamp_energize_from_armed(void) {
+    /* Energize semantics under CLAMP: a garbage out-of-range frame
+     * saturates to a nonzero ±500, so it completes the armed ->
+     * energized transition exactly like a valid nonzero frame — even
+     * while the settle hold keeps the output centered, and even when
+     * only the clamped channel is nonzero (the other side zero). A
+     * frame that clamps to zero (only possible for an in-range 0/0)
+     * keeps the sub-state armed. */
+    arlo_modectl_tick(&mc, 0U);
+    enter_mode(ARLO_MODE_RAW);
+    TEST_ASSERT_EQUAL_UINT_MESSAGE(1, mc.raw_armed, "entry arms");
+    TEST_ASSERT_EQUAL_UINT_MESSAGE(0, mc.raw_energized, "entry does not energize");
+    memset(&cap, 0, sizeof cap);
+
+    /* Garbage frame (both channels out of range): clamped nonzero ->
+     * energize, output still settle-held at center. */
+    TEST_ASSERT_EQUAL_INT(ARLO_MODECTL_RAW_MOTOR, send_raw_motor(32767, -32768, 120));
+    TEST_ASSERT_EQUAL_UINT_MESSAGE(0, mc.raw_armed, "clamped nonzero clears armed");
+    TEST_ASSERT_EQUAL_UINT_MESSAGE(1, mc.raw_energized, "clamped nonzero energizes");
+    TEST_ASSERT_EQUAL_UINT_MESSAGE(1, mc.pwm_center, "energize does not bypass the hold");
+    TEST_ASSERT_EQUAL_UINT_MESSAGE(0, cap.count, "energize emits nothing");
+
+    /* Re-entry: energize via a mixed frame — zero in-range channel plus
+     * an out-of-range channel that clamps nonzero. */
+    memset(&cap, 0, sizeof cap);
+    TEST_ASSERT_EQUAL_INT_MESSAGE(ARLO_MODECTL_CONSUMED, send_set_mode(ARLO_MODE_IDLE, 121),
+                                  "back to IDLE");
+    enter_mode(ARLO_MODE_RAW);
+    TEST_ASSERT_EQUAL_UINT_MESSAGE(1, mc.raw_armed, "re-entry re-arms");
+    TEST_ASSERT_EQUAL_INT(ARLO_MODECTL_RAW_MOTOR, send_raw_motor(0, -32768, 122));
+    TEST_ASSERT_EQUAL_UINT_MESSAGE(1, mc.raw_energized, "clamped side alone energizes");
+    TEST_ASSERT_EQUAL_UINT_MESSAGE(0, mc.raw_armed, "armed cleared");
+
+    /* Contrast: a fresh entry with an in-range 0/0 frame stays armed —
+     * zero PWM feeds the watchdog but never energizes. */
+    memset(&cap, 0, sizeof cap);
+    TEST_ASSERT_EQUAL_INT_MESSAGE(ARLO_MODECTL_CONSUMED, send_set_mode(ARLO_MODE_IDLE, 123),
+                                  "back to IDLE");
+    enter_mode(ARLO_MODE_RAW);
+    TEST_ASSERT_EQUAL_INT(ARLO_MODECTL_RAW_MOTOR, send_raw_motor(0, 0, 124));
+    TEST_ASSERT_EQUAL_UINT_MESSAGE(1, mc.raw_armed, "zero PWM keeps the sub-state armed");
+    TEST_ASSERT_EQUAL_UINT_MESSAGE(0, mc.raw_energized, "zero PWM does not energize");
+}
+
 /* ---- PID CMD_VEL 2 s timeout + ramp-to-zero stub ----------------------
  *
  * Spec scenario IDs: S1
@@ -1275,6 +1600,12 @@ int main(void) {
     RUN_CASE(test_s13_settle_hold_blocks_then_releases);
     RUN_CASE(test_s12_estop_raw_pre_arm);
     RUN_CASE(test_raw_malformed_dropped);
+    RUN_CASE(test_raw_pwm_clamp_at_ingest);
+    RUN_CASE(test_raw_pwm_clamp_boundaries_and_mixed);
+    RUN_CASE(test_raw_pwm_clamp_settle_pending_replace);
+    RUN_CASE(test_raw_clamp_persistence_after_apply);
+    RUN_CASE(test_raw_clamp_persistence_pending_replace);
+    RUN_CASE(test_raw_clamp_energize_from_armed);
     RUN_CASE(test_e3c_pid_timeout_ramp_then_idle);
     RUN_CASE(test_e3c_cmd_vel_refreshes_timeout);
     RUN_CASE(test_e3c_no_timeout_outside_pid);
