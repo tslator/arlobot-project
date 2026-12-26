@@ -56,6 +56,19 @@ is reported INVALID (no new READ_ERROR slot state), the readable slot's image
 is still loaded so the robot stays usable, and the degraded medium surfaces
 via `STATUS.nvm_error` instead of being silently swallowed. Symmetric with A4
 on the commit side. No format, size, or protocol change.
+**Amendment A7 (2026-12-26)** ([ADR-0040](../adr/0040-nvram-seq-exhaustion-pre-write-rejection.md)):
+§4 step 3 gains the **seq-exhaustion pre-write rejection** — if
+`max(valid seq) == 0xFFFFFFFE` the derived seq would be the reserved
+`0xFFFFFFFF`, so the commit is rejected **before any write** (no row erased
+or programmed; only step 2's read-only classification has touched the
+medium): blob fault set, in-flight commit flag cleared, `NACK(NVM_ERROR)`;
+recovery requires `NVM_ERASE` (wipes **both** blobs — no per-blob erase in
+v0; FACTORY reboot, seq restarts at 1). §5 decision: boot does **not** set
+the fault when the highest-seq VALID slot has `seq == 0xFFFFFFFE` — boot
+faults continue to arise only from INVALID classifications and classification
+read failures; exhaustion surfaces at the first save attempt. The host
+protocol cannot distinguish exhaustion from a simultaneous media failure (no
+seq exposure; shared `NVM_ERROR`/fault). No format, size, or protocol change.
 **Scope:** persistent storage on PSoC5LP emulated EEPROM (and its sim file twin) for the
 clean-slate `arlobot_freesoc` reimplementation. Companion to `arlobot-protocol-v0.md`
 (frozen); this document requires **no protocol changes** — all interactions map onto
@@ -126,7 +139,9 @@ typedef struct {            /* 16 bytes, little-endian (matches Cortex-M3 + prot
   Header-first or payload-first tearing both invalidate a half-written slot.
 - `seq` comparison is plain u32 `>` (no wrap handling: 2^32 saves is unreachable at
   human save rates). Equal seq on two VALID slots is impossible by construction
-  (§4); if ever observed, treat both as INVALID (belt-and-braces).
+  (§4); if ever observed, treat both as INVALID (belt-and-braces). The
+  `0xFFFFFFFF` boundary is enforced at commit — the core never derives a
+  reserved seq (§4 step 3, A7).
 
 ### 3.1 Payloads
 
@@ -162,6 +177,16 @@ under a valid header are ignored (CRC covers `payload_size` bytes only).
    can lose the saved data. Boot classification (§5) is **not** changed by A4;
    its read-failure handling is tracked separately (bead arlobot-54n.10).
 3. `seq = max(valid seqs) + 1` (or 1 if none valid).
+   **Exhaustion pre-write rejection (A7, [ADR-0040](../adr/0040-nvram-seq-exhaustion-pre-write-rejection.md)):**
+   if `max(valid seq) == 0xFFFFFFFE`, the derived seq would be the reserved
+   `0xFFFFFFFF` (§5 excludes it from VALID), so reject the commit **before
+   any write** — no row is erased or programmed; only step 2's read-only
+   classification has touched the medium. Set this blob's fault, clear the
+   in-flight commit flag, `NACK(NVM_ERROR)`. Recovery requires `NVM_ERASE`
+   (erases **both** blobs — no per-blob erase in v0 — FACTORY reboot, seq
+   restarts at 1). The host cannot distinguish this rejection from a media
+   failure: seq is not exposed in the protocol and both surface as
+   `NACK(NVM_ERROR)` + `STATUS.nvm_error`.
 4. Erase + program the header row, then the payload rows.
 5. Read back the target header and payload. Verify that the complete 16-byte
    header and exactly `payload_size` payload bytes match the intended image,
@@ -261,9 +286,23 @@ successful commit of that blob or an `NVM_ERASE` reboot clears it).
 
 Blob fault flags are internal, per blob. `STATUS.nvm_error` (protocol bit3) = OR of
 the two blob faults. **Lifecycle:** set by boot-INVALID, a boot classification
-read failure (A6), or failed commit-verify; cleared by a successful commit of
+read failure (A6), failed commit-verify, or the seq-exhaustion rejection (A7);
+cleared by a successful commit of
 *that* blob (host recovers without reboot) or by
-`NVM_ERASE` (clean FACTORY reboot). Not sticky beyond that.
+`NVM_ERASE` (clean FACTORY reboot). Not sticky beyond that. An
+**exhaustion-set fault (A7)** is the one exception to the commit-clears route:
+no commit of an exhausted blob can succeed, so only `NVM_ERASE` (seq space
+reset at FACTORY) clears it.
+
+**VALID at the seq boundary (A7, [ADR-0040](../adr/0040-nvram-seq-exhaustion-pre-write-rejection.md)):**
+if the highest-seq VALID slot has `seq == 0xFFFFFFFE` (the blob is
+save-exhausted: the next commit would derive the reserved `0xFFFFFFFF`),
+boot loads it normally and sets **no fault**. Boot faults arise only from
+INVALID classifications and classification read failures — never from a
+VALID-but-unsaveable slot; a save-blocked robot stays drivable, and the
+exhaustion surfaces via the §4 step-3 rejection at the first save attempt
+(after which the fault lifecycle above applies, with `NVM_ERASE` as the only
+clear).
 
 While `nvm_error` is set, mode entry into PID/RAW is `NACK(NVM_ERROR)` (protocol §5.2,
 unchanged).
@@ -330,7 +369,7 @@ for this write pattern. **No wear leveling.** Reserved region untouched.
 | `CFG_SAVE` / `CAL_WRITE_TABLE` ACK | commit + read-back verify complete (§4); **host ACK timeout extended to 500 ms for these two commands only** (protocol v0.1 clarification); mid-save retry → `NACK(BUSY)` |
 | `CFG_LOAD` | reload persisted blob over RAM config. FACTORY → load defaults, ACK. INVALID → `NACK(NVM_ERROR)`, running config untouched |
 | `CFG_SET` / `CAL_CLEAR` / `CFG_CLEAR` | RAM-only; persistence only via SAVE |
-| `NVM_ERASE` | full erase of both regions (64 rows), then reboot → FACTORY; host tolerates MCU offline up to ~2 s before re-HELLO (§4); mid-commit arrival → **deferred** (req. 7 A5); post-ACK row failure → marker + reboot anyway + boot `fw_fault(nvm_erase_failed)` (§4 A5); ACK fully transmitted before erase/reboot acts (A5) |
+| `NVM_ERASE` | full erase of both regions (64 rows), then reboot → FACTORY; host tolerates MCU offline up to ~2 s before re-HELLO (§4); mid-commit arrival → **deferred** (req. 7 A5); post-ACK row failure → marker + reboot anyway + boot `fw_fault(nvm_erase_failed)` (§4 A5); ACK fully transmitted before erase/reboot acts (A5); also the **only recovery from seq exhaustion** (A7 — wipes both blobs, seq restarts at 1) |
 | Magic mismatch / malformed body (A5) | `CFG_SAVE`/`CFG_LOAD`/`CFG_CLEAR`/`CAL_CLEAR` (and `RESET`/`NVM_ERASE`/`ESTOP_CLEAR`, safety-v0 §7): magic mismatch or wrong body length → `NACK(BAD_PAYLOAD)`, **no effect** — no NVRAM touch, no RAM change, no reboot; checked **after** the pre-HELLO gate (`NACK(NOT_READY)`, protocol §2) and the non-controlling-client gate (`NACK(BUSY)`, protocol §2 C7), **before** command state gates (e.g. `CFG_LOAD` on an INVALID blob → `NACK(NVM_ERROR)`) |
 | Per-blob fault diagnosis by host | `CFG_LOAD` NACKs `NVM_ERROR` only for a bad config blob; `caps` bit1 / `CAL_GET_TABLE` reveal cal-blob state — no new protocol surface needed |
 | Config FACTORY vs VALID indistinguishable to host (C8, 2026-12-20) | `CFG_LOAD` ACKs identically whether the config blob was FACTORY (in-code defaults loaded) or VALID (saved values reloaded), so the host cannot tell "never saved" from "saved values" without reading all 19 keys; unlike cal (`caps` bit1), config has no capability bit. **Accepted for v0** — no new protocol surface; revisit if a host need emerges |
@@ -373,6 +412,7 @@ for this write pattern. **No wear leveling.** Reserved region untouched.
 | T17 | CRC-valid config slot with one out-of-bounds value (e.g. `lim.v_max = 500`, safety-v0 bounds table) | slot INVALID → defaults + config-blob fault → `nvm_error`; `SET_MODE(PID/RAW)` → `NACK(NVM_ERROR)` (safety-v0 amendment) |
 | T18 | `NVM_ERASE` with injected mid-erase row failure (sim file backend) | the ACK is the only response; the reboot still happens (§4 A5); boot: `fw_fault(nvm_erase_failed)` latched + §5 classification of the torn region (ERASED / old VALID / INVALID per rows reached) — no silent success claim; `RESET` clears the latch, re-erase recovers |
 | T19 | Magic mismatch / short body on `CFG_SAVE`/`CFG_LOAD`/`CFG_CLEAR`/`CAL_CLEAR` | `NACK(BAD_PAYLOAD)`, NVRAM and RAM untouched (§10 A5); pre-HELLO → `NACK(NOT_READY)` and non-controlling-client → `NACK(BUSY)` take precedence over the magic/body check |
+| T20 | Seq exhaustion (A7): plant a VALID slot with `seq = 0xFFFFFFFE` (sim file) + older VALID/ERASED partner | boot: blob VALID, **no fault** (§5 A7); `CFG_SAVE`/`CAL_WRITE_TABLE` → `NACK(NVM_ERROR)` with **zero write/erase ops** (medium byte-identical), fault set, PID/RAW entry then `NACK(NVM_ERROR)`; `NVM_ERASE` → FACTORY, seq restarts at 1, saves work again |
 
 ## 13. Size budget summary
 
@@ -413,4 +453,10 @@ the session gates; ACK fully transmitted before reset acts.
 A6 (ADR-0037): boot classification read failure (header row or payload) →
 **blob fault set even with a VALID other slot**; failed slot reported
 INVALID (no READ_ERROR state), readable image still loaded; degraded medium
-surfaces via `STATUS.nvm_error` instead of being swallowed.*
+surfaces via `STATUS.nvm_error` instead of being swallowed.
+A7 (ADR-0040): seq exhaustion — commit with `max(valid seq) == 0xFFFFFFFE`
+is rejected **before any write** (blob fault, in-flight flag cleared,
+`NACK(NVM_ERROR)`); recovery only via `NVM_ERASE` (both blobs, seq restarts
+at 1); boot does **not** fault a VALID max-seq slot at `0xFFFFFFFE` (boot
+faults stay INVALID/read-failure only); exhaustion is host-indistinguishable
+from media failure.*

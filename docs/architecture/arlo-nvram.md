@@ -43,7 +43,7 @@ jointly, so a slot is VALID or not — no partial trust (`nvram §3`) [E75]:
 | magic | u32 | blob identity (CONFIG `0x43464701` vs CAL `0x43414C01`) — stale or foreign data is rejected [E75], `nvram §3` |
 | fmt_version | u16 | payload layout; mismatch → INVALID, **no auto-migration in v0** [E128], `nvram §7` |
 | payload_size | u16 | must equal the expected size exactly (76 / 134) — never accept-smaller-and-fill [E76], `nvram §7` |
-| seq | u32 | monotonic commit number, higher wins; `0x00000000`/`0xFFFFFFFF` reserved as erased values [E77], `nvram §3` |
+| seq | u32 | monotonic commit number, higher wins; `0x00000000`/`0xFFFFFFFF` reserved as erased values; a commit that would derive `0xFFFFFFFF` is rejected pre-write — no wrap (A7) [E77], `nvram §3–§4` |
 | crc16 | u16 | CRC-16/CCITT-FALSE over header bytes 0..11 + payload — catches tearing either side of the write order [E86], `nvram §3` |
 | reserved | u16 | must be `0x0000` [E75] |
 
@@ -65,7 +65,10 @@ rewrites in place; boot loads the highest-seq VALID slot [E77], `nvram §4`:
    ranges, wire CRC); reject → NACK, NVRAM untouched [E79], `nvram §4`.
 2. Target the non-VALID slot (lower seq if both are VALID) — invariant:
    *never erase the only VALID copy* `nvram §4`.
-3. `seq = max(valid seqs) + 1`; erase + program header row, then payload rows.
+3. `seq = max(valid seqs) + 1`; if `max(valid seq) == 0xFFFFFFFE` the commit
+   is rejected **before any write** — fault + `NACK(NVM_ERROR)`, `NVM_ERASE`
+   is the only recovery (A7) `nvram §4`. Otherwise: erase + program header
+   row, then payload rows.
 4. Read back, recompute CRC; mismatch → `NACK(NVM_ERROR)` + blob fault;
    success → ACK — **ACK means durably persisted** `nvram §4`.
 
@@ -104,6 +107,11 @@ INVALID [E78], `nvram §5`:
 | ≥1 VALID slot | VALID | highest-seq VALID slot loaded into RAM [E77] |
 | both slots ERASED | FACTORY | in-code defaults, **no fault**; identity-cal fallback `nvram §5–§6` |
 | no VALID, ≥1 INVALID | INVALID | defaults loaded + blob fault → `nvm_error` (STATUS bit3) [E83] |
+
+A VALID slot at the seq boundary (`seq == 0xFFFFFFFE`, save-exhausted) boots
+normally with **no fault** — boot faults stay INVALID/read-failure only; the
+exhaustion surfaces at the first save via the §4 pre-write rejection, after
+which only `NVM_ERASE` clears the fault (A7) `nvram §4–§5`.
 
 A cal blob with no VALID slot → identity fallback defaults + cal-blob fault →
 `nvm_error`; while `nvm_error` is set, `SET_MODE(PID/RAW)` is refused with

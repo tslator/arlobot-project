@@ -19,7 +19,7 @@ Change rules: [ADR-0016](adr/0016-spec-change-process.md).
 | Document | Question it answers | Status |
 |---|---|---|
 | [arlobot-protocol-v0.md](specs/arlobot-protocol-v0.md) | Host ↔ MCU link: framing, session, messages, config keys, cal tables | Frozen 2026-12-19; amendments v0.1–v0.6 |
-| [nvram-blob-v0.md](specs/nvram-blob-v0.md) | Persistent storage: blob format, slot state machines, torn-write safety | Frozen 2026-12-19; amendments A1, A2 + safety amendment |
+| [nvram-blob-v0.md](specs/nvram-blob-v0.md) | Persistent storage: blob format, slot state machines, torn-write safety | Frozen 2026-12-19; amendments A1–A7 + safety amendment |
 | [cal-capture-v0.md](specs/cal-capture-v0.md) | Host-side `arlo cal capture` procedure and MCU interpretation conventions | Frozen 2026-12-19 |
 | [safety-v0.md](specs/safety-v0.md) | Layered safety model: watchdogs, FAULT, init order, estop policy | Agreed 2026-12-19; amendments C12, C17, C18 |
 | [repo-plan-v0.md](specs/repo-plan-v0.md) | Repo layout, build topology, codegen, CI gate, 34-bead breakdown | Frozen 2026-12-19/20; D9 revised by [ADR-0015](adr/0015-frozen-specs-home-docs-specs.md); amendments C12–C18 |
@@ -71,6 +71,7 @@ Architecture Decision Records, one per locked decision. Index:
 | [0037](adr/0037-nvram-boot-classification-read-failure.md) | NVRAM boot classification read failure sets the blob fault | Accepted 2026-12-25 |
 | [0038](adr/0038-raw-motor-clamp-policy.md) | RAW_MOTOR validation: CLAMP to ±500 µs at ingest, malformed silent drop, decode-gated watchdog liveness (protocol v0.7) | Accepted 2026-12-26 |
 | [0039](adr/0039-cmd-vel-finiteness-precedence.md) | CMD_VEL finiteness check precedes the PID mode gate: non-finite payload is `NACK(BAD_PAYLOAD)` in every mode, only non-finite rejects count in `cmd_reject_count` (safety-v0 C22 / protocol v0.8) | Accepted 2026-12-26 |
+| [0040](adr/0040-nvram-seq-exhaustion-pre-write-rejection.md) | NVRAM seq exhaustion: commit rejected before any write at `max(valid seq) == 0xFFFFFFFE` (fault + `NACK(NVM_ERROR)`, `NVM_ERASE` recovery); boot does not fault a VALID max-seq slot (nvram-blob-v0 A7) | Accepted 2026-12-26 |
 
 Raw interview inputs behind the specs: [`adr/context/`](adr/context/) (`context-brief`,
 audit trail only).

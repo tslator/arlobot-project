@@ -45,6 +45,10 @@
  * success clears this blob's fault, any write/verify failure sets it.
  * A re-entrant commit call (host retry mid-save, §4 step 6) returns
  * ARLO_NVM_COMMIT_BUSY without touching NVRAM.
+ * Seq exhaustion (A7, ADR-0040): if max(valid seq) == 0xFFFFFFFE the
+ * derived seq would be the reserved 0xFFFFFFFF, so the commit is rejected
+ * before any write (blob fault set, NVM_ERROR); recovery requires
+ * NVM_ERASE. Boot does not fault a VALID max-seq slot (§5).
  *
  * No libc beyond stdint/stddef/string; no libm (A6). The bounds test is
  * NaN-safe by construction (min <= v && v <= max is false for NaN).

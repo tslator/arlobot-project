@@ -1,5 +1,5 @@
 /* test_nvram.c — Unity tests for the NVRAM blob core (nvram-blob-v0 §12
- * T1-T13/T15/T17).
+ * T1-T13/T15/T17/T20).
  *
  * The rig runs the blob core over the sim file adapter (adapters/sim/
  * nvm_file.c) through an injected arlo_nvm_ops_t, so torn writes (T7),
@@ -17,7 +17,9 @@
  * ADR-0035: the read-back must be byte-identical to the intended image,
  * not merely self-consistent. The read-failure abort suite (test_d1/d2)
  * pins the §4 step-2 arms added by amendment A4 / ADR-0036: a failed
- * classification read aborts the commit before any write.
+ * classification read aborts the commit before any write. The
+ * seq-exhaustion suite (test_t20_*) pins the §4 step-3 pre-write rejection
+ * and §5 no-boot-fault decision added by amendment A7 / ADR-0040.
  *
  * Plan/decision IDs: N1, N2
  */
@@ -66,6 +68,7 @@ static const uint8_t *g_plant_payload; /* CFG_PAYLOAD_ROWS rows for C */
 static int g_fail_read_off = -1;       /* D1/D2: one-shot read failure at this
                                         * medium offset (header or payload row) */
 static unsigned g_write_calls;         /* total write_rows calls observed (D1/D2) */
+static unsigned g_erase_calls;         /* total erase_rows calls observed (T20/A7) */
 static unsigned g_feed_calls;          /* ops feed hook calls observed (ADR-0031) */
 static int g_fail_erase_row = -1;      /* one-shot: the single-row erase of this
                                         * row fails once (T18 transient model) */
@@ -90,6 +93,7 @@ static void rig_reset(void) {
     g_plant_payload = NULL;
     g_fail_read_off = -1;
     g_write_calls = 0;
+    g_erase_calls = 0;
     g_feed_calls = 0;
     g_fail_erase_row = -1;
 }
@@ -188,6 +192,7 @@ static bool rig_write(void *user, uint16_t off, const uint8_t *buf, uint16_t n_r
 
 static bool rig_erase(void *user, uint16_t off, uint16_t n_rows) {
     (void)user;
+    g_erase_calls++;
     if (g_dead) {
         return false;
     }
@@ -1491,6 +1496,204 @@ void test_d2_payload_read_failure_aborts_commit(void) {
     run_read_failure_abort(0x0010U); /* config slot A payload first row */
 }
 
+/* ---- T20 (A7 / ADR-0040): seq-exhaustion boundary suite --------------------
+ * §4 step 3: a commit whose derived seq would be the reserved 0xFFFFFFFF
+ * (max(valid seq) == 0xFFFFFFFE) is rejected BEFORE any write — blob fault
+ * set, NVM_ERROR; NVM_ERASE is the only recovery. §5: boot does NOT fault a
+ * VALID max-seq slot. The guard-path cases assert zero write_rows/erase_rows
+ * calls through the counting rig (unchanged bytes alone cannot prove the
+ * medium was never strobed), and the reserved-seq checks are
+ * classification-scoped via arlo_nvm_slot_state — a record carrying the
+ * reserved seq classifies INVALID (T5), so "every slot VALID-or-ERASED with
+ * blob seq == 0xFFFFFFFE" proves no reserved-seq record exists, without a
+ * raw byte scan (an erased all-0xFF header literally contains those bytes). */
+
+/* Commit through the public API for the given blob (payload is the blob's
+ * valid image: decoded-config source for config, §6 body for cal). */
+static arlo_nvm_commit_result_t ex_commit(arlo_nvm_blob_id_t blob, const arlo_config_t *cfg,
+                                          const uint8_t *cal_body) {
+    if (blob == ARLO_NVM_BLOB_CONFIG) {
+        return arlo_nvm_commit_config(&g_nvm, cfg);
+    }
+    (void)cfg;
+    return arlo_nvm_commit_cal(&g_nvm, cal_body, ARLO_NVM_CAL_PAYLOAD);
+}
+
+/* Build the blob's valid payload (config: every value mid-range; cal: the
+ * make_cal_body §6 body) plus the matching commit inputs. */
+static void ex_payload(arlo_nvm_blob_id_t blob, uint8_t *payload, arlo_config_t *cfg,
+                       uint8_t *cal_body) {
+    if (blob == ARLO_NVM_BLOB_CONFIG) {
+        unsigned i;
+        config_variant(cfg, 0, 0.5f);
+        for (i = 0; i < ARLO_CFG_KEY_COUNT; i++) {
+            put_f32(payload + i * 4U, cfg->values[i]);
+        }
+    } else {
+        make_cal_body(cal_body);
+        memcpy(payload, cal_body, ARLO_NVM_CAL_PAYLOAD);
+    }
+}
+
+/* Plant slot A at seq_a and (if seq_b != 0) slot B at seq_b; both carry the
+ * same valid payload. */
+static void ex_plant(arlo_nvm_blob_id_t blob, const uint8_t *payload, uint32_t seq_a,
+                     uint32_t seq_b) {
+    uint8_t image[ARLO_NVM_SLOT_SIZE];
+    uint32_t magic = blob == ARLO_NVM_BLOB_CONFIG ? ARLO_NVM_MAGIC_CONFIG : ARLO_NVM_MAGIC_CAL;
+    uint16_t psize = blob == ARLO_NVM_BLOB_CONFIG ? ARLO_NVM_CONFIG_PAYLOAD : ARLO_NVM_CAL_PAYLOAD;
+    uint16_t rows = blob == ARLO_NVM_BLOB_CONFIG ? CFG_ROWS : CAL_ROWS;
+    build_slot(image, magic, ARLO_NVM_FMT_VERSION, psize, seq_a, payload);
+    write_slot(blob, 0, image, rows);
+    if (seq_b != 0U) {
+        build_slot(image, magic, ARLO_NVM_FMT_VERSION, psize, seq_b, payload);
+        write_slot(blob, 1, image, rows);
+    }
+}
+
+/* Assert the blob region (both slots, 512 B) is byte-identical before/after
+ * a rejected commit. */
+static void ex_region(arlo_nvm_blob_id_t blob, uint8_t *buf) {
+    file_read((uint16_t)((uint16_t)blob * 0x0200U), buf, 2U * ARLO_NVM_SLOT_SIZE);
+}
+
+/* Case 1 (positive boundary): slots {0xFFFFFFFD, erased} → the commit is
+ * legal, lands on the erased slot with seq == 0xFFFFFFFE, and the boot that
+ * follows loads it with no fault (§5 A7). The next commit then hits the §4
+ * guard — proving the guard fires exactly at the boundary, not before. */
+static void run_seq_exhaustion_positive(arlo_nvm_blob_id_t blob) {
+    arlo_config_t cfg;
+    uint8_t cal_body[ARLO_NVM_CAL_PAYLOAD];
+    uint8_t payload[ARLO_NVM_CAL_PAYLOAD];
+    ex_payload(blob, payload, &cfg, cal_body);
+    ex_plant(blob, payload, 0xFFFFFFFDU, 0U);
+    boot_core();
+    TEST_ASSERT_EQUAL_INT(ARLO_NVM_BLOB_VALID, arlo_nvm_blob_state(&g_nvm, blob));
+    TEST_ASSERT_EQUAL_UINT32(0xFFFFFFFDU, g_nvm.blob[blob].seq);
+    TEST_ASSERT_FALSE(arlo_nvm_blob_fault(&g_nvm, blob));
+    /* Commit: derived seq 0xFFFFFFFE is NOT reserved → success. */
+    TEST_ASSERT_EQUAL_INT(ARLO_NVM_COMMIT_OK, ex_commit(blob, &cfg, cal_body));
+    TEST_ASSERT_EQUAL_UINT32(0xFFFFFFFEU, g_nvm.blob[blob].seq);
+    TEST_ASSERT_FALSE(arlo_nvm_blob_fault(&g_nvm, blob));
+    TEST_ASSERT_EQUAL_INT((int)ARLO_NVM_SLOT_VALID, (int)arlo_nvm_slot_state(&g_nvm, blob, 1));
+    /* Reboot: the max-seq VALID slot loads with no fault (§5 A7 decision). */
+    boot_core();
+    TEST_ASSERT_EQUAL_INT(ARLO_NVM_BLOB_VALID, arlo_nvm_blob_state(&g_nvm, blob));
+    TEST_ASSERT_EQUAL_UINT32(0xFFFFFFFEU, g_nvm.blob[blob].seq);
+    TEST_ASSERT_FALSE(arlo_nvm_blob_fault(&g_nvm, blob));
+    TEST_ASSERT_FALSE(arlo_nvm_nvm_error(&g_nvm));
+    /* The very next commit is the exhausted one: rejected, zero writes. */
+    g_write_calls = 0;
+    g_erase_calls = 0;
+    TEST_ASSERT_EQUAL_INT(ARLO_NVM_COMMIT_NVM_ERROR, ex_commit(blob, &cfg, cal_body));
+    TEST_ASSERT_EQUAL_INT(0, (int)g_write_calls);
+    TEST_ASSERT_EQUAL_INT(0, (int)g_erase_calls);
+    TEST_ASSERT_TRUE(arlo_nvm_blob_fault(&g_nvm, blob));
+}
+
+/* Cases 2–4 (rejection + reboot + single-valid): plant an exhausted pair
+ * (seq_b = 0xFFFFFFFD, or 0 for the single-valid {0xFFFFFFFE, erased}
+ * variant), then pin the full A7 contract:
+ * - boot: blob VALID from the max-seq slot, NO fault (§5 A7 — the reboot
+ *   case runs off this same planted medium);
+ * - commit: NVM_ERROR + fault + nvm_error, ZERO write_rows/erase_rows calls,
+ *   medium byte-identical, RAM image untouched, busy cleared (a repeat
+ *   attempt returns NVM_ERROR, not BUSY);
+ * - reboot: VALID, no fault, classification shows no reserved-seq record;
+ * - next commit: rejected again, still zero writes (permanent lockout until
+ *   NVM_ERASE — recovery itself is T13's scope). */
+static void run_seq_exhaustion_reject(arlo_nvm_blob_id_t blob, uint32_t seq_b) {
+    arlo_config_t cfg;
+    uint8_t cal_body[ARLO_NVM_CAL_PAYLOAD];
+    uint8_t payload[ARLO_NVM_CAL_PAYLOAD];
+    uint8_t before[2 * ARLO_NVM_SLOT_SIZE], after[2 * ARLO_NVM_SLOT_SIZE];
+    arlo_nvm_slot_state_t want_b = seq_b ? ARLO_NVM_SLOT_VALID : ARLO_NVM_SLOT_ERASED;
+    ex_payload(blob, payload, &cfg, cal_body);
+    ex_plant(blob, payload, 0xFFFFFFFEU, seq_b);
+    /* §5 A7: boot loads the VALID max-seq slot and sets NO fault. */
+    boot_core();
+    TEST_ASSERT_EQUAL_INT(ARLO_NVM_BLOB_VALID, arlo_nvm_blob_state(&g_nvm, blob));
+    TEST_ASSERT_EQUAL_UINT32(0xFFFFFFFEU, g_nvm.blob[blob].seq);
+    TEST_ASSERT_FALSE(arlo_nvm_blob_fault(&g_nvm, blob));
+    TEST_ASSERT_FALSE(arlo_nvm_nvm_error(&g_nvm));
+    ex_region(blob, before);
+    /* Rejection: NVM_ERROR + fault, medium untouched, zero strobes. */
+    g_write_calls = 0;
+    g_erase_calls = 0;
+    TEST_ASSERT_EQUAL_INT(ARLO_NVM_COMMIT_NVM_ERROR, ex_commit(blob, &cfg, cal_body));
+    TEST_ASSERT_EQUAL_INT(0, (int)g_write_calls); /* §4 step 3 A7: before any write */
+    TEST_ASSERT_EQUAL_INT(0, (int)g_erase_calls);
+    TEST_ASSERT_TRUE(arlo_nvm_blob_fault(&g_nvm, blob));
+    TEST_ASSERT_TRUE(arlo_nvm_nvm_error(&g_nvm));
+    ex_region(blob, after);
+    TEST_ASSERT_EQUAL_MEMORY(before, after, sizeof before);
+    if (blob == ARLO_NVM_BLOB_CONFIG) {
+        config_assert_eq(&cfg, arlo_nvm_config_image(&g_nvm)); /* RAM image untouched */
+    } else {
+        TEST_ASSERT_EQUAL_MEMORY(cal_body, arlo_nvm_cal_image(&g_nvm), ARLO_NVM_CAL_PAYLOAD);
+    }
+    /* busy cleared on the guard's return path: a repeat attempt is rejected
+     * on the seq check, not as a mid-save BUSY. */
+    TEST_ASSERT_EQUAL_INT(ARLO_NVM_COMMIT_NVM_ERROR, ex_commit(blob, &cfg, cal_body));
+    TEST_ASSERT_EQUAL_INT(0, (int)g_write_calls);
+    /* Reboot (§5 A7): VALID from the max-seq slot, no boot fault. The
+     * classification is the reserved-seq check: a record with seq
+     * 0xFFFFFFFF classifies INVALID (T5), so slot A VALID + slot B as
+     * planted + blob seq 0xFFFFFFFE proves the medium carries no
+     * reserved-seq record — no raw byte scan (an erased header literally
+     * contains 0xFF bytes). */
+    boot_core();
+    TEST_ASSERT_EQUAL_INT(ARLO_NVM_BLOB_VALID, arlo_nvm_blob_state(&g_nvm, blob));
+    TEST_ASSERT_EQUAL_INT((int)ARLO_NVM_SLOT_VALID, (int)arlo_nvm_slot_state(&g_nvm, blob, 0));
+    TEST_ASSERT_EQUAL_INT((int)want_b, (int)arlo_nvm_slot_state(&g_nvm, blob, 1));
+    TEST_ASSERT_EQUAL_UINT32(0xFFFFFFFEU, g_nvm.blob[blob].seq);
+    TEST_ASSERT_FALSE(arlo_nvm_blob_fault(&g_nvm, blob));
+    TEST_ASSERT_FALSE(arlo_nvm_nvm_error(&g_nvm));
+    if (blob == ARLO_NVM_BLOB_CONFIG) {
+        config_assert_eq(&cfg, arlo_nvm_config_image(&g_nvm));
+    } else {
+        TEST_ASSERT_EQUAL_MEMORY(cal_body, arlo_nvm_cal_image(&g_nvm), ARLO_NVM_CAL_PAYLOAD);
+    }
+    /* Next commit: still rejected, still zero writes (only NVM_ERASE
+     * recovers — the exhaustion-set fault cannot be commit-cleared). */
+    g_write_calls = 0;
+    g_erase_calls = 0;
+    TEST_ASSERT_EQUAL_INT(ARLO_NVM_COMMIT_NVM_ERROR, ex_commit(blob, &cfg, cal_body));
+    TEST_ASSERT_EQUAL_INT(0, (int)g_write_calls);
+    TEST_ASSERT_EQUAL_INT(0, (int)g_erase_calls);
+    TEST_ASSERT_TRUE(arlo_nvm_blob_fault(&g_nvm, blob));
+}
+
+/* Case 1, config blob. */
+void test_t20_seq_exhaustion_positive_boundary_config(void) {
+    run_seq_exhaustion_positive(ARLO_NVM_BLOB_CONFIG);
+}
+
+/* Case 1, cal blob. */
+void test_t20_seq_exhaustion_positive_boundary_cal(void) {
+    run_seq_exhaustion_positive(ARLO_NVM_BLOB_CAL);
+}
+
+/* Cases 2+3, config blob: {0xFFFFFFFE, 0xFFFFFFFD} reject + reboot + re-reject. */
+void test_t20_seq_exhaustion_rejects_before_write_config(void) {
+    run_seq_exhaustion_reject(ARLO_NVM_BLOB_CONFIG, 0xFFFFFFFDU);
+}
+
+/* Cases 2+3, cal blob. */
+void test_t20_seq_exhaustion_rejects_before_write_cal(void) {
+    run_seq_exhaustion_reject(ARLO_NVM_BLOB_CAL, 0xFFFFFFFDU);
+}
+
+/* Case 4, config blob: single-valid {0xFFFFFFFE, erased}. */
+void test_t20_seq_exhaustion_single_valid_slot_config(void) {
+    run_seq_exhaustion_reject(ARLO_NVM_BLOB_CONFIG, 0U);
+}
+
+/* Case 4, cal blob: single-valid {0xFFFFFFFE, erased}. */
+void test_t20_seq_exhaustion_single_valid_slot_cal(void) {
+    run_seq_exhaustion_reject(ARLO_NVM_BLOB_CAL, 0U);
+}
+
 /* ---- erase-aware flash-semantics ops mock (adapter-contract illustration) --
  * A flash model whose rows track programmed-vs-erased state and whose
  * write_rows implements the port contract's blocking erase+program
@@ -1632,6 +1835,12 @@ int main(void) {
     RUN_CASE(test_c_crc_collision_payload_substitution);
     RUN_CASE(test_d1_header_read_failure_aborts_commit);
     RUN_CASE(test_d2_payload_read_failure_aborts_commit);
+    RUN_CASE(test_t20_seq_exhaustion_positive_boundary_config);
+    RUN_CASE(test_t20_seq_exhaustion_positive_boundary_cal);
+    RUN_CASE(test_t20_seq_exhaustion_rejects_before_write_config);
+    RUN_CASE(test_t20_seq_exhaustion_rejects_before_write_cal);
+    RUN_CASE(test_t20_seq_exhaustion_single_valid_slot_config);
+    RUN_CASE(test_t20_seq_exhaustion_single_valid_slot_cal);
     RUN_CASE(test_erase_aware_flash_contract);
     return UnityEnd();
 }

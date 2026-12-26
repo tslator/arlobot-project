@@ -449,12 +449,26 @@ static arlo_nvm_commit_result_t commit_blob(arlo_nvm_t *n, arlo_nvm_blob_id_t bl
     }
     base = SLOT_BASE(blob, target);
 
-    /* Step 3: seq = max(valid seqs) + 1, or 1 if none valid. */
+    /* Step 3: seq = max(valid seqs) + 1, or 1 if none valid.
+     * A7 (§4 step 3, ADR-0040): seq-exhaustion pre-write rejection. If
+     * max(valid seq) == 0xFFFFFFFE the derived seq would be the reserved
+     * 0xFFFFFFFF (§5 excludes it from VALID), so reject the commit before
+     * any write — no row is erased or programmed; only step 2's read-only
+     * classification has touched the medium. Writing the reserved record
+     * would destroy the backup slot (verify rejects it) and lock the blob
+     * out of saving forever. Recovery requires NVM_ERASE (both blobs, seq
+     * restarts at 1). The host sees NACK(NVM_ERROR) + STATUS.nvm_error,
+     * indistinguishable from a media failure (no seq exposure). */
     best_seq = 0;
     for (i = 0; i < 2U; i++) {
         if (st[i] == ARLO_NVM_SLOT_VALID && seq[i] > best_seq) {
             best_seq = seq[i];
         }
+    }
+    if (best_seq == 0xFFFFFFFEU) {
+        n->blob[blob].fault = 1u;
+        n->busy = 0u; /* clear the in-flight commit flag (§4 step 3 / A7) */
+        return ARLO_NVM_COMMIT_NVM_ERROR;
     }
     {
         uint32_t new_seq = best_seq + 1U;
