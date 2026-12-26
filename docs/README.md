@@ -70,6 +70,7 @@ Architecture Decision Records, one per locked decision. Index:
 | [0036](adr/0036-nvram-commit-abort-on-read-failure.md) | NVRAM commit abort on slot classification read failure (header or payload) | Accepted 2026-12-25 |
 | [0037](adr/0037-nvram-boot-classification-read-failure.md) | NVRAM boot classification read failure sets the blob fault | Accepted 2026-12-25 |
 | [0038](adr/0038-raw-motor-clamp-policy.md) | RAW_MOTOR validation: CLAMP to ±500 µs at ingest, malformed silent drop, decode-gated watchdog liveness (protocol v0.7) | Accepted 2026-12-26 |
+| [0039](adr/0039-cmd-vel-finiteness-precedence.md) | CMD_VEL finiteness check precedes the PID mode gate: non-finite payload is `NACK(BAD_PAYLOAD)` in every mode, only non-finite rejects count in `cmd_reject_count` (safety-v0 C22 / protocol v0.8) | Accepted 2026-12-26 |
 
 Raw interview inputs behind the specs: [`adr/context/`](adr/context/) (`context-brief`,
 audit trail only).
