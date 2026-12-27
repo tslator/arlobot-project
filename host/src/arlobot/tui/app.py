@@ -232,8 +232,8 @@ class ConsoleApp(App[None]):
             self._connect_link()
 
     def on_unmount(self) -> None:
-        # Unsubscribe first so no post lands on a closing app; shutdown is
-        # idempotent and bounded by the reader's poll timeout + join.
+        # Stop new callbacks before shutting down the session. Messages
+        # already queued may still be dispatched while the screen is removed.
         self.session.unsubscribe(self._forward_event)
         self.session.shutdown()
 
@@ -253,6 +253,9 @@ class ConsoleApp(App[None]):
     # -- event handling (UI thread) -------------------------------------------
 
     def on_console_event_message(self, message: ConsoleEventMessage) -> None:
+        # Textual removes screen widgets before it dispatches app unmount.
+        if not self.is_running:
+            return
         event = message.event
         if event.kind is ConsoleEventKind.CONNECTED:
             self._on_connected(event.payload)
@@ -288,6 +291,8 @@ class ConsoleApp(App[None]):
             self.query_one(ReplPane).note_command_result(result)
 
     def on_link_failed_message(self, message: LinkFailedMessage) -> None:
+        if not self.is_running:
+            return
         self.query_one("#conn-id", Static).update(
             f"[bold red]connect failed[/] {self._endpoint_text()}"
         )

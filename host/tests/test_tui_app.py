@@ -25,10 +25,10 @@ import pytest
 pytest.importorskip("textual")
 pytest.importorskip("pytest_textual_snapshot")
 
-from arlobot.console import ConsoleSession
+from arlobot.console import ConsoleEvent, ConsoleEventKind, ConsoleSession
 from arlobot.gen import codec
-from arlobot.link import TcpTransport
-from arlobot.tui.app import ConsoleApp, main
+from arlobot.link import CommandResult, TcpTransport
+from arlobot.tui.app import ConsoleApp, LinkFailedMessage, main
 from arlobot.tui.repl import ReplPane
 from arlobot.tui.status import StatusPane
 from bridge_fakes import FakeClock, FakeTransport
@@ -289,6 +289,55 @@ async def _app_exit_shuts_down_session():
 
 def test_app_exit_shuts_down_session():
     asyncio.run(_app_exit_shuts_down_session())
+
+
+@pytest.mark.parametrize("event_type", ["command_result", "link_failed"])
+def test_late_events_during_screen_teardown(event_type):
+    async def run():
+        setup = Setup()
+
+        class TeardownApp(ConsoleApp):
+            def __init__(self):
+                super().__init__(setup.session, clock=setup.clock)
+                self.event_handled = asyncio.Event()
+
+            def on_console_event_message(self, message):
+                try:
+                    super().on_console_event_message(message)
+                finally:
+                    if message.event.kind is ConsoleEventKind.COMMAND_RESULT:
+                        self.event_handled.set()
+
+            def on_link_failed_message(self, message):
+                try:
+                    super().on_link_failed_message(message)
+                finally:
+                    self.event_handled.set()
+
+            async def _close_all(self):
+                await self.query_one("#body").remove()
+                if event_type == "command_result":
+                    self.session.events.publish(
+                        ConsoleEvent(
+                            ConsoleEventKind.COMMAND_RESULT,
+                            CommandResult(msg_id=int(codec.MsgId.CMD_VEL), seq=31),
+                        )
+                    )
+                else:
+                    self.post_message(LinkFailedMessage("late connection failure"))
+                try:
+                    await asyncio.wait_for(self.event_handled.wait(), timeout=3.0)
+                finally:
+                    await super()._close_all()
+
+        setup.app = TeardownApp()
+        async with setup.app.run_test() as pilot:
+            await connected(setup, pilot)
+        assert setup.app.event_handled.is_set()
+        assert not setup.session.connected
+        assert setup.transport.closed
+
+    asyncio.run(run())
 
 
 # -- CLI entry point (--tcp / --port) -------------------------------------------
