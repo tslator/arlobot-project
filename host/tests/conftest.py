@@ -52,6 +52,7 @@ LAYER_BY_FILE: dict[str, str] = {
     "test_link_vectors": "integration",
     "test_make_sh_stale_cache": "system",
     "test_packaging_tui_extra": "system",
+    "test_psoc_source_roots": "unit",
     "test_session_conformance_sim": "system",
     "test_smoke": "unit",
     "test_tui_app": "integration",
