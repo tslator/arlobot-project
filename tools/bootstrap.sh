@@ -7,17 +7,17 @@
 # dev group in the root pyproject.toml, locked by uv.lock. Re-running this
 # script is always safe (uv sync is idempotent).
 #
-# C-compiler policy:
-#   * In this sandbox, the C11 compiler is `zig cc` (from the pinned
-#     `ziglang` PyPI wheel). The wheel exposes it as `python-zig` (aka
-#     `python -m ziglang`) in the venv: `uv run python -m ziglang cc`.
-#     CMake builds use it via e.g.
-#     `cmake -B build -G Ninja -DCMAKE_C_COMPILER=$PWD/.venv/bin/python-zig`
-#     or `CC="python-zig cc"` for plain invocations.
-#   * On real machines, use the system gcc and clang (the CI matrix in
-#     repo-plan-v0 §3.3 builds with both). This script then simply keeps the
-#     Python-side tools (cmake, ninja, pytest, ruff, black) in sync; the
-#     ziglang wheel is harmless there.
+# C-compiler policy (ADR-0027, ADR-0042):
+#   * The tools container (tools/Dockerfile, run via tools/run.sh or
+#     tools/make.sh) is the compiler source: it ships the real §3.3 gcc and
+#     clang matrix. This .venv owns policy tools only (cmake/ninja pins,
+#     pytest, ruff, black, clang-format) — it provides no C compiler.
+#   * There is no in-venv C compiler fallback: the retired `ziglang` wheel
+#     workaround was removed (ADR-0042). Compiling without a system C
+#     compiler requires the tools container: ./tools/make.sh ci.
+#   * On real machines with system gcc/clang (the CI matrix in repo-plan-v0
+#     §3.3 builds with both), this script simply keeps the Python-side tools
+#     in sync.
 #
 # Usage:  sh tools/bootstrap.sh
 # Verify: uv run cmake --version   (or .venv/bin/cmake --version, etc.)
@@ -50,7 +50,6 @@ check ninja  .venv/bin/ninja --version
 check pytest .venv/bin/pytest --version
 check ruff   .venv/bin/ruff --version
 check black  .venv/bin/black --version
-check "zig cc" .venv/bin/python-zig cc --version
 
 if [ "$fail" -ne 0 ]; then
   echo "bootstrap incomplete — see FAIL lines above" >&2

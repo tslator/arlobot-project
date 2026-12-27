@@ -50,8 +50,9 @@
 # Toolchain policy:
 #   * cmake/ctest and clang-format: prefer the system binaries (real machines,
 #     where §3.3 wants the gcc/clang matrix); fall back to the pinned .venv
-#     copies. The .venv fallback for cmake uses the sandbox recipe from
-#     firmware/CMakeLists.txt: Ninja + zig cc via tools/zig-cc / tools/zig-ar.
+#     copies. A system C compiler is mandatory: without one the build steps
+#     hard-fail and point at the tools container (ADR-0027, ADR-0042 — the
+#     old zig cc sandbox fallback is retired).
 #   * pytest/ruff/black: prefer the pinned .venv copies (reproducible); fall
 #     back to system copies if no .venv exists.
 #   * ARLBOT_TOOL_PREFERENCE=system|venv (default system) makes the above
@@ -177,11 +178,10 @@ step_codegen() {
 step_build() {
   # Purely build-only (bead arlobot-bkz): configure + compile, no test run —
   # ctest lives in step_test so `ci.sh build` is a standalone build gate.
-  # Tool resolution follows ARLBOT_TOOL_PREFERENCE (see header). The zig cc
-  # recipe is chosen by compiler availability only — it is the sandbox
-  # stand-in for a missing system C compiler, independent of which cmake
-  # binary is in use (ADR-0027 design §4: pinned cmake + real compilers is
-  # a valid combination).
+  # Tool resolution follows ARLBOT_TOOL_PREFERENCE (see header). The C
+  # compiler is resolved by compiler availability only, independent of which
+  # cmake binary is in use (ADR-0027 design §4: pinned cmake + real
+  # compilers is a valid combination).
   cmake_bin=$(prefer_system cmake)
   echo "  cmake: $("$cmake_bin" --version | head -1) ($cmake_bin); build dir: $build_dir"
   cmake_recipe
@@ -192,11 +192,12 @@ step_build() {
 # Resolve the CMake configure recipe for the current environment into
 # $cmake_gen (generator flag), $cmake_comp (compiler flags), and
 # $cmake_launcher (compiler-launcher flag), shared by the plain build and
-# the sanitizer tree. System cc when present — keeping the default (Unix
+# the sanitizer tree. System cc is required — keeping the default (Unix
 # Makefiles) generator where make exists so existing caches stay valid,
 # falling back to the pinned Ninja where it doesn't (.venv/bin goes on PATH
-# for the invocation); otherwise the sandbox zig cc stand-in (ADR-0027
-# design §4).
+# for the invocation). Without a system C compiler there is no fallback:
+# the tools container is the compiler source (ADR-0027; the retired zig cc
+# sandbox stand-in was removed by ADR-0042).
 cmake_recipe() {
   if command -v cc >/dev/null 2>&1; then
     echo "  compiler: system cc ($(cc --version 2>/dev/null | head -1))"
@@ -204,9 +205,8 @@ cmake_recipe() {
     if ! command -v make >/dev/null 2>&1; then cmake_gen="-G Ninja"; fi
     cmake_comp=""
   else
-    echo "  compiler: zig cc (sandbox recipe — no system C compiler)"
-    cmake_gen="-G Ninja"
-    cmake_comp="-DCMAKE_C_COMPILER=$repo_root/tools/zig-cc -DCMAKE_AR=$repo_root/tools/zig-ar"
+    echo "ERROR: no system C compiler — run the gate in the tools container: ./tools/make.sh ci (ADR-0027)" >&2
+    exit 1
   fi
   # ccache integration (bead arlobot-q4m, tools-container design §5.5): route
   # compiles through ccache when the environment ships it — the tools image
@@ -426,9 +426,12 @@ step_tsan() {
   # Runner diagnosis (measured 2026-12-27 in the pilot sandbox):
   #   TSan maps a fixed shadow-memory layout at startup and aborts on
   #   kernels with high ASLR entropy (vm.mmap_rnd_bits > 30; Ubuntu
-  #   LP #2056762, google/sanitizers #1716). Observed here:
-  #     * host zig-cc: "FATAL: ThreadSanitizer: encountered an incompatible
-  #       memory layout but was unable to disable ASLR" (runtime abort);
+  #   LP #2056762, google/sanitizers #1716). Observed here (the zig-cc
+  #   entry is historical: that retired sandbox compiler was removed by
+  #   ADR-0042; the ASLR conclusion holds for the container compilers too):
+  #     * zig cc (retired sandbox recipe): "FATAL: ThreadSanitizer:
+  #       encountered an incompatible memory layout but was unable to
+  #       disable ASLR" (runtime abort);
   #     * tools-container gcc 13.3: "FATAL: ThreadSanitizer: unexpected
   #       memory mapping", exit 66;
   #     * tools-container clang 18.1 ships without the TSan runtime
@@ -455,22 +458,19 @@ step_tsan() {
   tsan_flags="-fsanitize=thread -fno-omit-frame-pointer -g"
   cmake_recipe
 
-  # Resolve the C compiler cmake_recipe will hand to CMake (zig-cc under the
-  # .venv fallback, the system default cc inside the tools container).
+  # Resolve the C compiler cmake_recipe hands to CMake: always the system
+  # default cc (cmake_recipe hard-fails when there is none; the tools
+  # container ships gcc/clang as cc).
   cc_probe=cc
-  for tok in $cmake_comp; do
-    case "$tok" in
-      -DCMAKE_C_COMPILER=*) cc_probe=${tok#-DCMAKE_C_COMPILER=} ;;
-    esac
-  done
 
   # Preflight: compile and run a race-free two-thread program under TSan.
   # pthread_join establishes happens-before for the write, so a healthy
   # runtime exits 0 with no ThreadSanitizer output. Anything else (FATAL
   # abort, CHECK failure, signal) means this runner cannot execute TSan.
-  # The abort is probabilistic under high ASLR entropy (measured 2026-12-27:
-  # zig-cc TSan started cleanly 2/8 runs here before every later process
-  # died at runtime), so the probe runs repeatedly — one lucky layout must
+  # The abort is probabilistic under high ASLR entropy (measured 2026-12-27
+  # with the then-current zig cc recipe — since retired by ADR-0042: it
+  # started cleanly 2/8 runs here before every later process died at
+  # runtime), so the probe runs repeatedly — one lucky layout must
   # not let the leg proceed to a build that cannot run.
   probe_dir="${TMPDIR:-/tmp}/arlobot-tsan-preflight-$$"
   mkdir -p "$probe_dir"

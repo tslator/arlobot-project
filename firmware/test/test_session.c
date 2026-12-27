@@ -1013,7 +1013,7 @@ static void test_rehello_transfers_control(void) {
  * refused before HELLO), so the second-client feed is pinned here, at
  * the session boundary the forwarding rule reads. */
 static void test_ping_client_blind_watchdog_feed(void) {
-    uint8_t pwm[4] = {0x2C, 0x01, 0x2C, 0x01}; /* RAW_MOTOR(+300, +300) */
+    uint8_t pwm[4] = {0x2C, 0x01, 0x2C, 0x01};   /* RAW_MOTOR(+300, +300) */
     handle_hello_from(1U, TEST_FW_MAJOR, 0U, 1); /* client 1 controls */
     /* The controlling client's PING: one PONG, nothing else. */
     handle_ping_from(1U, 100U, 2);

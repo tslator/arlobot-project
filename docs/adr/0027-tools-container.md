@@ -1,6 +1,6 @@
 # ADR-0027 — Project tools container (tools/Dockerfile) with socket-mode coexistence
 
-**Status:** Accepted (2026-12-23) — decision 1 (version ownership) amended by [ADR-0028](0028-tool-container-version-source-of-truth.md)
+**Status:** Accepted (2026-12-23) — decision 1 (version ownership) amended by [ADR-0028](0028-tool-container-version-source-of-truth.md); decision 2's zig cc sandbox flow is superseded by [ADR-0042](0042-retire-zig-sandbox-fallback.md)
 **Source:** tools-container design note ([tools-container.md](../design/tools-container.md)) ·
 repo-plan-v0 §3.3 compiler-matrix requirement [E114], [E121]
 

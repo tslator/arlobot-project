@@ -3,9 +3,10 @@
 # This is NOT a distributable package. The `arlobot` distribution lives in
 # host/pyproject.toml (repo-plan-v0 §5); protocol/codegen has its own project.
 # This root project exists only to pin the sandbox dev toolchain (cmake, ninja,
-# pytest, ruff, black, clang-format, ziglang) via uv so `tools/bootstrap.sh`
-# can reproduce it on any machine. See tools/bootstrap.sh header for the
-# C-compiler policy.
+# pytest, ruff, black, clang-format) via uv so `tools/bootstrap.sh` can
+# reproduce it on any machine. The .venv owns policy tools only — compiling
+# happens in the tools container (ADR-0027, ADR-0042). See tools/bootstrap.sh
+# header for the C-compiler policy.
 [project]
 name = "arlobot-dev-tools"
 version = "0.0.0"
@@ -35,7 +36,6 @@ dev = [
     "pytest-textual-snapshot==1.1.0",
     "syrupy>=7,<8",
     "ruff==0.17.8",
-    "ziglang==0.17.1",
     # Local workspace distributions (sources below), kept editable so
     # `uv sync --locked` reproduces the full dev environment (pytest host/
     # needs `arlobot` installed; check_codegen will need `arlobot_codegen`).

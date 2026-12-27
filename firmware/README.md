@@ -14,18 +14,14 @@ ctest --test-dir build --output-on-failure
 
 Use `CC=clang cmake -B build-clang -S firmware` for the clang leg.
 
-**Pilot sandbox** (no system compiler; zig cc from the pinned ziglang wheel,
-see `tools/bootstrap.sh`):
+Everywhere else (no system C compiler), build and test in the tools
+container — the sanctioned toolchain (ADR-0027; the old `tools/zig-cc` /
+`tools/zig-ar` sandbox shims were retired by ADR-0042):
 
 ```sh
-.venv/bin/cmake -B build -G Ninja -S firmware \
-  -DCMAKE_C_COMPILER=$PWD/tools/zig-cc -DCMAKE_AR=$PWD/tools/zig-ar
-.venv/bin/cmake --build build
-.venv/bin/ctest --test-dir build --output-on-failure
+./tools/make.sh build
+./tools/make.sh test
 ```
-
-`tools/zig-cc` and `tools/zig-ar` are sandbox-only shims (they exec
-`.venv/bin/python-zig cc` / `... ar`); do not use them on real machines.
 
 ## Status
 

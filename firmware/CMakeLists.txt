@@ -9,13 +9,11 @@
 #   cmake -B build -S firmware            # then: cmake --build build && ctest --test-dir build
 #   CC=clang cmake -B build-clang -S firmware   # ... same for the clang leg
 #
-# Build in the pilot sandbox (no system gcc/clang; zig cc from the pinned
-# ziglang wheel in .venv, see tools/bootstrap.sh):
-#   .venv/bin/cmake -B build -G Ninja -S firmware \
-#     -DCMAKE_C_COMPILER=$PWD/tools/zig-cc -DCMAKE_AR=$PWD/tools/zig-ar
-#   (zig-ar is also sandbox-only: no system binutils `ar` there)
-#   .venv/bin/cmake --build build
-#   .venv/bin/ctest --test-dir build --output-on-failure
+# Everywhere else (no system C compiler), build in the tools container —
+# the sanctioned toolchain (ADR-0027; the old zig cc sandbox recipe was
+# retired by ADR-0042):
+#   ./tools/make.sh build
+#   ./tools/make.sh test
 
 cmake_minimum_required(VERSION 3.28)
 project(arlobot LANGUAGES C)

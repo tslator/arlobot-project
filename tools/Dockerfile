@@ -17,8 +17,8 @@
 #   * bd                                 -> opencode-container is the only
 #                                           Dolt writer
 #   * ROS 2                              -> docker/Dockerfile.bridge
-#   * ziglang wheel                      -> the image is the fix for that
-#                                           sandbox workaround
+#   * ziglang wheel                      -> retired sandbox workaround,
+#                                           now removed (ADR-0042)
 
 # Base pinned by digest (bead arlobot-ein): the digest is the manifest index
 # of the ubuntu:24.04 image this gate was validated against (docker inspect

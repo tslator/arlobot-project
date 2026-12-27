@@ -431,7 +431,9 @@ void test_no_bound_band_finiteness_sweep(void) {
  * exempt (see the in-loop note — sample noise at saturation is
  * toolchain-dependent).
  *
- * Measured actuals (this case, plain zig-cc build; max over both
+ * Measured actuals (this case, plain zig-cc build — a retired sandbox
+ * compiler, ADR-0042; current builds use the tools container gcc/clang;
+ * max over both
  * components, 256 log-uniform samples per octave):
  *   2^2:2.38e-7  2^3:4.40e-7  2^4:8.74e-7  2^5:1.73e-6  2^6:3.50e-6
  *   2^7:7.08e-6  2^8:1.40e-5  2^9:2.84e-5  2^10:5.66e-5 2^11:1.13e-4
