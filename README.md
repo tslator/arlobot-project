@@ -48,6 +48,23 @@ make build   # configure + compile only
 make test    # build + ctest (C unit tests) + pytest
 ```
 
+**Targeted runs** (bead arlobot-rz4): the full gate is the push-time
+authority, but iterating on one change rarely needs it. Tests carry a layer
+tag — `unit` (in-process, no sockets/subprocesses), `integration` (loopback
+sockets, pty, Textual pilot), `system` (launches `arlobot_sim`/CLIs/Docker) —
+on the C side via ctest `LABELS` and on the Python side via markers applied
+by `host/tests/conftest.py`:
+
+```bash
+make quick                 # build + unit layer + format — the fast inner loop
+make test-unit             # ctest -L unit + pytest -m unit (~1 min after build)
+make test-integration      # loopback/pty/Textual subset
+make test-system           # the sim-subprocess e2e tests
+make test-ctest TEST=test_pid                       # ctest -R regex
+make test-pytest ARGS="host/tests/test_cal_ladder.py -k ladder"
+make test-times            # per-test timing baseline (ctest + pytest --durations)
+```
+
 Artifacts land in `build-tools/` (the container's CMake tree,
 `ARLBOT_BUILD_DIR`): `arlobot_sim` plus the fault-injection twin
 `arlobot_sim_fi`. Never share a CMake cache between the container tree and a
@@ -102,7 +119,8 @@ see [docs/getting-started.md](docs/getting-started.md).
 All commands (`tools/make.sh` prints the same list):
 
 ```
-ci  build  test  valgrind  plt-scan  sanitize  codegen  sim  sync-check
+ci  build  test  test-unit  test-integration  test-system  quick  test-times
+test-ctest  test-pytest  valgrind  plt-scan  sanitize  codegen  sim  sync-check
 cal  format  docs  build-clean  toolchain-manifest  image  bridge  shell
 ```
 

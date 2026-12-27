@@ -5,7 +5,7 @@
 #
 # NOTE: recipe lines below must be indented with TABs, not spaces.
 
-.PHONY: ci container-ci build test valgrind plt-scan sanitize tsan codegen sim cal format docs build-clean toolchain-manifest image bridge shell help
+.PHONY: ci container-ci build test test-ctest test-pytest test-unit test-integration test-system quick test-times valgrind plt-scan sanitize tsan codegen sim cal format docs build-clean toolchain-manifest image bridge shell help
 .DEFAULT_GOAL := ci
 
 ## ci: full §3.3 gate in the tools container (tools/make.sh)
@@ -23,6 +23,34 @@ build:
 ## test: build + ctest + pytest in the tools container
 test:
 	./tools/make.sh test
+
+## test-ctest: build + ctest -R subset (make test-ctest TEST=test_pid)
+test-ctest:
+	./tools/make.sh test-ctest $(TEST)
+
+## test-pytest: build + pytest with args (make test-pytest ARGS="host/tests/test_cal_ladder.py -k ladder")
+test-pytest:
+	./tools/make.sh test-pytest $(ARGS)
+
+## test-unit: build + unit layer only (ctest -L unit + pytest -m unit)
+test-unit:
+	./tools/make.sh test-unit
+
+## test-integration: build + integration layer only (loopback sockets, pty, Textual pilot)
+test-integration:
+	./tools/make.sh test-integration
+
+## test-system: build + system layer only (tests that launch arlobot_sim / CLIs / Docker)
+test-system:
+	./tools/make.sh test-system
+
+## quick: build + unit layer + format — the fast subagent inner loop
+quick:
+	./tools/make.sh quick
+
+## test-times: full ctest + pytest --durations=20 (timing baseline)
+test-times:
+	./tools/make.sh test-times
 
 ## valgrind: build + memcheck leg over the Unity test binaries
 valgrind:

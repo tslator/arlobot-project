@@ -328,3 +328,19 @@ add_executable(test_nvm_boot test/test_nvm_boot.c)
 target_link_libraries(test_nvm_boot PRIVATE arlobot_core unity)
 target_compile_options(test_nvm_boot PRIVATE -std=c11 -Wall -Wextra -Werror)
 add_test(NAME test_nvm_boot COMMAND test_nvm_boot)
+
+# ---- CTest layer labels (bead arlobot-rz4.2) ---------------------------------
+# Layer axis for targeted runs: `ctest -L unit` is the fast inner loop (in-
+# process Unity binaries, no launched processes); `ctest -L system` covers the
+# tests that launch a sim binary over loopback. Selection entry points live in
+# tools/make.sh (test-unit / test-system / test-ctest). The full gate is
+# unfiltered (ci.sh step_test), so labels never change what `make ci` runs.
+if(ARLO_SMOKE_PYTHON)
+    set_tests_properties(sim_smoke fi_stall_pin PROPERTIES LABELS "system")
+endif()
+set_tests_properties(
+    test_nvm_file test_wdt test_wdt_seam test_dbc test_dbc_disabled test_plant
+    test_faultinj faultinj_symbol_check test_vectors test_framing test_session
+    test_modectl test_caltab test_odom test_pid test_config test_safety
+    test_app test_nvram test_nvm_boot
+    PROPERTIES LABELS "unit")

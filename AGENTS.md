@@ -57,6 +57,8 @@ cp -rf source dest          # NOT: cp -r source dest
 
 Pointers: README.md Quickstart, [ADR-0027](docs/adr/0027-tools-container.md), [ADR-0028](docs/adr/0028-tool-container-version-source-of-truth.md).
 
+**Test speed:** the full gate (`make ci`) takes tens of minutes and is the push-time authority, but do NOT run it as your inner loop. Iterate with the targeted entries: `make quick` (build + unit layer + format), `make test-unit`, `make test-ctest TEST=<name>`, `make test-pytest ARGS="<path> -k <expr>"`, or a layer (`make test-integration`, `make test-system`). Run the full gate once before hand-off, not per-iteration.
+
 <!-- BEGIN BEADS INTEGRATION v:1 profile:minimal hash:1105d646 -->
 ## Beads Issue Tracker
 

@@ -15,6 +15,13 @@
 #   ci                  full §3.3 gate in the tools container (default)
 #   build               configure + compile in the tools container (no tests)
 #   test                build + ctest + pytest only
+#   test-ctest [REGEX]  build + ctest -R REGEX (one test or a subset)
+#   test-pytest [ARGS]  build + pytest with the given args (paths, -k, -m)
+#   test-unit           build + unit layer only (ctest -L unit + pytest -m unit)
+#   test-integration    build + integration layer only
+#   test-system         build + system layer only (launches sim/CLI subprocesses)
+#   quick               build + unit layer + format (subagent inner loop)
+#   test-times          full ctest + pytest --durations (timing baseline)
 #   valgrind            build + memcheck leg over the Unity test binaries
 #   plt-scan            build + PLT over-read scan (T15 pattern) over the tests
 #   sanitize            ASan+UBSan tree configure/build + ctest
@@ -56,7 +63,7 @@ if [ -z "$cli" ]; then
 fi
 
 usage() {
-  printf 'usage: tools/make.sh [ci|build|test|valgrind|plt-scan|sanitize|tsan|codegen|sim|cal|format|docs|build-clean|toolchain-manifest|image|bridge|shell]\n'
+  printf 'usage: tools/make.sh [ci|build|test|test-ctest|test-pytest|test-unit|test-integration|test-system|quick|test-times|valgrind|plt-scan|sanitize|tsan|codegen|sim|cal|format|docs|build-clean|toolchain-manifest|image|bridge|shell]\n'
   printf 'All gate commands run inside the tools container via tools/run.sh.\n'
 }
 
@@ -64,6 +71,15 @@ usage() {
 # the container's .venv volume warm (ADR-0027 decision 3).
 gate() {
   ./tools/run.sh sh -c "sh tools/bootstrap.sh && ./tools/ci.sh $*"
+}
+
+# Targeted test selection (bead arlobot-rz4.3/rz4.4): ONE container entry that
+# bootstraps, runs the incremental build (cheap with the warm ccache volume),
+# then executes tools/test_select.sh with the forwarded args. The "$@"
+# forwarding pattern keeps args with spaces intact across the container
+# boundary.
+select() {
+  ./tools/run.sh sh -c 'sh tools/bootstrap.sh && ./tools/ci.sh build && sh tools/test_select.sh "$@"' select "$@"
 }
 
 need_cli() {
@@ -123,7 +139,7 @@ cmd=${1:-ci}
 # does not forward ARLBOT_SANITIZE_BUILD_DIR / ARLBOT_TSAN_BUILD_DIR into the
 # container).
 case "$cmd" in
-  ci|container-ci|build|test|valgrind|plt-scan|sim|cal)
+  ci|container-ci|build|test|valgrind|plt-scan|sim|cal|test-ctest|test-pytest|test-unit|test-integration|test-system|quick|test-times)
     guard_stale_cache "$ARLBOT_BUILD_DIR" ;;
   sanitize)
     guard_stale_cache "${ARLBOT_BUILD_DIR}-sanitize" ;;
@@ -135,6 +151,13 @@ case "$cmd" in
   ci|container-ci)     gate ;;
   build)               gate build ;;
   test)                gate build test ;;
+  test-ctest)          select ctest "$@" ;;
+  test-pytest)         select pytest "$@" ;;
+  test-unit)           select unit ;;
+  test-integration)    select integration ;;
+  test-system)         select system ;;
+  quick)               select quick ;;
+  test-times)          select times ;;
   valgrind)            gate build valgrind ;;
   plt-scan)            gate build plt-scan ;;
   sanitize)            gate sanitize ;;

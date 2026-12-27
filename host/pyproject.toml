@@ -36,3 +36,11 @@ packages = ["src/arlobot"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
+# Layer markers applied by tests/conftest.py's LAYER_BY_FILE map (bead
+# arlobot-xif): unit = in-process fast loop, integration = loopback sockets /
+# pty / Textual pilot, system = launches arlobot_sim or repo tooling.
+markers = [
+    "unit: in-process only — no sockets, PTYs, subprocesses, or wall-clock waits",
+    "integration: loopback sockets, PTY pairs, or the Textual pilot",
+    "system: launches a built binary as a subprocess (arlobot_sim, CLI, Docker)",
+]

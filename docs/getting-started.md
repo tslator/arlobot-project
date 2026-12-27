@@ -58,10 +58,19 @@ mode) use `./tools/make.sh` with the same word:
 ```bash
 make ci            # the ONLY authoritative gate (tools/ci.sh, fail-fast steps below)
 make test          # cmake -B build && cmake --build build && ctest --test-dir build
+make quick         # build + unit layer + format — fast inner loop for one change
+make test-unit     # ctest -L unit + pytest -m unit (also test-integration / test-system)
+make test-ctest TEST=test_pid   # ctest -R subset; test-pytest ARGS="path -k expr"
 make codegen       # regenerate codec/vectors/reference from protocol/spec.yaml
 make sim           # build + run the Linux sim binary
 make sync-check    # verify PSoC synced sources match the manifest
 ```
+
+Targeted runs (bead arlobot-rz4) tag every test with a layer — `unit`
+(in-process), `integration` (loopback sockets / pty / Textual pilot),
+`system` (launches `arlobot_sim` / CLIs / Docker) — via ctest `LABELS` and
+markers applied by `host/tests/conftest.py`. They are fast feedback, never a
+substitute: "green" still means `make ci` green.
 
 `tools/ci.sh` steps, in order: codegen regen-diff → sync `--check` → CMake build →
 CTest + pytest + vector-corpus self-check → sim smoke → cal-capture headless
