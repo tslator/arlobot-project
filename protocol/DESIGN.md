@@ -69,13 +69,14 @@ Legend — dir: `H` host→MCU, `M` MCU→host, `both` bidirectional.
 |---|---|---|---|---|
 | 0x01 | HELLO | H | yes | `major:u8`, `minor:u8`, `host_id:char[16]` |
 | 0x02 | HELLO_ACK | M | no | `major:u8`, `minor:u8`, `fw_maj:u8`, `fw_min:u8`, `fw_patch:u8`, `board_id:u32`, `caps:u16`, `max_sample_hz:u8`, `git_hash:char[8]`, `build_date:u32` |
-| 0x03 | PING | both | yes | `t_ms:u32` |
+| 0x03 | PING | both | no | `t_ms:u32` |
 | 0x04 | PONG | both | no | `t_ms:u32` |
 | 0x06 | ACK | M | no | `ref_id:u8`, `ref_seq:u8` |
 | 0x07 | NACK | M | no | `ref_id:u8`, `ref_seq:u8`, `err_code:u8` |
 | 0x08 | RESET | H | yes | `magic:u32=0xDEADBEEF` |
 | 0x09 | NVM_ERASE | H | yes | `magic:u32=0xC0FFEE00` |
 
+- `0x03 PING` — answered by PONG (§4)
 - `0x04 PONG` — echo of PING t_ms (§4)
 - `0x08 RESET` — ACK, then reboot (§4)
 - `0x09 NVM_ERASE` — ACK, erase cal + config blobs, reboot (§4)

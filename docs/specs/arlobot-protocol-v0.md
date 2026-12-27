@@ -82,6 +82,27 @@ error-code changes. Driven by the `CMD_VEL` guard-precedence adjudication
 (beads arlobot-ev2); the sim already implements this ordering
 (`firmware/adapters/sim/main.c`), and moving the guard into the core command
 path is tracked as follow-up work.
+**Amendment v0.9 (2026-12-27):** semantic correction — the `PING` (0x03)
+response scope and the RAW-watchdog liveness source were left ambiguous by
+the spec chain and are now pinned (§3.1, §3.2, §3.4, §4, §5.2). No additive
+items. Ruled: **(1)** `PING` is **never ACKed** — it is answered by `PONG`
+(§4), never by `ACK`; a malformed `PING` body is still `NACK(BAD_PAYLOAD)` —
+an error-rejection exception, not a command ACK (§3.3 already permits error
+NACKs for never-ACKed classes). **(2)** The §3.1 window-1 rule gains explicit
+carve-outs: `HELLO` is answered by the dedicated `HELLO_ACK` response frame
+(not an `ACK` frame), which frees the window slot (§2.2); `PING` is
+window-exempt and answered by `PONG`; the `RAW_MOTOR` exemption is already
+stamped by B2. `HELLO` remains in the ACKed System set — its reliable-reply
+obligation is discharged by `HELLO_ACK`. **(3)** The RAW-watchdog liveness
+source is **client-blind**: any decodable `PING` arriving while the session
+is READY and RAW has not expired refreshes the watchdog regardless of which
+client sent it — frames carry no client identity (§1.2) and the bridge relay
+is session-blind by design (§2); a malformed `PING` never feeds it, and a
+pre-`HELLO` `PING` is `PONG`ed but never feeds it. Expiry is stamped at frame
+arrival and observable at control-tick granularity (§3.2). No framing,
+message, key, or error-code changes. Driven by the owner PING-liveness
+adjudication of 2026-12-25 (beads arlobot-hyy.1/hyy.2); see
+[ADR-0041](../adr/0041-ping-pong-only-client-blind-liveness.md).
 **Provenance:** open-item-1 discussion brief reconstructed 2026-12-20 (C4) — see `open-item-1-protocol-brief.md`.
 **Scope:** communication between the ArloBot MCU firmware core and host-side tools
 (ROS2 bridge, console/calibration CLI). Firmware update is **out of scope**
@@ -259,17 +280,46 @@ nothing.
 **Window = 1.** The host must receive `ACK`/`NACK` before sending the next
 command. All commands are idempotent (absolute setpoints/writes), so retry is safe.
 
+Carve-outs (v0.9, 2026-12-27) — the reply that frees the window slot is not
+always an `ACK` frame, and some commands never occupy the slot:
+
+- `HELLO` is answered by `HELLO_ACK` — a dedicated response frame, not an
+  `ACK` frame (§4). A successful `HELLO` frees the window-1 slot (no command
+  can be in flight after the first handshake); a repeated `HELLO` frees any
+  command in flight as part of the §2.2 handover.
+- `PING` is window-exempt and answered by `PONG` (§3.4, §4) — it never
+  occupies the command slot and never receives `ACK`; its only `NACK` is the
+  malformed-body error rejection (§3.4).
+- `RAW_MOTOR` is window-exempt — fire-and-forget (B2, 2026-12-20, §3.4).
+
 ### 3.2 Timeouts & retries
 
 | Parameter | Value | Owner |
 |---|---|---|
 | ACK timeout | 100 ms; **500 ms for `CFG_SAVE`/`CAL_WRITE_TABLE`** (v0.1: NVRAM commit ≤ 200 ms worst case, see `nvram-blob-v0.md` §4) | host |
 | Command retries | ≤ 3, then report link fault | host |
-| RAW-mode watchdog | 200 ms without `RAW_MOTOR`/`PING` → zero motors → IDLE | MCU. Feeding sources must **decode** (v0.7, 2026-12-26, §5.2): a malformed `RAW_MOTOR` or `PING` body never feeds the watchdog |
+| RAW-mode watchdog | 200 ms without `RAW_MOTOR`/`PING` → zero motors → IDLE | MCU. Feeding sources must **decode** (v0.7, 2026-12-26, §5.2): a malformed `RAW_MOTOR` or `PING` body never feeds the watchdog. Feeding is **client-blind** (v0.9, 2026-12-27 — see note below) |
 | PID command timeout | 2.0 s (config key `tmo.cmd_s`) → ramp command to zero through accel limiter | MCU |
 | Byte-gap decoder flush | 50 ms | both |
 | Host link-loss detection | no telemetry for 500 ms → bridge zeroes `cmd_vel`, marks status stale | host |
 | Transport reconnect backoff (v0.6) | 0.5 s → 1 s → 2 s, cap 5 s; re-`flock` + re-`HELLO` + B6 re-apply on return | host |
+
+**RAW-watchdog liveness sources (v0.9).** Feeding is **client-blind**: any
+decodable `PING` or `RAW_MOTOR` arriving while the session is READY and RAW
+has not expired refreshes the watchdog, regardless of which client sent it.
+Per-frame client attribution is impossible on this wire: frames carry no
+client identity (§1.2), the board distinguishes clients only via end-to-end
+`HELLO` (C7, §2), and the bridge relay is a session-blind byte pump that must
+never parse or filter frames (§2). Scope limits: a malformed `PING` is
+`NACK(BAD_PAYLOAD)` by the session and never feeds the watchdog (§3.4, §5.2);
+a pre-`HELLO` `PING` is `PONG`ed but never feeds it (RAW cannot exist
+pre-`HELLO`, §2). Timing granularity: the MCU stamps liveness at frame
+arrival from the last control-tick timestamp, so observable expiry
+granularity is the 20 ms control tick — a 200 ms expiry is detected on the
+first tick at or after the deadline. The 200 ms window is the frozen default
+of `tmo.raw_watchdog_ms` (§7, ROM bounds [50, 500] ms); the shipped MCU
+watchdog applies the compile-time constant 200 ms, and the config key is an
+integrator override that the shipped watchdog tick does not read.
 
 **B6 (2026-12-20) — link-loss detection with telemetry disabled.** Every
 `telem.*` key may legitimately be `0` (off), which would silence the 500 ms
@@ -320,11 +370,16 @@ MCU replies `NACK(UNKNOWN_MSG)`. Deliberately loud during development.
 
 ### 3.4 ACK scope
 
-ACKed: all System (except ACK/NACK/PONG), Control, Calibration, Config commands.
+ACKed: all System (except `ACK`/`NACK`/`PONG`/`PING`), Control, Calibration,
+Config commands. `HELLO` remains in the ACKed set: its reliable-reply
+obligation is discharged by the dedicated `HELLO_ACK` response frame (§4) —
+the reply is not an `ACK` frame, but the command is reliably answered and the
+window slot is freed (§2.2, §3.1).
+
 Never ACKed: telemetry (0x2x), `PONG`, the whole 0x5 `FAULT` class (v0.2 —
 `safety-v0.md` §5.1: "Never ACKed (telemetry class)"; `FAULT_GET` is answered by
 the `FAULT` frame itself, never by `ACK`; error rejections such as
-`NACK(UNKNOWN_MSG)` still apply, §3.3, `safety-v0.md` S16), and `RAW_MOTOR` (0x34) — **B2 amendment,
+`NACK(UNKNOWN_MSG)` still apply, §3.3, `safety-v0.md` S16), `RAW_MOTOR` (0x34) — **B2 amendment,
 2026-12-20**: `RAW_MOTOR` is exempt from ACK scope and from §3.1 window-1
 serialization (fire-and-forget). Rationale: the cal-capture 20 Hz heartbeat
 (cal-capture-v0 §4) would otherwise serialize on an ACK for every heartbeat
@@ -334,6 +389,14 @@ the post-expiry rejection rule for late frames is unchanged. The exemption
 covers ACK scope and the §3.1 window only (v0.7, 2026-12-26): pre-`HELLO`
 `RAW_MOTOR` is still `NACK(NOT_READY)` per §2, and a malformed body is
 dropped silently — the ACK exemption never turns into a reply (§5.2).
+And `PING` (0x03) — **v0.9 amendment, 2026-12-27**: `PING` is answered by
+`PONG` (§4), never by `ACK`. The malformed-`PING` `NACK(BAD_PAYLOAD)` is an
+error-rejection exception, not a command ACK — §3.3 already permits error
+NACKs for never-ACKed classes (same pattern as `FAULT_GET` above).
+Rationale: every in-repo implementation has always answered `PING` with
+`PONG` only (host library, C simulator); the earlier "all System" wording
+subsuming `PING` was a spec-chain oversight, corrected here — see
+[ADR-0041](../adr/0041-ping-pong-only-client-blind-liveness.md).
 
 ---
 
@@ -347,7 +410,7 @@ High nibble = class. `Dir`: H = host→MCU, M = MCU→host.
 |---|---|---|---|
 | 0x01 | `HELLO` | H | `u8 major, u8 minor, char host_id[16]` |
 | 0x02 | `HELLO_ACK` | M | `u8 major, u8 minor, u8 fw_maj, u8 fw_min, u8 fw_patch, u32 board_id, u16 caps, u8 max_sample_hz, char git_hash[8], u32 build_date` |
-| 0x03 | `PING` | both | `u32 t_ms` |
+| 0x03 | `PING` | both | `u32 t_ms` — answered by `PONG`, never `ACK` (v0.9, §3.4) |
 | 0x04 | `PONG` | both | `u32 t_ms` (echo) |
 | 0x06 | `ACK` | M | `u8 ref_id, u8 ref_seq` |
 | 0x07 | `NACK` | M | `u8 ref_id, u8 ref_seq, u8 err_code` |
@@ -568,9 +631,12 @@ Total body: 29 bytes.
   - **Malformed bodies: silent drop.** A body that fails its length/field
     decode is consumed with no reply of any kind (B2 keeps `RAW_MOTOR`
     ACK-exempt, §3.4), no watchdog feed, and no energize.
-  - **`PING` feeding.** A `PING` refreshes the RAW watchdog only when its
+  - **`PING` feeding (v0.9).** A `PING` refreshes the RAW watchdog only when its
     payload decodes; a malformed `PING` is rejected by the session (§2) and
-    never feeds the watchdog.
+    never feeds the watchdog. Feeding is **client-blind**: any decodable `PING`
+    arriving while the session is READY and RAW has not expired refreshes the
+    watchdog regardless of which client sent it (frames carry no client
+    identity, §3.2); a pre-`HELLO` `PING` is `PONG`ed but never feeds it.
   - **Liveness accounting.** Any MCU-side RAW-liveness counter mirrors these
     gates exactly: one count per `RAW_MOTOR` that decodes, is accepted in
     READY from the controlling client, and therefore feeds the watchdog —

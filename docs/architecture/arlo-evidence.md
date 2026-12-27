@@ -47,8 +47,8 @@ the same IDs.
 | ID | Element / relationship | Grade | Source |
 |---|---|---|---|
 | E17 | Envelope `seq` is u8: host commands use a free-running counter (wraps); telemetry uses 0 (unused) | F | protocol §1.2 |
-| E18 | Command window = 1: host must receive `ACK`/`NACK` before the next command; all commands are idempotent | F | protocol §3.1 |
-| E19 | ACK scope: System (except ACK/NACK/PONG), Control, Calibration, Config commands are ACKed; telemetry (0x2x), `PONG`, and `RAW_MOTOR` (0x34) are never ACKed (B2) | F | protocol §3.4 |
+| E18 | Command window = 1: host must receive `ACK`/`NACK` before the next command; all commands are idempotent; carve-outs (v0.9): `HELLO` answered by `HELLO_ACK` (frees the slot, §2.2), `PING` and `RAW_MOTOR` window-exempt | F | protocol §3.1 |
+| E19 | ACK scope: System (except ACK/NACK/PONG/PING), Control, Calibration, Config commands are ACKed (`HELLO` discharged by `HELLO_ACK`); telemetry (0x2x), `PONG`, `PING` (answered by `PONG`, never `ACK`; malformed body → `NACK(BAD_PAYLOAD)` error-rejection exception), and `RAW_MOTOR` (0x34) are never ACKed (B2, v0.9) | F | protocol §3.4 |
 | E20 | `ACK` = message 0x06 with `ref_id` + `ref_seq` echo | F | protocol §4 (0x0 System) |
 | E21 | `NACK` = message 0x07 with `ref_id` + `ref_seq` + `err_code` | F | protocol §4 (0x0 System) |
 | E22 | ACK timeout 100 ms; command retries ≤ 3, then report link fault (host-owned) | F | protocol §3.2, §9 |
@@ -85,7 +85,7 @@ the same IDs.
 | E43 | ESTOP applies in every state (IDLE, PID, RAW, mid-ramp, RAW pre-arm): relay cut + PWM center + latch | F | safety §8; protocol §5.2 |
 | E44 | ESTOP release is `ESTOP_CLEAR` (0x13, magic `0x53544F50`) only — no auto-restart, `false` on the ROS topic never clears | F | protocol §4 (0x1), §5.2; safety §8 |
 | E45 | `estop_latched` (STATUS bit 0) set on ESTOP entry, cleared only by `ESTOP_CLEAR`; mode entry while latched → `NACK(ESTOP_ACTIVE)` | F | protocol §5.1, §5.2; safety §8 |
-| E46 | RAW watchdog: no `RAW_MOTOR`/`PING` within 200 ms → zero motors → IDLE; late `RAW_MOTOR` rejected until RAW re-entry | F | protocol §3.2, §5.2; safety §1 L3 |
+| E46 | RAW watchdog: no `RAW_MOTOR`/`PING` within 200 ms → zero motors → IDLE; late `RAW_MOTOR` rejected until RAW re-entry; feeding is client-blind (any decodable `PING`/`RAW_MOTOR` while READY refreshes, regardless of sending client) and expiry is observable at control-tick granularity (v0.9) | F | protocol §3.2, §5.2; safety §1 L3 |
 | E47 | Cal capture sends `RAW_MOTOR` at a fixed 20 Hz fire-and-forget heartbeat for the whole run (B2) | F | cal §4, §8; protocol §3.4 |
 | E48 | PID mode: 50 Hz control tick; no fresh `CMD_VEL` for 2 s (`tmo.cmd_s`) → ramp command to zero through the accel limiter; STATUS bit1 `cmd_timeout_active` | F | protocol §3.2, §5.1, §7; safety §1 L2, §9 S1; plan §3.1 (50 Hz control task) |
 | E49 | Settle hold: 500 ms compile-time constant after relay energizes blocks off-center PWM (deliberately not a config key) | F | safety §3 |
@@ -153,7 +153,7 @@ the same IDs.
 | E90 | Six time-ordered layers: L1 bridge link-loss → zero `cmd_vel` (500 ms) → L2 PID cmd timeout → ramp to zero (2 s) → L3 RAW watchdog → zero + IDLE (200 ms) → L4 loop-health monitor → `fw_fault` → force IDLE (~100 ms) → L5 PSoC WDT → warm reset → HW initial pin states, relay open (200 ms) → L6 relay de-energized = motor power cut (physical backstop) | F | safety §1 |
 | E91 | L1: host-side 500 ms telemetry-silence detector; bridge zeroes `cmd_vel` and marks status stale; needs the guaranteed ≥ 1 Hz STATUS heartbeat (B6) | F | safety §1 (incl. B6 cross-ref); protocol §3.2 |
 | E92 | L2: PID mode with no fresh `CMD_VEL` for 2 s (`tmo.cmd_s`) → command ramps to zero through the accel limiter; `cmd_timeout_active` (STATUS bit1) set | F | safety §1; protocol §3.2, §5.1 |
-| E93 | L3: RAW mode without `RAW_MOTOR`/`PING` for 200 ms → zero motors → IDLE | F | safety §1; protocol §3.2 |
+| E93 | L3: RAW mode without `RAW_MOTOR`/`PING` for 200 ms → zero motors → IDLE; liveness feeding is client-blind (v0.9) | F | safety §1; protocol §3.2 |
 | E94 | L4: 5 consecutive missed 50 Hz control ticks (= 100 ms) → `fw_fault(loop_overrun)` → force IDLE (zero PWM, relay off) + latch; monitor suspended during in-flight NVRAM commit / `NVM_ERASE`, and resume absorbs the blocker gap as near-miss only (§4 C20); near-miss (> 50 ms loop gap) is counter-only | F | safety §4 |
 | E95 | L5: PSoC WDT configured for **reset** (not interrupt), 200 ms timeout, fed once per superloop by the adapter gated on control-task liveness (last 50 Hz pass within 50 ms); NVRAM commit and `NVM_ERASE` loops may feed between rows (gap ≤ 20 ms ≪ 200 ms); not locked after enable | F | safety §2 |
 | E96 | L6: relay de-energized = motor power cut — physical backstop independent of MCU firmware progress (also the mitigation for ESTOP deferral during an in-flight commit, C6) | F | safety §1, §4 (C6), §8 |

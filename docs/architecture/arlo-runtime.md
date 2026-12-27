@@ -46,7 +46,7 @@ state survive it (protocol §2.2, amendment v0.4) [E26].
 | `STATUS` (0x20) | `telem.status_hz` (bridge forces ≥ 1 Hz) | [E30], [E36] |
 | `ODOM` | `telem.odom_hz`; `v`/`w` are instantaneous measured chassis velocities per the protocol §4.1 forward conversion, pose integrated per the §4.1 midpoint rule | [E36] |
 | `RAW_MOTOR` inbound heartbeat | 20 Hz from `arlo cal capture`, fire-and-forget | [E47] |
-| RAW watchdog | 200 ms without `RAW_MOTOR`/`PING` → zero motors → IDLE | [E46] |
+| RAW watchdog | 200 ms without `RAW_MOTOR`/`PING` → zero motors → IDLE; liveness is client-blind (any decodable `PING` from any client feeds while READY; pre-`HELLO` `PING` never feeds — protocol v0.9) | [E46] |
 | PID command timeout | 2 s without fresh `CMD_VEL` → ramp command to zero through the accel limiter (STATUS bit1) | [E48] |
 | ACK timeout (default) | 100 ms, ≤ 3 retries, then report link fault | [E22] |
 | ACK timeout (`CFG_SAVE`, `CAL_WRITE_TABLE`) | 500 ms (row-write budget) | [E23], [E73] |

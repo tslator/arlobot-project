@@ -72,6 +72,7 @@ Architecture Decision Records, one per locked decision. Index:
 | [0038](adr/0038-raw-motor-clamp-policy.md) | RAW_MOTOR validation: CLAMP to ±500 µs at ingest, malformed silent drop, decode-gated watchdog liveness (protocol v0.7) | Accepted 2026-12-26 |
 | [0039](adr/0039-cmd-vel-finiteness-precedence.md) | CMD_VEL finiteness check precedes the PID mode gate: non-finite payload is `NACK(BAD_PAYLOAD)` in every mode, only non-finite rejects count in `cmd_reject_count` (safety-v0 C22 / protocol v0.8) | Accepted 2026-12-26 |
 | [0040](adr/0040-nvram-seq-exhaustion-pre-write-rejection.md) | NVRAM seq exhaustion: commit rejected before any write at `max(valid seq) == 0xFFFFFFFE` (fault + `NACK(NVM_ERROR)`, `NVM_ERASE` recovery); boot does not fault a VALID max-seq slot (nvram-blob-v0 A7) | Accepted 2026-12-26 |
+| [0041](adr/0041-ping-pong-only-client-blind-liveness.md) | `PING` is PONG-only (never ACKed; malformed-`PING` `NACK` is an error-rejection exception); §3.1 window carve-outs; RAW-watchdog liveness is client-blind with frame-arrival stamping and tick-granular expiry (protocol v0.9) | Accepted 2026-12-27 |
 
 Raw interview inputs behind the specs: [`adr/context/`](adr/context/) (`context-brief`,
 audit trail only).

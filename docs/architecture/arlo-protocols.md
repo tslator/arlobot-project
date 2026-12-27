@@ -66,12 +66,16 @@ Source: [`src/arlo-session.puml`](src/arlo-session.puml)
   telemetry sends 0 (unused) [E17].
 - **Window = 1**: the host must receive `ACK`/`NACK` before sending the next
   command; all commands are idempotent (absolute setpoints), so retry is
-  safe [E18].
+  safe. Carve-outs (protocol v0.9): `HELLO` is answered by the dedicated
+  `HELLO_ACK` frame (frees the slot, §2.2); `PING` and `RAW_MOTOR` are
+  window-exempt [E18], [E19].
 - `ACK` (0x06) and `NACK` (0x07) echo `ref_id` + `ref_seq`; `NACK` adds
   `err_code` [E20], [E21].
-- **ACK scope** (B2 amendment): System (except ACK/NACK/PONG), Control,
-  Calibration, and Config commands are ACKed; telemetry (0x2x), `PONG`, and
-  `RAW_MOTOR` (0x34) are **never** ACKed [E19]. `RAW_MOTOR` is also exempt
+- **ACK scope** (B2 amendment, v0.9): System (except ACK/NACK/PONG/PING),
+  Control, Calibration, and Config commands are ACKed — `HELLO`'s obligation
+  is discharged by `HELLO_ACK`; telemetry (0x2x), `PONG`, `PING` (answered by
+  `PONG`, never `ACK`; malformed body → `NACK(BAD_PAYLOAD)` error-rejection
+  exception), and `RAW_MOTOR` (0x34) are **never** ACKed [E19]. `RAW_MOTOR` is also exempt
   from window-1 serialization — fire-and-forget, liveness covered by the
   200 ms RAW watchdog it feeds [E19], [E46]. `FAULT` (0x50) is event-driven
   (pushed on fault-mask change) and never ACKed [E27].
@@ -83,7 +87,7 @@ Source: [`src/arlo-session.puml`](src/arlo-session.puml)
 | ACK timeout (default) | 100 ms | host | [E22] |
 | ACK timeout (`CFG_SAVE`, `CAL_WRITE_TABLE`) | 500 ms — NVRAM row write is 10 ms typ / 20 ms max; `CFG_SAVE` ACKs only after commit + read-back verify | host | [E23], [E56], [E73] |
 | Command retries | ≤ 3, then report link fault | host | [E22] |
-| RAW watchdog | 200 ms without `RAW_MOTOR`/`PING` → zero motors → IDLE | MCU | [E46] |
+| RAW watchdog | 200 ms without `RAW_MOTOR`/`PING` → zero motors → IDLE; liveness is client-blind (any decodable `PING`/`RAW_MOTOR` in READY feeds, protocol v0.9) | MCU | [E46] |
 | PID command timeout | 2 s (`tmo.cmd_s`) → ramp command to zero through the accel limiter | MCU | [E48] |
 | Decoder byte-gap flush | 50 ms | both | protocol §1.3 |
 | Link loss | 500 ms telemetry silence → Bridge zeroes `cmd_vel`, marks status stale; the Bridge forces `telem.status_hz ≥ 1` for the session so the heartbeat always exists (B6) | host | [E24], [E25], [E30] |

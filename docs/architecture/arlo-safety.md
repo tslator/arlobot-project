@@ -24,7 +24,7 @@ escalation edge in the diagram — what happens when a layer does **not** fire.
 |---|---|---|---|---|---|
 | L1 | Bridge link-loss detector (host side) | 500 ms of telemetry silence | bridge zeroes `cmd_vel`, marks status stale | bridge itself dead / host crash on the ROS side → L2 (board-side) | [E90], [E91], [E24], [E25] |
 | L2 | PID command timeout | no fresh `CMD_VEL` for 2 s (`tmo.cmd_s`) | command ramps to zero through the accel limiter; STATUS bit1 `cmd_timeout_active` | stream stalled in RAW mode (PID timeout bypassed) → L3 | [E90], [E92], [E48] |
-| L3 | RAW watchdog | no `RAW_MOTOR`/`PING` for 200 ms in RAW | zero motors → IDLE; late `RAW_MOTOR` rejected until RAW re-entry | control task starved → L4 | [E90], [E93], [E46] |
+| L3 | RAW watchdog | no `RAW_MOTOR`/`PING` for 200 ms in RAW (liveness client-blind, protocol v0.9) | zero motors → IDLE; late `RAW_MOTOR` rejected until RAW re-entry | control task starved → L4 | [E90], [E93], [E46] |
 | L4 | Loop-health monitor | 5 consecutive missed 50 Hz ticks (= 100 ms) | `fw_fault(loop_overrun)` → force IDLE (zero PWM, relay off) + latch | firmware wedged (stops feeding the WDT) → L5 | [E90], [E94], [E50] |
 | L5 | PSoC hardware WDT | 200 ms without a feed (reset mode, not interrupt) | warm reset → HW initial pin states → relay opens; boot latches `fw_fault(wdt_reset)` | reset pin states open the relay anyway — L6 is physical | [E90], [E95], [E97] |
 | L6 | Relay backstop | relay de-energized | motor power cut — physical backstop independent of MCU firmware progress | — (final cut) | [E90], [E96] |

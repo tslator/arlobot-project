@@ -74,9 +74,9 @@ crc16:
 # details from §5.1 (STATUS) and §6 (calibration table).
 #
 # dir: H = host→MCU, M = MCU→host, both = bidirectional (§4 header).
-# acked per §3.4: ACKed = all System (except ACK/NACK/PONG), Control,
-# Calibration, Config commands; never ACKed = telemetry (0x2x), PONG, the
-# whole 0x5 FAULT class, and RAW_MOTOR (0x34).
+# acked per §3.4 (v0.9): ACKed = all System (except ACK/NACK/PONG/PING),
+# Control, Calibration, Config commands; never ACKed = telemetry (0x2x), PONG,
+# PING (answered by PONG), the whole 0x5 FAULT class, and RAW_MOTOR (0x34).
 # ---------------------------------------------------------------------------
 messages:
   # --- 0x0 — System (§4) ---
@@ -106,7 +106,8 @@ messages:
   - id: 0x03
     name: PING
     dir: both
-    acked: true
+    acked: false
+    note: answered by PONG (§4)
     fields:
       - {name: t_ms, type: u32}
   - id: 0x04
