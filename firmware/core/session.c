@@ -116,14 +116,19 @@ static void emit_pong(arlo_session_t *s, uint32_t t_ms) {
     }
 }
 
-/* §3.4 ACK-scope classifier.
+/* §3.4 ACK-scope classifier (amendment v0.9).
  *
- * ACKed: the System commands HELLO/PING/RESET/NVM_ERASE (i.e. the 0x0 class
- * except ACK/NACK/PONG), all Control commands, the Calibration commands,
- * and the Config commands.
- * Never ACKed: telemetry (0x2x), PONG, the whole 0x5 FAULT class (v0.2:
- * FAULT_GET is answered by the FAULT frame itself), and RAW_MOTOR 0x34
- * (B2 fire-and-forget).
+ * ACKed: the System commands RESET/NVM_ERASE, all Control commands, the
+ * Calibration commands, and the Config commands — the dispatcher owes
+ * exactly one literal ACK/NACK for each.
+ * SESSION: HELLO — a spec-ACKed System command discharged by its dedicated
+ * HELLO_ACK response (§2.2); frees the window slot; the dispatcher never
+ * sees it.
+ * Never ACKed: telemetry (0x2x), PONG, PING (answered by PONG, §4), the
+ * whole 0x5 FAULT class (v0.2: FAULT_GET is answered by the FAULT frame
+ * itself), and RAW_MOTOR 0x34 (B2 fire-and-forget). Error NACKs (§3.3,
+ * e.g. NACK(BAD_PAYLOAD) for a malformed body) still apply to never-ACKed
+ * ids — they are error rejections, not command ACKs.
  *
  * Interpretation: §3.4 enumerates *commands*,
  * and MCU->host responses are not commands — HELLO_ACK, CAL_TABLE and
@@ -133,9 +138,13 @@ static void emit_pong(arlo_session_t *s, uint32_t t_ms) {
  */
 arlo_ack_scope_t arlo_session_ack_scope(uint8_t msg_id) {
     switch (msg_id) {
-    /* System commands (§3.4: all System except ACK/NACK/PONG). */
+    /* HELLO (§3.4 v0.9): reliably answered by the dedicated HELLO_ACK
+     * response (§2.2), never by an ACK frame; the session consumes it
+     * before the pending-slot logic below. */
     case ARLO_MSG_HELLO:
-    case ARLO_MSG_PING:
+        return ARLO_ACK_SCOPE_SESSION;
+    /* System commands (§3.4: all System except ACK/NACK/PONG/PING, and
+     * HELLO above). */
     case ARLO_MSG_RESET:
     case ARLO_MSG_NVM_ERASE:
     /* Control class (0x1). */
@@ -156,6 +165,10 @@ arlo_ack_scope_t arlo_session_ack_scope(uint8_t msg_id) {
     case ARLO_MSG_CFG_LOAD:
     case ARLO_MSG_CFG_CLEAR:
         return ARLO_ACK_SCOPE_ACKED;
+    /* PING (§3.4 v0.9): answered by PONG (§4), never by ACK; the
+     * malformed-body NACK(BAD_PAYLOAD) is a §3.3 error rejection. */
+    case ARLO_MSG_PING:
+        return ARLO_ACK_SCOPE_NEVER;
     /* MCU->host responses and echoes: never ACKed (see note above). */
     case ARLO_MSG_HELLO_ACK:
     case ARLO_MSG_PONG:

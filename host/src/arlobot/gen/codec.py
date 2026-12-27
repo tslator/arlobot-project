@@ -36,7 +36,7 @@ class MsgId(IntEnum):
 
     HELLO = 0x01  # H acked
     HELLO_ACK = 0x02  # M not acked
-    PING = 0x03  # both acked
+    PING = 0x03  # both not acked — answered by PONG (§4)
     PONG = 0x04  # both not acked — echo of PING t_ms (§4)
     ACK = 0x06  # M not acked
     NACK = 0x07  # M not acked

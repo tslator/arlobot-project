@@ -15,6 +15,10 @@
  *   - CLI/env parsing and the poll() shell: poll {listener, client} with
  *     the timeout the app asks for (arlo_app_timeout_ms), then run one
  *     arlo_app_step() pass (drain link + due control tick).
+ *   - Clean shutdown: SIGTERM/SIGINT set a signal-safe flag; the next
+ *     loop pass breaks into the teardown (wdt_stop, link close, nvm
+ *     close) and exits 0 (bead arlobot-pry.3 — the TSan S5 runner
+ *     asserts this exit status).
  *   - Link lifecycle: accept one client (a newcomer while a client is
  *     connected is refused), attach the socket to the link port
  *     (sim_ports.h), tell the app link_up/link_down.
@@ -123,6 +127,19 @@ static const arlo_sim_plant_params_t sim_plant_params = {
 static arlo_app_t app;
 static int g_client_fd = -1;
 
+/* Clean-shutdown request (bead arlobot-pry.3): SIGTERM/SIGINT set this
+ * flag (the only thing the handler may do — async-signal-safe); the
+ * superloop checks it each pass and breaks into the normal teardown, so
+ * the process exits 0 instead of dying on default disposition (-15).
+ * No SA_RESTART, so a pending signal also wakes poll() early with
+ * EINTR (the loop already continues on EINTR). */
+static volatile sig_atomic_t g_shutdown_requested;
+
+static void on_shutdown_signal(int sig) {
+    (void)sig;
+    g_shutdown_requested = 1;
+}
+
 /* NVRAM file adapter (nvram-blob-v0 §9 policy) + the ops table the app
  * boots its blob core over (ADR-0031): wraps the activated ports/nvm.h
  * globals and binds the core's per-row feed hook to the sim WDT, so a
@@ -168,8 +185,6 @@ static void sim_nvm_feed(void *user) {
 
 static const arlo_nvm_ops_t g_sim_nvm_ops = {sim_nvm_read, sim_nvm_write_rows, sim_nvm_erase_rows,
                                              sim_nvm_feed, NULL};
-
-static volatile int g_wdt_expired;
 
 /* S5 injection state (see SIM_WDT_STALL_MULT): 0 disables the hook; the
  * injection fires once per process, timed from the client connect. */
@@ -255,15 +270,6 @@ static int parse_tcp_arg(const char *arg, char *host, size_t host_cap, uint16_t 
     return 1;
 }
 
-/* WDT expiry (safety-v0 §3, S5): latched here; the boot-table re-init and
- * the wdt_reset report run on the main thread at the next loop check —
- * the sim cannot report from a hung loop any more than hardware can, and
- * the report belongs to the post-reset boot (§3). */
-static void wdt_expiry_hook(void *user) {
-    (void)user;
-    g_wdt_expired = 1;
-}
-
 /* Test-only superloop hang (S5 injection, safety-v0 §9): blocks the loop
  * without feeding the watchdog — the full-hang model. The WDT monitor
  * thread keeps running, so it expires during the hang. */
@@ -300,7 +306,7 @@ static int sim_reboot(uint16_t boot_code, const char *why) {
             (unsigned)boot_code);
     arlo_app_boot(&app, boot_code);
     drop_client(why);
-    if (wdt_start(SIM_WDT_TIMEOUT_MS, wdt_expiry_hook, NULL) != 0) {
+    if (wdt_start(SIM_WDT_TIMEOUT_MS, NULL, NULL) != 0) {
         fprintf(stderr, "arlobot_sim: cannot re-arm WDT after reset (%s); exiting\n",
                 strerror(errno));
         return -1;
@@ -326,6 +332,19 @@ int main(int argc, char **argv) {
     /* Link writes go out with plain write() (link_tcp.c): a dead peer
      * must surface as EPIPE, not kill the process mid-frame. */
     signal(SIGPIPE, SIG_IGN);
+
+    /* Clean shutdown on SIGTERM/SIGINT (see g_shutdown_requested):
+     * deliberately no SA_RESTART so poll() returns EINTR and the loop
+     * notices the flag on the very next pass. */
+    {
+        struct sigaction sa;
+        memset(&sa, 0, sizeof sa);
+        sa.sa_handler = on_shutdown_signal;
+        sigemptyset(&sa.sa_mask);
+        sa.sa_flags = 0;
+        sigaction(SIGTERM, &sa, NULL);
+        sigaction(SIGINT, &sa, NULL);
+    }
 
     host[0] = '\0';
     nvm_path[0] = '\0';
@@ -475,7 +494,7 @@ int main(int argc, char **argv) {
         }
     }
 #endif
-    if (wdt_start(SIM_WDT_TIMEOUT_MS, wdt_expiry_hook, NULL) != 0) {
+    if (wdt_start(SIM_WDT_TIMEOUT_MS, NULL, NULL) != 0) {
         fprintf(stderr, "arlobot_sim: error: cannot start WDT monitor (%s)\n", strerror(errno));
         link_tcp_close(listen_fd);
         nvm_file_close(&g_nvm);
@@ -488,12 +507,23 @@ int main(int argc, char **argv) {
         int timeout;
         int rc;
 
-        if (g_wdt_expired) {
-            /* Simulated WDT reset (safety-v0 §3): re-init to the boot
-             * table, report wdt_reset, drop the link — then keep running
-             * as the "rebooted" firmware. sim_reboot re-arms the monitor
-             * and clears its latch (wdt.h). */
-            g_wdt_expired = 0;
+        if (g_shutdown_requested != 0) {
+            /* SIGTERM/SIGINT: break into the teardown below (wdt_stop,
+             * link close, nvm close) and exit 0. Checked before the WDT
+             * poll so a shutdown is never preempted by a simulated
+             * reboot. */
+            fprintf(stderr, "arlobot_sim: shutdown signal received\n");
+            break;
+        }
+
+        if (wdt_expired()) {
+            /* Simulated WDT reset (safety-v0 §3): the expiry latch lives
+             * inside the WDT monitor (wdt.h), so the superloop just polls
+             * it here — the sim cannot report from a hung loop any more
+             * than hardware can, and the report belongs to the post-reset
+             * boot (§3). Re-init to the boot table, report wdt_reset, drop
+             * the link — then keep running as the "rebooted" firmware.
+             * sim_reboot re-arms the monitor, which clears the latch. */
             if (sim_reboot(ARLO_FAULT_WDT_RESET, "wdt reset") != 0) {
                 break;
             }
@@ -572,11 +602,11 @@ int main(int argc, char **argv) {
         if (arlo_app_step(&app)) {
             uint16_t code = 0U;
             (void)arlo_app_take_reboot(&app, &code);
-            if (g_wdt_expired) {
+            if (wdt_expired()) {
                 /* A WDT expiry that fired during a blocking erase outranks
                  * the command cause (the watchdog really did fire); the
-                 * flag is consumed here so the loop does not reboot twice. */
-                g_wdt_expired = 0;
+                 * latch is cleared by sim_reboot's wdt_start re-arm, so
+                 * the loop does not reboot twice. */
                 code = ARLO_FAULT_WDT_RESET;
             }
             if (sim_reboot(code, code != 0U ? "wdt reset" : "command reboot") != 0) {

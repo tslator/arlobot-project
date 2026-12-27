@@ -100,15 +100,25 @@ typedef enum {
                                 * dispatcher owns it */
 } arlo_session_result_t;
 
-/* ACK scope of a message id (§3.4). The dispatcher uses this
- * to decide whether a command must be answered with ACK/NACK. */
+/* ACK scope of a message id (§3.4, amendment v0.9). The dispatcher uses
+ * this to decide whether a command must be answered with ACK/NACK;
+ * SESSION-classified ids are consumed by the session and never reach the
+ * dispatcher. */
 typedef enum {
-    ARLO_ACK_SCOPE_ACKED = 0,  /* §3.4: dispatcher must ACK/NACK the command */
-    ARLO_ACK_SCOPE_NEVER = 1,  /* §3.4: telemetry 0x2x, PONG, the whole 0x5
-                                * FAULT class, RAW_MOTOR 0x34 (protocol B2) — and the
-                                * MCU->host responses (see session.c) */
-    ARLO_ACK_SCOPE_UNKNOWN = 2 /* id not assigned in §4: §3.3 NACK(UNKNOWN_MSG)
-                                * path, ACK scope does not apply */
+    ARLO_ACK_SCOPE_ACKED = 0,   /* §3.4: dispatcher owes exactly one literal
+                                 * ACK/NACK for the command */
+    ARLO_ACK_SCOPE_NEVER = 1,   /* §3.4: telemetry 0x2x, PONG, PING (answered
+                                 * by PONG, §4), the whole 0x5
+                                 * FAULT class, RAW_MOTOR 0x34 (protocol B2) — and the
+                                 * MCU->host responses (see session.c). Error
+                                 * NACKs (§3.3, e.g. malformed payload) still
+                                 * apply to never-ACKed ids. */
+    ARLO_ACK_SCOPE_UNKNOWN = 2, /* id not assigned in §4: §3.3 NACK(UNKNOWN_MSG)
+                                 * path, ACK scope does not apply */
+    ARLO_ACK_SCOPE_SESSION = 3  /* §3.4 (v0.9): spec-ACKed System command
+                                 * discharged by its dedicated HELLO_ACK
+                                 * response (§2.2); frees the window slot;
+                                 * the dispatcher never sees it */
 } arlo_ack_scope_t;
 
 /* Init-time identity parameters: board_id and the firmware version are

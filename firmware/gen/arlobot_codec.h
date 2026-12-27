@@ -49,7 +49,7 @@ typedef enum {
 enum arlo_msg_id {
     ARLO_MSG_HELLO = 0x01,         /* H acked */
     ARLO_MSG_HELLO_ACK = 0x02,     /* M not acked */
-    ARLO_MSG_PING = 0x03,          /* both acked */
+    ARLO_MSG_PING = 0x03,          /* both not acked — answered by PONG (§4) */
     ARLO_MSG_PONG = 0x04,          /* both not acked — echo of PING t_ms (§4) */
     ARLO_MSG_ACK = 0x06,           /* M not acked */
     ARLO_MSG_NACK = 0x07,          /* M not acked */

@@ -146,7 +146,8 @@ class _PySim:
     Implements exactly the session behavior the bridge and console
     clients exercise under this measurement (HELLO/HELLO_ACK, window-1
     ACK of ACKed commands per §3.4, CFG_GET → CFG_SNAPSHOT+ACK, live
-    CFG_SET, CMD_VEL → ACK, PING → ACK+PONG) and streams STATUS/ODOM at
+    CFG_SET, CMD_VEL → ACK, PING → PONG per amended §3.4: PING is
+    answered by PONG, never ACK) and streams STATUS/ODOM at
     the configured rates. No plant, faults, or NVRAM — none of them sit
     on the relay latency path. Replies use envelope seq 0 like the C
     sim's session_tx sink.
@@ -275,7 +276,8 @@ class _PySim:
                 ),
             )
         elif msg_id == int(codec.MsgId.PING):
-            self._ack(conn, msg_id, frame.seq)
+            # Amended §3.4 (ADR-0041): PING is answered by PONG only,
+            # never ACK — byte-identical to the C sim's session core.
             self._emit(
                 conn,
                 codec.MsgId.PONG,
