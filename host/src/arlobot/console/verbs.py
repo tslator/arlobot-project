@@ -25,7 +25,8 @@ from arlobot.gen import codec
 from arlobot.link import LinkClient
 
 # How long a verb waits for one STATUS frame after a mode change, and for
-# a PONG after an ACKed PING. Both are generous vs. the frozen budgets
+# a PONG after a PING (never ACKed — the PONG is the only reply, §3.4).
+# Both are generous vs. the frozen budgets
 # (protocol §3.2 ACK 100 ms; sim STATUS stream 5 Hz).
 _STATUS_LOOKBACK_S = 1.0
 _PONG_WAIT_S = 1.0
@@ -129,12 +130,12 @@ def hello_info(client: LinkClient) -> codec.HelloAckFields:
 def run_ping(client: LinkClient) -> PingResult:
     """PING t_ms → PONG echo (§4); report the round-trip time.
 
-    Sent fire-and-forget: the committed sim (session.c) answers PING with
-    the PONG echo alone, and the PONG — not an ACK — is the liveness
-    answer the operator cares about, so this measures the send→PONG round
-    trip. A spec-literal MCU that also ACKs the PING is unaffected: the
-    stray ACK simply queues unread. A mismatched echo is returned, not
-    raised — the renderer decides whether it is fatal.
+    Sent fire-and-forget: PING is never ACKed (§3.4, ADR-0041) — the
+    PONG echo is the liveness answer the operator cares about, so this
+    measures the send→PONG round trip. A legacy device that emitted a
+    stray ACK anyway is unaffected: it simply queues unread. A
+    mismatched echo is returned, not raised — the renderer decides
+    whether it is fatal.
     """
     t_ms = time.monotonic_ns() // 1_000_000 & 0xFFFFFFFF
     t0 = time.monotonic()

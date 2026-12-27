@@ -162,7 +162,7 @@ class LinkClient:
 
     def send_unacked(self, msg_id: int, body: bytes = b"") -> int:
         """Fire-and-forget send for the ACK-exempt set (§3.4: RAW_MOTOR,
-        FAULT_GET). Bypasses the window; returns the seq used."""
+        FAULT_GET, PING). Bypasses the window; returns the seq used."""
         seq = self._next_seq()
         self._transport.write(codec.frame_encode(msg_id, seq, body))
         return seq
