@@ -1,0 +1,53 @@
+# syntax=docker/dockerfile:1
+# docker/Dockerfile.dev — dev overlay on the bridge image for the
+# bind-mounted dev loop (bead arlobot-6vn.3; design ros-bridge-deployment §7).
+#
+# NOT part of the shipped deployment image: Dockerfile.bridge stays headless
+# and lean by design (plan D11). This overlay adds the interactive debugging
+# and build tooling a developer wants in a long-lived dev container (colcon
+# test verbs, rosdep, gdb, pagers/editors) on top of arlobot-bridge:dev, and
+# swaps in docker/dev-entrypoint.sh, which builds the *bind-mounted* repo at
+# container start instead of the copy baked into the bridge image.
+#
+# Build context is the repo root (the bridge image must exist first; the
+# compose `dev` profile handles the ordering):
+#
+#     docker build -f docker/Dockerfile.bridge -t arlobot-bridge:dev .
+#     docker build -f docker/Dockerfile.dev    -t arlobot-bridge:dev-img .
+#
+# Base image. Standalone builds use the locally tagged bridge image
+# (build Dockerfile.bridge first). The compose `dev` service instead
+# overrides BASE_IMAGE with a named build context wired to the bridge
+# service build (`additional_contexts: basectx: service:bridge`), so a
+# single `compose build dev` builds bridge → dev in dependency order without
+# BuildKit ever resolving arlobot-bridge:dev against the registry.
+
+ARG BASE_IMAGE=arlobot-bridge:dev
+FROM ${BASE_IMAGE}
+
+# python3-colcon-common-extensions: the colcon verb ecosystem (test, test-result,
+# and friends) — the bridge image only carries the bare build verb.
+# python3-rosdep: dependency resolution for ros/ packages inside the container.
+# gdb/less/vim-tiny: post-mortem debugging and basic file inspection/editing in
+# a container that otherwise has no editor or pager.
+RUN apt-get update \
+ && apt-get install -y --no-install-recommends \
+      python3-colcon-common-extensions python3-rosdep gdb less vim-tiny \
+ && rm -rf /var/lib/apt/lists/*
+
+# rosdep keys resolve offline only after an index update. rosdep init is
+# idempotent-guarded: the ros:humble base may or may not ship
+# /etc/ros/rosdep/sources.list.d/20-default.list, and `rosdep init` fails if
+# it already exists. The update needs network at build time (rosdistro index),
+# same as any apt-get layer.
+RUN (test -f /etc/ros/rosdep/sources.list.d/20-default.list || rosdep init) \
+ && rosdep update
+
+# Dev-loop entrypoint: builds the bind-mounted /workspace/ros tree out-of-tree
+# at container start (see the script header for flags). CMD stays ["bash"] —
+# the bridge image's default command — so an interactive `docker compose run
+# dev` drops into a shell with the overlay sourced.
+COPY docker/dev-entrypoint.sh /usr/local/bin/dev-entrypoint.sh
+RUN chmod +x /usr/local/bin/dev-entrypoint.sh
+ENTRYPOINT ["/usr/local/bin/dev-entrypoint.sh"]
+CMD ["bash"]
