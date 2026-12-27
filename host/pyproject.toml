@@ -56,3 +56,14 @@ markers = [
     "tui: operator console — console core + Textual app",
     "cli: CLI surface and repo tooling — arlo CLI, packaging, make.sh",
 ]
+
+[tool.coverage.run]
+source = ["arlobot"]
+patch = ["subprocess"]
+
+[tool.coverage.report]
+show_missing = true
+skip_covered = true
+precision = 2
+# Initial host-suite baseline: 91.76%; raise this floor, never lower it.
+fail_under = 91

@@ -91,6 +91,14 @@ explicit pytest selections retain their existing execution mode. The normal
 `make test` CTest leg excludes sim smoke; `make ci` runs it in the separate
 sim step, while `make test-system` and sanitizer runs include it via CTest.
 
+The full host test gate combines statement coverage from both pytest phases
+and normally exiting Python subprocesses. It reports missing lines across the
+`arlobot` package and requires at least 91% overall; raise this floor as
+coverage improves. The initial measured baseline was 91.76%. Coverage does not
+include external Docker/ROS processes or Python subprocesses terminated
+without saving their data, and an overall percentage does not guarantee
+coverage of every safety-critical path.
+
 `tools/ci.sh` steps, in order: codegen regen-diff → CMake build →
 CTest + pytest (incl. the PSoC source-root gate,
 `host/tests/test_psoc_source_roots.py`) + vector-corpus self-check → sim

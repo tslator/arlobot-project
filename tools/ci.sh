@@ -270,8 +270,14 @@ step_test() {
   pytest_bin=$(prefer_venv pytest)
   ARLBOT_BUILD_DIR=$build_dir
   export ARLBOT_BUILD_DIR
-  "$pytest_bin" host/ -m 'unit or integration' -n "${ARLBOT_PYTEST_JOBS:-4}"
-  "$pytest_bin" host/ -m 'not (unit or integration)' -n 0
+  # Reset coverage for the parallel phase, then enforce the threshold on the
+  # combined result after the serial phase.
+  COVERAGE_FILE="$build_path/.coverage" \
+    "$pytest_bin" host/ -m 'unit or integration' -n "${ARLBOT_PYTEST_JOBS:-4}" \
+    --cov --cov-config=host/pyproject.toml --cov-report= --cov-fail-under=0
+  COVERAGE_FILE="$build_path/.coverage" \
+    "$pytest_bin" host/ -m 'not (unit or integration)' -n 0 \
+    --cov --cov-config=host/pyproject.toml --cov-append --cov-report=term-missing:skip-covered
   # P3b corpus self-check (bead workspace-vbx.4.2): replay every golden
   # vector in protocol/vectors/ through the generated Python codec and
   # assert every negative vector is rejected with its expected error code.
