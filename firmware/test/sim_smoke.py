@@ -13,7 +13,11 @@ RAW watchdog (RAW_MOTOR half in smoke_control, PING half in
 smoke_ping_watchdog: PING-only liveness holds RAW, PING absence trips,
 malformed PING never feeds; the RAW_MOTOR clamp liveness in
 smoke_raw_clamp_liveness: out-of-range RAW_MOTOR frames feed the
-watchdog end-to-end, cessation trips, malformed RAW_MOTOR never feeds),
+watchdog end-to-end, cessation trips, malformed RAW_MOTOR never feeds;
+smoke_ping_liveness_e2e: the client-blind PING liveness policy
+(bead arlobot-hyy.6, ADR-0041) — expiry window after the last valid
+PING, malformed-PING flood never refreshes, post-expiry PINGs never
+revive, repeated-HELLO handover forces IDLE regardless),
 the CMD_VEL timeout ramp through the real
 limiter, and the
 S5 WDT expiry (injected hang -> FAULT(wdt_reset) -> boot-state reconnect).
@@ -629,6 +633,359 @@ def smoke_raw_clamp_liveness(binary: str, nvm_path: str) -> None:
             if tripped is None:
                 fail("raw-clamp: malformed-RAW_MOTOR flood kept RAW alive "
                      "(only a decodable RAW_MOTOR may feed the watchdog)")
+        finally:
+            sock.close()
+    finally:
+        if proc.poll() is None:
+            proc.terminate()
+        try:
+            proc.wait(timeout=5)
+        except subprocess.TimeoutExpired:
+            proc.kill()
+            proc.wait(timeout=5)
+
+
+def smoke_ping_liveness_e2e(binary: str, nvm_path: str) -> None:
+    """PING liveness policy end-to-end through the real dispatch path
+    (bead arlobot-hyy.6, protocol §3.2 + ADR-0041). Four legs:
+      A (case 1) — RAW held by ~100 ms PINGs through the settle hold and
+        past 600 ms; after the final PING the watchdog trip is observed
+        as the first zero-PWM SAMPLE within [170, 260] ms (window
+        rationale below), then STATUS confirms IDLE + relay off.
+      B (case 2) — a malformed-PING flood NACKs(BAD_PAYLOAD) each frame
+        and never refreshes: the trip stays anchored to the last VALID
+        PING, not the flood.
+      C (case 3) — after the trip, a valid-PING flood is PONGed but
+        never revives or re-arms IDLE; only SET_MODE(RAW) re-enters,
+        after which PING-only liveness holds again.
+      D (case 5) — ordering: a valid PING immediately followed by a
+        repeated HELLO — the §2.2 handover forces IDLE long before the
+        refreshed watchdog could expire, and the pre-handover PING
+        revives nothing afterwards.
+
+    Observation channel: STATUS is a fixed 5 Hz stream (too coarse for
+    a 20 ms-granular window), so the test switches SAMPLE telemetry on
+    (CFG_SET telem.sample_hz = 50 — one SAMPLE per 20 ms tick). SAMPLE
+    carries the applied PWM offsets directly, so the trip is visible on
+    the tick it happens, with no plant lag in the way. The settle hold
+    (ARLO_SETTLE_HOLD_MS = 500 ms after relay energize) keeps PWM
+    centered first — every leg keeps PINGing through that wait and
+    starts its expiry clock only once PWM is off-center.
+
+    Expiry window [170, 260] ms after the last valid PING (the bead
+    states [200, 220]; the observable window shifts by tick
+    quantization on BOTH sides): SIM_TICK_MS = 20 and modectl stamps
+    raw_last_alive_ms = last_tick_ms — the LAST COMPLETED tick, which
+    precedes the PING's drain by up to one tick (the poll loop may
+    sleep to the next tick deadline) — so expiry = stamp + 200 lands up
+    to one tick EARLY, and tick-grid jitter under load shaves a little
+    more (observed 179.x in the full suite), hence the 170 floor.
+    Detection then waits for the tick at/after stamp + 200, and tick-
+    loop stalls plus host send/observation latency push the other way,
+    so the ceiling takes three ticks of slack (260). The window is
+    still tight enough to pin the anchoring: a flood that wrongly fed
+    the watchdog would delay the trip by ~100 ms (the PING period),
+    and a PING that never reached modectl at all would trip during the
+    hold phase instead (caught by the held-RAW check). No exact-200
+    assertion anywhere."""
+    port = free_port()
+    proc = subprocess.Popen(
+        [binary, "--tcp", f"127.0.0.1:{port}", "--nvm-file", nvm_path],
+        stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+    )
+    seq = 10
+    RELAY_FLAG = int(codec.StatusFlag.MOTOR_RELAY_ON)
+    ACK_ID = int(codec.MsgId.ACK)
+    NACK_ID = int(codec.MsgId.NACK)
+    PONG_ID = int(codec.MsgId.PONG)
+    PING_ID = int(codec.MsgId.PING)
+    SAMPLE_ID = int(codec.MsgId.SAMPLE)
+    STATUS_ID = int(codec.MsgId.STATUS)
+    HELLO_ACK_ID = int(codec.MsgId.HELLO_ACK)
+    BAD_PAYLOAD = int(codec.NackCode.BAD_PAYLOAD)
+    TELEM_SAMPLE_HZ = 0x0503  # codec CfgKey id; bounds [0, 100]
+    PWM = 300  # off-center RAW offset used as the energized marker
+    REPLY_IDS = {ACK_ID, NACK_ID}
+    IDLE_MODE = int(codec.Mode.IDLE)
+    RAW_MODE = int(codec.Mode.RAW)
+
+    def send(msg_id: int, body: bytes) -> int:
+        nonlocal seq
+        sock.sendall(codec.frame_encode(msg_id, seq, body))
+        used = seq
+        seq += 1
+        return used
+
+    def ping() -> float:
+        """Send a valid PING; return the host clock just after sendall."""
+        now = time.monotonic()
+        send(PING_ID, codec.ping_encode(codec.PingFields(t_ms=int(now * 1000) & 0xFFFFFFFF)))
+        return now
+
+    def pump(end: float) -> "codec.Frame | None":
+        """Next frame of any id, or None once the absolute deadline passes."""
+        while True:
+            left = end - time.monotonic()
+            if left <= 0:
+                return None
+            sock.settimeout(min(left, RECV_TIMEOUT_S))
+            try:
+                return read_frame(sock, buf)
+            except (TimeoutError, OSError):
+                return None
+
+    def wait_zero_pwm(window_s: float) -> "float | None":
+        """Host time of the first SAMPLE with both PWM offsets centered."""
+        end = time.monotonic() + window_s
+        while True:
+            fr = pump(end)
+            if fr is None:
+                return None
+            if fr.msg_id == SAMPLE_ID:
+                s = codec.sample_decode(fr.body)
+                if s.pwm_l_us == 0 and s.pwm_r_us == 0:
+                    return time.monotonic()
+
+    def raw_entry_energized(deadline_s: float):
+        """SET_MODE(RAW) + RAW_MOTOR(PWM, PWM), PING-fed through the
+        500 ms settle hold; returns (host time PWM first applied, host
+        time of the last PING sent during the wait) or None on a
+        protocol surprise/deadline (already failed)."""
+        send(int(codec.MsgId.SET_MODE),
+             codec.set_mode_encode(codec.SetModeFields(mode=RAW_MODE)))
+        fr = next_frame_of(sock, buf, REPLY_IDS, RECV_TIMEOUT_S)
+        if fr is None or fr.msg_id != ACK_ID:
+            fail(f"ping-live: SET_MODE(RAW) not ACKed: {fr}")
+            return None
+        send(int(codec.MsgId.RAW_MOTOR),
+             codec.raw_motor_encode(codec.RawMotorFields(pwm_l_us=PWM, pwm_r_us=PWM)))
+        end = time.monotonic() + deadline_s
+        next_ping = 0.0
+        last_ping = 0.0
+        while time.monotonic() < end:
+            now = time.monotonic()
+            if now >= next_ping:
+                last_ping = ping()
+                next_ping = now + 0.1
+            fr = pump(min(end, time.monotonic() + 0.05))
+            if fr is not None and fr.msg_id == SAMPLE_ID:
+                s = codec.sample_decode(fr.body)
+                if s.pwm_l_us == PWM and s.pwm_r_us == PWM:
+                    return time.monotonic(), last_ping
+        fail("ping-live: RAW never applied the PWM request (settle/energize path broken?)")
+        return None
+
+    try:
+        deadline = time.monotonic() + CONNECT_TIMEOUT_S
+        sock: socket.socket | None = None
+        while time.monotonic() < deadline:
+            if proc.poll() is not None:
+                raise RuntimeError(f"sim exited early with code {proc.returncode}")
+            try:
+                sock = socket.create_connection(("127.0.0.1", port), timeout=RECV_TIMEOUT_S)
+                break
+            except OSError:
+                time.sleep(0.05)
+        if sock is None:
+            raise RuntimeError("timed out connecting to the sim listener")
+        sock.settimeout(RECV_TIMEOUT_S)
+        try:
+            buf = bytearray()
+            hello = codec.hello_encode(
+                codec.HelloFields(major=PROTOCOL_MAJOR, minor=0, host_id="sim-smoke-pinglv")
+            )
+            sock.sendall(codec.frame_encode(int(codec.MsgId.HELLO), 1, hello))
+            if read_frame(sock, buf).msg_id != HELLO_ACK_ID:
+                fail("ping-live: expected HELLO_ACK")
+                return
+            send(int(codec.MsgId.CFG_SET), codec.cfg_set_encode(
+                codec.CfgSetFields(key=TELEM_SAMPLE_HZ, value=50.0)))
+            fr = next_frame_of(sock, buf, REPLY_IDS, RECV_TIMEOUT_S)
+            if fr is None or fr.msg_id != ACK_ID:
+                fail(f"ping-live: CFG_SET telem.sample_hz not ACKed: {fr}")
+                return
+
+            # Leg A (case 1) — ~100 ms PINGs hold RAW; the trip lands
+            # [170, 260] ms after the final PING (window rationale in
+            # the docstring). This leg is also the my8.4 regression
+            # guard: if PING stopped reaching modectl, the watchdog
+            # would trip ~200 ms after the single RAW_MOTOR and the
+            # zero-PWM check below would fire.
+            entry = raw_entry_energized(1.5)
+            if entry is None:
+                return
+            end = time.monotonic() + 0.6
+            next_ping = 0.0
+            n_ping = 0
+            while time.monotonic() < end:
+                now = time.monotonic()
+                if now >= next_ping:
+                    ping()
+                    n_ping += 1
+                    next_ping = now + 0.1
+                fr = pump(min(end, time.monotonic() + 0.05))
+                if fr is not None and fr.msg_id == SAMPLE_ID:
+                    s = codec.sample_decode(fr.body)
+                    if s.pwm_l_us == 0 and s.pwm_r_us == 0:
+                        fail("ping-live: RAW tripped while PING-held "
+                             "(PING no longer reaching modectl?)")
+                        return
+            if n_ping < 4:
+                fail(f"ping-live: only {n_ping} hold PINGs in the 600 ms window")
+                return
+            t_last = ping()
+            t_zero = wait_zero_pwm(1.5)
+            if t_zero is None:
+                fail("ping-live: watchdog never tripped after PINGs stopped")
+                return
+            dt = (t_zero - t_last) * 1000.0
+            if not 170.0 <= dt <= 260.0:
+                fail(f"ping-live: expiry {dt:.0f} ms after the last PING, outside [170, 260]")
+                return
+            idle = None
+            end = time.monotonic() + 1.0
+            while end - time.monotonic() > 0:
+                st = next_status(sock, buf, end - time.monotonic())
+                if st is None:
+                    break
+                if st.mode == IDLE_MODE:
+                    idle = st
+                    break
+            if idle is None:
+                fail("ping-live: no IDLE STATUS after the PING-absence trip")
+            elif idle.flags & RELAY_FLAG:
+                fail(f"ping-live: relay still energized after the trip: {idle.flags:#06x}")
+
+            # Leg B (case 2) — malformed PING never refreshes: re-enter
+            # RAW, take the last settle-loop PING as the last VALID
+            # liveness, then flood wrong-length PING bodies (each must
+            # NACK(BAD_PAYLOAD), ref-paired). The trip must stay
+            # anchored to that last valid PING — if the flood fed, no
+            # zero-PWM SAMPLE would appear until after the flood ends.
+            entry = raw_entry_energized(1.5)
+            if entry is None:
+                return
+            t_valid = entry[1]
+            bad_seqs: set[int] = set()
+            nacks = 0
+            t_zero = None
+            end = time.monotonic() + 0.45
+            next_bad = 0.0
+            while time.monotonic() < end:
+                now = time.monotonic()
+                if now >= next_bad:
+                    bad_seqs.add(send(PING_ID, b"\x01\x02"))
+                    next_bad = now + 0.06
+                fr = pump(min(end, time.monotonic() + 0.05))
+                if fr is None:
+                    continue
+                if fr.msg_id == NACK_ID:
+                    nk = codec.nack_decode(fr.body)
+                    if nk.ref_id != PING_ID or nk.err_code != BAD_PAYLOAD:
+                        fail(f"ping-live: malformed-PING NACK has wrong shape: {nk}")
+                        return
+                    if nk.ref_seq not in bad_seqs:
+                        fail(f"ping-live: unexpected NACK ref_seq {nk.ref_seq}")
+                        return
+                    nacks += 1
+                elif fr.msg_id == SAMPLE_ID and t_zero is None:
+                    s = codec.sample_decode(fr.body)
+                    if s.pwm_l_us == 0 and s.pwm_r_us == 0:
+                        t_zero = time.monotonic()
+            if t_zero is None:
+                fail("ping-live: malformed-PING flood held RAW "
+                     "(only a decodable PING may feed the watchdog)")
+                return
+            if nacks < 3:
+                fail(f"ping-live: only {nacks} malformed-PING NACKs during the flood")
+                return
+            dt = (t_zero - t_valid) * 1000.0
+            if not 170.0 <= dt <= 260.0:
+                fail(f"ping-live: flood moved the trip to {dt:.0f} ms after the last "
+                     f"valid PING (want [170, 260])")
+                return
+
+            # Leg C (case 3) — post-expiry PINGs never revive or
+            # re-arm: a valid-PING flood in IDLE is PONGed (the session
+            # stays READY) but every STATUS stays IDLE with the relay
+            # cut. Re-entry then works only through SET_MODE(RAW),
+            # after which PING-only liveness holds RAW again.
+            pong_n = 0
+            status_n = 0
+            end = time.monotonic() + 0.5
+            next_ping = 0.0
+            while time.monotonic() < end:
+                now = time.monotonic()
+                if now >= next_ping:
+                    ping()
+                    next_ping = now + 0.06
+                fr = pump(min(end, time.monotonic() + 0.05))
+                if fr is None:
+                    continue
+                if fr.msg_id == PONG_ID:
+                    pong_n += 1
+                elif fr.msg_id == STATUS_ID:
+                    st = codec.status_decode(fr.body)
+                    status_n += 1
+                    if st.mode != IDLE_MODE or st.flags & RELAY_FLAG:
+                        fail(f"ping-live: post-expiry PING revived the mode: "
+                             f"mode={st.mode} flags={st.flags:#06x}")
+                        return
+            if pong_n < 4 or status_n < 1:
+                fail(f"ping-live: post-expiry flood got {pong_n} PONGs / {status_n} STATUS")
+                return
+            entry = raw_entry_energized(1.5)
+            if entry is None:
+                return
+            send(int(codec.MsgId.SET_MODE),
+                 codec.set_mode_encode(codec.SetModeFields(mode=IDLE_MODE)))
+            fr = next_frame_of(sock, buf, REPLY_IDS, RECV_TIMEOUT_S)
+            if fr is None or fr.msg_id != ACK_ID:
+                fail(f"ping-live: SET_MODE(IDLE) not ACKed: {fr}")
+                return
+
+            # Leg D (case 5) — ordering: a valid PING refreshes the
+            # watchdog, then a repeated HELLO forces IDLE regardless
+            # (§2.2 handover). The zero-PWM SAMPLE must arrive well
+            # before the refreshed watchdog's earliest trip (>= 170 ms
+            # after the PING), proving the handover — not the watchdog
+            # — dropped the mode; then nothing revives afterwards.
+            entry = raw_entry_energized(1.5)
+            if entry is None:
+                return
+            t_ping = ping()
+            send(int(codec.MsgId.HELLO), codec.hello_encode(
+                codec.HelloFields(major=PROTOCOL_MAJOR, minor=0, host_id="sim-smoke-pinglv")))
+            fr = next_frame_of(sock, buf, {HELLO_ACK_ID}, RECV_TIMEOUT_S)
+            if fr is None:
+                fail("ping-live: repeated HELLO not ACKed")
+                return
+            t_zero = wait_zero_pwm(1.0)
+            if t_zero is None:
+                fail("ping-live: repeated HELLO did not force IDLE (PWM never centered)")
+                return
+            dt = (t_zero - t_ping) * 1000.0
+            if dt >= 150.0:
+                fail(f"ping-live: IDLE came {dt:.0f} ms after the refreshing PING — "
+                     f"watchdog trip, not the §2.2 handover")
+                return
+            end = time.monotonic() + 0.4
+            saw_idle = False
+            while time.monotonic() < end:
+                fr = pump(end)
+                if fr is None:
+                    continue
+                if fr.msg_id == SAMPLE_ID:
+                    s = codec.sample_decode(fr.body)
+                    if s.pwm_l_us != 0 or s.pwm_r_us != 0:
+                        fail("ping-live: pre-handover PING revived PWM after the handover")
+                        return
+                elif fr.msg_id == STATUS_ID:
+                    st = codec.status_decode(fr.body)
+                    if st.mode == IDLE_MODE and not st.flags & RELAY_FLAG:
+                        saw_idle = True
+            if not saw_idle:
+                fail("ping-live: no IDLE/relay-off STATUS after the handover")
         finally:
             sock.close()
     finally:
@@ -3088,6 +3445,7 @@ def main() -> int:
         smoke_control(binary, str(Path(tmp) / "nvm2.bin"))
         smoke_ping_watchdog(binary, str(Path(tmp) / "nvm19.bin"))
         smoke_raw_clamp_liveness(binary, str(Path(tmp) / "nvm20.bin"))
+        smoke_ping_liveness_e2e(binary, str(Path(tmp) / "nvm27.bin"))
         smoke_config(binary, str(Path(tmp) / "nvm4.bin"))
         smoke_cfg_persist(binary, tmp)
         smoke_plant(binary, str(Path(tmp) / "nvm5.bin"))

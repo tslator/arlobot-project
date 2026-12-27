@@ -1002,6 +1002,42 @@ static void test_rehello_transfers_control(void) {
     expect_pending(ARLO_MSG_SET_MODE, 4); /* the reject did not disturb the slot */
 }
 
+/* Client-blind PING liveness (ADR-0041: PING is link liveness, not
+ * control). A valid PING from a non-controlling client must take the
+ * exact same session path as the controlling client's: HANDLED with a
+ * single PONG, no BUSY NACK, no pending slot. That path is what the
+ * dispatcher keys on: framing_frame_sink (app.c) forwards every
+ * session-handled PING to arlo_modectl_command, which carries no client
+ * identity at all — so any PONGed PING feeds the RAW watchdog no matter
+ * which client sent it. The sim link is single-client (a newcomer is
+ * refused before HELLO), so the second-client feed is pinned here, at
+ * the session boundary the forwarding rule reads. */
+static void test_ping_client_blind_watchdog_feed(void) {
+    uint8_t pwm[4] = {0x2C, 0x01, 0x2C, 0x01}; /* RAW_MOTOR(+300, +300) */
+    handle_hello_from(1U, TEST_FW_MAJOR, 0U, 1); /* client 1 controls */
+    /* The controlling client's PING: one PONG, nothing else. */
+    handle_ping_from(1U, 100U, 2);
+    expect_pong(1, 100U);
+    expect_no_pending();
+    /* A second client's PING: the identical HANDLED + PONG path — the
+     * liveness rule is client-blind (§2: PING is not control, so BUSY
+     * never applies and the PONG the dispatcher's forwarding condition
+     * fires on is emitted). */
+    handle_ping_from(2U, 110U, 3);
+    expect_pong(2, 110U);
+    expect_no_pending();
+    TEST_ASSERT_EQUAL_UINT_MESSAGE(3, cap.count, "HELLO_ACK + two PONGs, nothing else");
+    /* Contrast: RAW_MOTOR liveness IS control-gated — the same second
+     * client's RAW_MOTOR is consumed silently and feeds nothing
+     * (§2.2 late-RAW rejection). Client-blindness is PING-only. */
+    TEST_ASSERT_EQUAL_INT_MESSAGE(
+        ARLO_SESSION_HANDLED, arlo_session_handle_from(&session, 2U, ARLO_MSG_RAW_MOTOR, 4, pwm, 4),
+        "non-controlling RAW_MOTOR consumed silently");
+    TEST_ASSERT_EQUAL_UINT_MESSAGE(3, cap.count, "no reply to the rejected RAW_MOTOR");
+    TEST_ASSERT_EQUAL_UINT_MESSAGE(0, arlo_session_raw_motor_liveness(&session),
+                                   "rejected RAW_MOTOR does not feed liveness");
+}
+
 /* §3.4 ACK-scope classifier over every assigned §4 id, plus
  * unassigned ids reporting UNKNOWN (the §3.3 NACK path). */
 typedef struct {
@@ -1010,10 +1046,11 @@ typedef struct {
 } ack_scope_case;
 
 static const ack_scope_case ack_scope_table[] = {
-    /* 0x0 System: ACKed except ACK/NACK/PONG and the HELLO_ACK reply. */
-    {ARLO_MSG_HELLO, ARLO_ACK_SCOPE_ACKED},
+    /* 0x0 System: ACKed except ACK/NACK/PONG/PING and the HELLO_ACK
+     * reply; HELLO is discharged by HELLO_ACK (v0.9) -> SESSION. */
+    {ARLO_MSG_HELLO, ARLO_ACK_SCOPE_SESSION},
     {ARLO_MSG_HELLO_ACK, ARLO_ACK_SCOPE_NEVER},
-    {ARLO_MSG_PING, ARLO_ACK_SCOPE_ACKED},
+    {ARLO_MSG_PING, ARLO_ACK_SCOPE_NEVER},
     {ARLO_MSG_PONG, ARLO_ACK_SCOPE_NEVER},
     {ARLO_MSG_ACK, ARLO_ACK_SCOPE_NEVER},
     {ARLO_MSG_NACK, ARLO_ACK_SCOPE_NEVER},
@@ -1072,6 +1109,92 @@ static void test_ack_scope_unknown_ids(void) {
     }
 }
 
+/* §3.4 scope-vs-behavior consistency (amendment v0.9): for every assigned
+ * §4 id, the classifier verdict and the observed session behavior must
+ * agree with the documented meaning of arlo_ack_scope_t — an ACKED id is
+ * handed to the dispatcher and occupies the window slot with exactly
+ * (msg_id, seq); the SESSION id (HELLO) is consumed by the session,
+ * answered by exactly one HELLO_ACK, and leaves no pending slot (§2.2,
+ * §3.1 carve-out); a NEVER id never leaves the pending slot occupied, and
+ * PING's only reply is its PONG (§4). The existing exact-emission-count
+ * tests remain the ACK-regression guard; this test pins the RULE per id so
+ * a refactor cannot silently re-arm the classification/behavior split. */
+static void test_ack_scope_behavior_consistency(void) {
+    static const uint8_t assigned[] = {
+        ARLO_MSG_HELLO,         ARLO_MSG_HELLO_ACK, ARLO_MSG_PING,
+        ARLO_MSG_PONG,          ARLO_MSG_ACK,       ARLO_MSG_NACK,
+        ARLO_MSG_RESET,         ARLO_MSG_NVM_ERASE, ARLO_MSG_CMD_VEL,
+        ARLO_MSG_SET_MODE,      ARLO_MSG_ESTOP,     ARLO_MSG_ESTOP_CLEAR,
+        ARLO_MSG_ODOM_CLEAR,    ARLO_MSG_ENC_CLEAR, ARLO_MSG_STATUS,
+        ARLO_MSG_ODOM,          ARLO_MSG_ENCODERS,  ARLO_MSG_SAMPLE,
+        ARLO_MSG_CAL_GET_TABLE, ARLO_MSG_CAL_TABLE, ARLO_MSG_CAL_WRITE_TABLE,
+        ARLO_MSG_CAL_CLEAR,     ARLO_MSG_RAW_MOTOR, ARLO_MSG_CFG_GET,
+        ARLO_MSG_CFG_SNAPSHOT,  ARLO_MSG_CFG_SET,   ARLO_MSG_CFG_SAVE,
+        ARLO_MSG_CFG_LOAD,      ARLO_MSG_CFG_CLEAR, ARLO_MSG_FAULT,
+        ARLO_MSG_FAULT_GET,
+    };
+    static const uint8_t raw_pwm[] = {0x01, 0x00, 0x00, 0x02}; /* valid body */
+    handle_hello(TEST_FW_MAJOR, 0U, 1);
+    for (unsigned i = 0; i < sizeof assigned; i++) {
+        char where[48];
+        const uint8_t id = assigned[i];
+        const uint8_t seq = (uint8_t)(0x30U + i);
+        const arlo_ack_scope_t scope = arlo_session_ack_scope(id);
+        snprintf(where, sizeof where, "id 0x%02X behavior", id);
+        /* Start every id from a known-empty slot: a repeated HELLO frees
+         * any command in flight (§2.2). */
+        handle_hello(TEST_FW_MAJOR, 0U, 0x0FU);
+        expect_no_pending();
+        switch (scope) {
+        case ARLO_ACK_SCOPE_ACKED:
+            /* Dispatcher owns it; the slot holds exactly this command. */
+            TEST_ASSERT_EQUAL_INT_MESSAGE(ARLO_SESSION_UNHANDLED,
+                                          arlo_session_handle(&session, id, seq, NULL, 0), where);
+            expect_pending(id, seq);
+            break;
+        case ARLO_ACK_SCOPE_SESSION: {
+            /* HELLO: consumed, answered by exactly one HELLO_ACK, slot
+             * stays free. */
+            uint8_t body[ARLO_HELLO_BODY_BYTES];
+            size_t n = hello_body(body, sizeof body, TEST_FW_MAJOR, 0U);
+            const unsigned before = cap.count;
+            TEST_ASSERT_EQUAL_INT_MESSAGE(ARLO_SESSION_HANDLED,
+                                          arlo_session_handle(&session, id, seq, body, n), where);
+            TEST_ASSERT_EQUAL_UINT_MESSAGE(before + 1U, cap.count,
+                                           "SESSION id emits exactly HELLO_ACK");
+            expect_hello_ack(before, TEST_FW_MAJOR, 0U);
+            expect_no_pending();
+            break;
+        }
+        case ARLO_ACK_SCOPE_NEVER:
+            if (id == ARLO_MSG_PING) {
+                /* PING (v0.9): answered by PONG only, never by ACK. */
+                const unsigned before = cap.count;
+                handle_ping(0xA500U + i, seq);
+                TEST_ASSERT_EQUAL_UINT_MESSAGE(before + 1U, cap.count,
+                                               "PING emits exactly one PONG");
+                expect_pong(before, 0xA500U + i);
+            } else if (id == ARLO_MSG_RAW_MOTOR) {
+                TEST_ASSERT_EQUAL_INT_MESSAGE(
+                    ARLO_SESSION_HANDLED,
+                    arlo_session_handle(&session, id, seq, raw_pwm, sizeof raw_pwm), where);
+            } else {
+                /* MCU->host response ids and the FAULT class fall through
+                 * to the dispatcher with no reply of their own. */
+                TEST_ASSERT_EQUAL_INT_MESSAGE(
+                    ARLO_SESSION_UNHANDLED, arlo_session_handle(&session, id, seq, NULL, 0), where);
+            }
+            expect_no_pending();
+            break;
+        case ARLO_ACK_SCOPE_UNKNOWN:
+            /* An assigned id classifying UNKNOWN is a
+             * classification/behavior disagreement. */
+            TEST_FAIL_MESSAGE(where);
+            break;
+        }
+    }
+}
+
 /* Unity already defines RUN_TEST; use our own name to avoid the clash. */
 #define RUN_CASE(t) UnityDefaultTestRun(t, #t, __LINE__)
 
@@ -1094,6 +1217,7 @@ int main(void) {
     RUN_CASE(test_repeat_hello_reacks);
     RUN_CASE(test_ack_scope_table);
     RUN_CASE(test_ack_scope_unknown_ids);
+    RUN_CASE(test_ack_scope_behavior_consistency);
     RUN_CASE(test_acked_pairing_session_owned);
     RUN_CASE(test_acked_pairing_dispatcher);
     RUN_CASE(test_back_to_back_in_order);
@@ -1109,6 +1233,7 @@ int main(void) {
     RUN_CASE(test_handover_queues_behind_inflight_cfg_save);
     RUN_CASE(test_non_controlling_client_busy);
     RUN_CASE(test_rehello_transfers_control);
+    RUN_CASE(test_ping_client_blind_watchdog_feed);
     RUN_CASE(test_end_to_end_via_framing);
     return (int)UNITY_END();
 }
