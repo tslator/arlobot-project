@@ -16,7 +16,8 @@
 # Gate order (§3.3 steps 1–7, plus the B3 image-build addition):
 #   1. spec.yaml audit + codegen regen-diff check  [REAL]
 #   2. cmake configure + build                  [REAL]
-#   3. ctest + pytest host/ + vector corpus self-check  [REAL]
+#   3. ctest + pytest host/ + vector corpus self-check + port-header
+#      CMock gate  [REAL]
 #   4. sim smoke                                [REAL]
 #   5. cal-capture headless acceptance          — SKIPPED (lands later)
 #   6. ruff + black --check + clang-format      [REAL]
@@ -237,6 +238,15 @@ step_test() {
   # vector in protocol/vectors/ through the generated Python codec and
   # assert every negative vector is rejected with its expected error code.
   "$pytest_bin" protocol/codegen/tests/
+  # Port-header CMock-parseability gate (bead arlobot-8ei): firmware/ports/*.h
+  # are the source of the core's CMock test seams, so drift out of the
+  # CMock-parsable declaration subset must fail the gate. The test lives under
+  # firmware/test/ (like the cal acceptance below), so neither `pytest host/`
+  # above nor ctest reached it — it must be named explicitly here. Runs
+  # tools/check_port_mocks.py: ruby mode (real CMock generator) when Ruby is
+  # available, else the structural declaration-subset fallback, which still
+  # gates the expected-API map against the headers.
+  "$pytest_bin" firmware/test/test_port_mocks.py
 }
 
 step_sim() {
