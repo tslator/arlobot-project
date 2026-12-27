@@ -99,7 +99,7 @@ is hardware-independent (and several modules are dead weight per the
 
 | Legacy call site | New counterpart | Status / gap |
 |---|---|---|
-| `usbif.c` + `serial.c` (USBUART CDC) | `link.h` port → PSoC USB CDC adapter (F2) | port header missing; core framing/session done |
+| `usbif.c` + `serial.c` (USBUART CDC) | `link.h` port → PSoC USB CDC adapter (F2) | port landed (`ports/link.h`); adapter design recorded in §11 (F2 `link_usbuart.c` pending) |
 | `i2cif.c` EZI2C register map | **dropped** — replaced by the COBS+CRC framed protocol (`framing.c`/`session.c`), one host at a time (protocol §1–§2) | nothing to port; confirm no consumer still needs I²C |
 | `canif.c` CAN mailbox + ISR callbacks | out of v0 scope | nothing to port |
 | `encoder.c` QuadDec tables | `encoder.h` port: raw counter read; quadrature decode stays adapter-side → keep hardware QuadDec counters | header landed (`ports/encoder.h`); read design recorded in §10 (F2 `encoder_hw.c` pending) |
@@ -173,7 +173,11 @@ Each item states what to investigate, why it matters, and where the answer lands
   bytes (ISR → superloop), honor the §1.3 byte-gap flush timing via the
   `time.h` port, and define TX behavior when the host is gone (NACK-free drop
   policy). Confirm USBFS component config (5 V op, CDC-only) matches what the
-  new `.cydsn` will generate. *Lands in: F2 link adapter.*
+  new `.cydsn` will generate. *Lands in: F2 link adapter.* Recorded: §11
+   (polling `link_usbuart.c` design — Manual buffer management verified as the
+   only CDC-compatible mode; RX/TX rings are superloop-only state, no ISR user
+   code; no ZLP for the delimiter-framed stream; bounded 50 ms flush; bead
+   arlobot-v1o.2.4).
 - **Q6 — Init-order delta.** Legacy `main.c:55–83` starts NVRAM and link early;
   safety §3 freezes: clocks → pins (verify relay low) → PWM compare=1500 → PWM
   start → encoders → 1 kHz tick → **WDT enable** → NVRAM load → link up. F2's
@@ -569,3 +573,164 @@ fallback.
 - **F4:** hand-spin direction check per wheel (§10.6); odom-parity V5 with the
   ±1-per-wrap quirk accounted for; optionally inject contact-bounce noise to
   demonstrate the 3-sample filter and confirm `INVALID_IN` stays quiet.
+
+## 11. Q5 landing record — F2 `link_usbuart.c` design (USBFS v3.20 CDC, Creator config + datasheet verified)
+
+Design groundwork for the link half of F2 (bead arlobot-v1o.2.4), recorded
+2026-12-27; no implementation yet (an implementation bead follows, mirroring the
+v1o.2.3 / v1o.2.3.1 split). All hardware facts were verified against the synced
+`.cydsn` generated code
+(`firmware/adapters/psoc5/firmware.cydsn/Generated_Source/PSoC5/`) and the
+USBFS v3.20 component datasheet (Doc 002-19744 Rev. *A, markdown conversion at
+`firmware/adapters/psoc5/docs/USBFS_v3_20.md`). This section is the normative
+answer to §6 Q5 and the `usbif.c`/`serial.c` row of §4.
+
+### 11.1 Verified component configuration
+
+| Item | Value | Evidence |
+|---|---|---|
+| Component | `USBUART`, USBFS v3.20, CDC class with the CDC API enabled | generated `USBUART_cdc.*` file set; config descriptor carries the two CDC interfaces |
+| Endpoint buffer management | **Manual** (`USBUART_EP_MM == 0u`) | `USBUART.h:69` |
+| Endpoints | EP1 IN interrupt 8 B / interval 10 (CDC notification — unused); EP2 IN bulk 64 B (CDC data TX); EP3 OUT bulk 64 B (CDC data RX) | config descriptor in `USBUART_descr.c` (0x81/0x08, 0x82/0x40, 0x03/0x40) |
+| EP ISRs | generated and active (`EP1..3_ISR_REMOVE == 0`), but in Manual mode the OUT ISR only maintains CDC-layer state (`apiEpState = EVENT_PENDING`) — no user code, no data copy | `USBUART.h:105-107`, `USBUART_episr.c` EP3 handler |
+| USB clock | IMO 24 MHz + `usb_imox2` → 48 MHz into the USB block — exactly the datasheet Quick-Start recipe for PSoC 5LP (“IMO at 24 MHz, doubler for USB”, ±0.25 % trimmed by USB) | `firmware.cydwr` (`imo_oscillator=IMO_24MHZ`, `usb_imox2=True`); datasheet Quick Start |
+| Pins | dedicated `USBUART_Dp` / `USBUART_Dm` | pin alias files |
+| Legacy start call | `USBUART_Start(USBFS_DEVICE, USBUART_5V_OPERATION)` (FreeSoC2 is 5 V from VBUS) | `arlobot_freesoc/source/usbif.c:88` |
+
+Manual buffer management is not just what the `.cydsn` happens to hold — it is
+the **only correct mode** for this design. The datasheet’s CDC function table
+states outright that the CDC APIs “do not support DMA with Automatic Memory
+Management”, which rules out DMA-Auto; and errata 227772 (IN endpoints) and
+284043 (OUT endpoints) both hit PSoC 3/5LP in “DMA with Manual Buffer” mode,
+with the datasheet’s own workaround being “use … Manual”. Keep Manual.
+
+### 11.2 CDC API facts the design is built on
+
+- **Lifecycle.** `Start` → poll `GetConfiguration()` (returns 0 while
+  unconfigured) → `CDC_Init()` once the host has configured the device
+  (datasheet `CDC_Init` example). The example busy-waits for configuration;
+  the new adapter must **not** — the superloop keeps running (WDT, and safety
+  §3 puts link-up last).
+- **TX.** `CDCIsReady()` before every `PutData`/`PutChar`; `PutData` accepts
+  **≤ 64 bytes** (“data will be lost if length is greater than Max Packet
+  Size”); a final packet of exactly 64 B must be followed by a zero-length
+  packet (`PutData(p, 0)`) to end the segment.
+- **RX.** `DataIsReady()` → `GetAll()` (or `GetCount()` → `GetData()` with the
+  exact count — no partial reads; unread bytes are lost). `GetChar()` is
+  explicitly unsafe when more than one byte arrived — legacy
+  `usbif.c:147-157` used it anyway; the new adapter never calls it.
+- **Bulk OUT flow control.** The OUT endpoint stays NAK’d until the firmware
+  reads the buffer (the datasheet’s DataIsReady wording: read data “and
+  reinitialize the OUT endpoint”), so a slow poll **delays** the host instead
+  of losing bytes. This is what makes the polling design legal under
+  `link.h`’s “adapter must not lose bytes between polls”.
+- **Line coding** (`IsLineChanged`/`GetDTERate`/…): the protocol ignores CDC
+  line coding entirely (protocol §1; ADR-0026 decision 3 — the host opens at a
+  nominal 1 Mbps that CDC ignores). The adapter never consumes these; the
+  clear-on-read changed-flag may stay set, which is harmless.
+- **Config changes.** `IsConfigurationChanged()` is clear-on-read; legacy
+  observed (`usbif.c:96-99` comment) that cable **removal signals no event**.
+  Consistent with `link.h`: the port does not distinguish idle from
+  disconnected — liveness is decided above the seam.
+
+### 11.3 Adapter design (`link_usbuart.c`, binding `ports/link.h`)
+
+State (all file-static, all superloop-only — §11.5): `s_cdc_ready` (CDC_Init
+has run for the current configuration), an RX ring of 256 B, and a TX ring of
+512 B. Sizing rationale: the largest encoded frame is 162 B
+(`ARLO_FRAME_MAX_PAYLOAD_BYTES` = 160 + COBS code + delimiter,
+`gen/arlobot_codec.h:21`, `core/framing.h:75`); commands are window-1
+(protocol §2–§3) so 256 B RX is a full frame plus slack, and 512 B TX is ≈ 3
+max-size telemetry frames of headroom.
+
+API:
+
+- `link_usbuart_boot()` — `USBUART_Start(0u, USBUART_5V_OPERATION)` at the
+  safety §3 boot-table position (last, after NVRAM load). Does **not** wait
+  for enumeration. The 5-V mode copies legacy (`usbif.c:88`); confirm against
+  the arlobot board’s actual VBUS rail at F3 (§11.6).
+- `link_usbuart_service()` — called once per superloop iteration from
+  `psoc_main.c`, before `arlo_app_step()`:
+  1. **Config edge:** on `IsConfigurationChanged()` — configured: clear both
+     rings, `CDC_Init()`, `s_cdc_ready = true`, return `UP`; unconfigured:
+     discard the TX ring, `s_cdc_ready = false`, return `DOWN`.
+  2. **RX pump:** while `s_cdc_ready && DataIsReady()`: `n = GetAll(tmp64)`;
+     append `n` bytes to the RX ring (ring full → drop the packet and bump a
+     diagnostic counter — `GetAll` has already re-armed the OUT endpoint
+     either way).
+  3. **TX pump:** while `s_cdc_ready && CDCIsReady() && tx_ring_nonempty`:
+     pop ≤ 64 B, `PutData`.
+  Returns `{NONE, UP, DOWN}`; the `psoc_main.c` shell maps UP/DOWN to
+  `arlo_app_link_up()` / `arlo_app_link_down()` (the `app.h` contract — the
+  same role the sim shell gives TCP accept/client-loss).
+- `link_read(buf, cap)` — drain the RX ring; never blocks; 0 when empty.
+- `link_write_all(data, len)` — all-or-nothing: return false when
+  `!s_cdc_ready` or `len > tx_ring_free`; otherwise enqueue and return true.
+  Never blocks — this is the fix for the failure mode the legacy code
+  documented (`usbif.c:113-118`: `PutString` could stick in an internal loop
+  until replug when the cable was pulled mid-send).
+- `link_flush()` — run the TX pump until the TX ring is empty **and**
+  `CDCIsReady()` (ready ⇒ the host has consumed the last IN packet), bounded
+  by a 50 ms wall-clock cap via the `time.h` port; returns anyway. 50 ms ≪
+  the 200 ms WDT window, so no WDT feed is needed inside the loop. This is
+  the primitive behind the frozen safety §3 C21 “flush, then reset” rule.
+
+Decisions:
+
+- **No ZLP.** The zero-length-packet end-of-segment rule exists for
+  message-packet readers; our protocol is a delimiter-framed byte stream
+  (COBS + 0x00 delimiter + 50 ms byte-gap flush, protocol §1) and the host
+  side (cdc-acm/pyserial) reads it as a stream. 64 B chunk boundaries are
+  invisible to the framing layer.
+- **No EP ISR user code, no `cyapicallbacks.h` hooks.** The §5.2 requirement
+  (“move ISR-received bytes into a ring buffer — no protocol work in
+  interrupt context”) is satisfied in the stronger form: nothing of ours runs
+  in ISR context at all, and bulk NAK flow control (§11.2) means the polling
+  loop cannot lose bytes — worst-case RX latency is one superloop iteration,
+  far below 20 ms.
+- **RX ring survives link_down** (`link.h`: “bytes already received remain
+  readable after the peer disconnects”); the **TX ring is discarded** on both
+  link_down and link_up (flush contract: “undelivered bytes are lost, never
+  re-queued”; a fresh configuration is a fresh session — HELLO required,
+  protocol §2).
+- **Notification EP1 / `SendSerialState` unused** — the port has no
+  disconnect concept, so there is nothing to report on the notification pipe.
+
+### 11.4 TX drop policy (the Q5 “host is gone” question)
+
+NACK-free drop per `link.h`: with the host gone but VBUS present (or the bus
+suspended), `CDCIsReady()` stays false, the TX pump stalls, the ring fills,
+and `link_write_all` returns false — the core drops the frame (telemetry is
+lost; command reliability is the host’s retry budget, protocol §3.2).
+Bandwidth sanity: full-speed bulk IN carries ≥ 64 B per host-scheduled slot,
+two orders of magnitude above the protocol’s telemetry caps (STATUS 5 Hz plus
+the gated streams, frames ≤ 162 B) — the ring only fills when the host is
+genuinely absent. Recovery is automatic: when the host returns, `CDCIsReady()`
+goes true and the pump resumes; no Suspend/Resume API calls are needed (no
+low-power modes in v0).
+
+### 11.5 Concurrency rules
+
+1. **The rings are superloop-only state.** The generated EP ISRs touch only
+   CDC-layer internals (`apiEpState`, data toggle), never adapter memory →
+   this adapter has **no critical sections anywhere**.
+2. All `USBUART_*` CDC calls happen in superloop context only (`service`,
+   `link_*`). Never call them from an ISR or the SysTick callback.
+3. `IsConfigurationChanged()` is clear-on-read → exactly one poller:
+   `link_usbuart_service()`.
+
+### 11.6 Verification items (F3 / F4)
+
+- **F3:** confirm in Creator that the component still shows Manual buffer
+  management + CDC API enabled after any regeneration (customizer edits can
+  silently revert — same warning as §10.7); confirm the Notice List is clean
+  (USB clock legality, incl. the datasheet’s ILO-100 kHz leg of the PSoC 5LP
+  recipe); confirm `USBUART_Start` mode against the arlobot board’s actual
+  VBUS/5-V rail (legacy used `USBUART_5V_OPERATION` on FreeSoC2).
+- **F4:** replug cycles → UP/DOWN edges reach the app and HELLO re-sessions
+  (note: an unplug may only surface as a re-configuration on replug, per the
+  legacy comment — fine, liveness lives above the seam); the ADR-0022
+  telemetry-flood test exercises the TX pump and the drop path; C21
+  flush-then-reset timing — the ACK frame is fully on the wire before RESET
+  and the flush finishes well inside the 50 ms cap. The host-side flock/DTR
+  checklist is ADR-0026’s F4 list, not this adapter’s.
