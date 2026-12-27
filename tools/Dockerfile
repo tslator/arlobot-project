@@ -64,12 +64,20 @@ COPY --from=ghcr.io/astral-sh/uv:0.13.9 /uv /uvx /usr/local/bin/
 
 # Caches land on named volumes mounted by tools/run.sh; HOME must be
 # writable for a --user (arbitrary uid) run. The mkdir/chown matters:
-# Docker initializes an empty named volume's ownership from the image
-# directory, so the mount points must exist here owned by uid 1000 (the
-# sandbox/host user). The /work/.venv stub seeds the venv-isolation volume
-# (ADR-0027 decision 3). If a host uses a different uid, recreate the
-# volumes (see tools/run.sh header).
-RUN mkdir -p /ccache /cache /work/.venv && chown -R 1000:1000 /ccache /cache /work
+# Docker initializes an empty named volume's ownership *and mode* from the
+# image directory, so the mount points must exist here. The chown seeds the
+# common host (uid 1000); the chmod 1777 is what makes a freshly seeded
+# volume writable on hosts whose uid differs — GitHub-hosted runners run
+# as uid 1001, and a 755 volume owned by 1000 made uv fail with
+# "Permission denied ... /cache/.tmpXXXX" in hosted CI. 1777 (sticky, like
+# /tmp) is safe for per-machine scratch caches in a single-user container.
+# The /work/.venv stub seeds the venv-isolation volume (ADR-0027
+# decision 3). Volumes created before this change keep their old mode;
+# recreate them if a non-1000 host hits stale-volume permissions (see
+# tools/run.sh header).
+RUN mkdir -p /ccache /cache /work/.venv \
+    && chown -R 1000:1000 /ccache /cache /work \
+    && chmod 1777 /ccache /cache /work/.venv
 
 ENV CCACHE_DIR=/ccache \
     UV_CACHE_DIR=/cache \

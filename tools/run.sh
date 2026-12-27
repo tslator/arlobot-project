@@ -22,8 +22,10 @@
 #   * ARLBOT_MOUNT_LABEL (default ":z") covers podman+SELinux hosts; docker
 #     on non-SELinux hosts accepts and ignores it. Set it empty to disable.
 #   * ARLBOT_PTRACE=1 adds SYS_PTRACE (needed by gdb/strace on docker).
-#   * If a volume was seeded with the wrong uid (image chowns 1000:1000),
+#   * If a volume was seeded with the wrong uid/mode (pre-1777 image),
 #     recreate it: docker volume rm arlobot-tools-{venv,ccache,uv}.
+#     Fresh volumes inherit the image's 1777 cache dirs, so any host uid
+#     (e.g. the GitHub runner's 1001) can write them.
 #
 # Environment overrides:
 #   ARLBOT_TOOLS_IMAGE    image tag          (default arlobot-tools:dev)

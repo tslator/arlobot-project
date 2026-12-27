@@ -62,8 +62,10 @@ jobs:
       # Same entry point as tools/make.sh gate(): bootstrap is idempotent,
       # then the ci.sh step subset above. ci.sh is fail-fast and prints
       # "FAILED: step N (name)" with a nonzero exit on any gate failure.
-      # The runner is a plain rootful docker host with uid 1000, so
-      # tools/run.sh's uid/volume contract applies unchanged.
+      # The runner is a plain rootful docker host, but its runner user is
+      # uid 1001 (not 1000), so tools/run.sh's uid/volume contract applies
+      # unchanged only because the image seeds its cache mount points 1777
+      # (see tools/Dockerfile).
       - name: Run hosted gate subset
         run: >
           ./tools/run.sh sh -c
