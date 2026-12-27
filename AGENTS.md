@@ -47,6 +47,16 @@ cp -rf source dest          # NOT: cp -r source dest
 - `apt-get` - use `-y` flag
 - `brew` - use `HOMEBREW_NO_AUTO_UPDATE=1` env var
 
+## Toolchain
+
+`tools/Dockerfile` + `tools/run.sh` is the **only** sanctioned toolchain (ADR-0027, ADR-0028). Every build/test/format/gate command runs through `./tools/make.sh <cmd>` (or `make <cmd>` on a host with make). Never invoke `cmake`, `cc`, `gcc`, `clang`, `pytest`, `ruff`, `black`, or `clang-format` directly.
+
+**ZIG IS BANNED:** do not use `zig`, `zig cc`, `tools/zig-cc`, `tools/zig-ar`, or the ziglang wheel. They are a retired sandbox workaround. A missing system C compiler is a signal to run inside the tools container, never to use zig.
+
+**Failure routing:** if a build fails for "no compiler / no cmake", the fix is the tools container (`./tools/make.sh build`, or `tools/run.sh sh -c 'sh tools/bootstrap.sh && ./tools/ci.sh'`), not installing a toolchain. Socket mode: `OPENCODE_CONTAINER_CONTAINERS=socket`; inside opencode-container use `./tools/make.sh` because `make` is absent. Note the known socket-shim fork limitation documented in the `tools/run.sh` header (commands that fork inside the container fail under the socket docker shim; full gate runs need a real daemon).
+
+Pointers: README.md Quickstart, [ADR-0027](docs/adr/0027-tools-container.md), [ADR-0028](docs/adr/0028-tool-container-version-source-of-truth.md).
+
 <!-- BEGIN BEADS INTEGRATION v:1 profile:minimal hash:1105d646 -->
 ## Beads Issue Tracker
 

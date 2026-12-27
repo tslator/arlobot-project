@@ -60,13 +60,14 @@ This protocol applies when ending a Beads implementation workflow. It is subordi
 
 ## Build & Test
 
-_Add your build and test commands here_
+The tools container (`tools/Dockerfile` + `tools/run.sh`) is the only sanctioned toolchain (ADR-0027, ADR-0028). Run every build/test/format/gate command through it:
 
 ```bash
-# Example:
-# npm install
-# npm test
+./tools/make.sh <cmd>   # or `make <cmd>` on a host with make
+tools/run.sh sh -c 'sh tools/bootstrap.sh && ./tools/ci.sh'   # full gate run
 ```
+
+Never invoke `cmake`, `cc`, `gcc`, `clang`, `pytest`, `ruff`, `black`, or `clang-format` directly, and **zig is banned** (`zig`, `zig cc`, `tools/zig-cc`, `tools/zig-ar`, the ziglang wheel — retired sandbox workaround). A "no compiler / no cmake" failure means "run in the tools container", never "install a toolchain". See the Toolchain section in `AGENTS.md` for the full rules, including socket mode and the socket-shim fork limitation.
 
 ## Architecture Overview
 
