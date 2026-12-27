@@ -20,8 +20,20 @@ binding action is safe by the session's own contract.
 
 Focus model (tmux-style): ``Input`` swallows printable keys while focused
 (spike finding), so ``Esc`` blurs the input line and only then do the
-``a``/``d``/``g``/``r``/``t`` hotkeys reach the app bindings — see
-:mod:`arlobot.tui.keys`.
+``d``/``g``/``r``/``t`` hotkeys and the teleop arrows reach the app
+bindings — see :mod:`arlobot.tui.keys`.
+
+Teleop (a4u.7): ``d`` toggles DRIVE (requires ARM; auto ``SET_MODE pid``,
+back to IDLE on exit). Arrow keys feed the :class:`TeleopModel` held-key
+set (deadline expiry, diagonals = two held arrows); a 10 Hz ticker
+pushes the held-set command through the session's latest-value CMD_VEL
+slot, and an empty held-set, a DRIVE exit, a link loss, or an ESTOP latch
+sends an explicit zero. ``abort_teleop`` is the seam the ESTOP binding
+calls after ``session.send_estop`` (priority slot).
+
+Safety surface (a4u.9): the priority-bound Ctrl-E ESTOP fires in every
+mode and focus state, estop-clear needs a two-press confirm, and the
+motion verbs (``mode``/``cmd``) refuse while disarmed.
 """
 
 from __future__ import annotations
@@ -29,11 +41,13 @@ from __future__ import annotations
 import argparse
 import sys
 import time
+from collections import deque
 from collections.abc import Callable
 from typing import ClassVar
 
 from textual import work
 from textual.app import App, ComposeResult
+from textual.binding import Binding
 from textual.containers import Horizontal, Vertical
 from textual.message import Message
 from textual.reactive import reactive
@@ -52,11 +66,22 @@ from arlobot.console import (
     PoseEstimator,
 )
 from arlobot.gen import codec
-from arlobot.link import TcpTransport
+from arlobot.link import CommandResult, TcpTransport
 
 from .keys import kbd
 from .repl import DRIVE_STREAM_WINDOW_S, ReplPane
+
+#: how long the first ESTOP-clear confirmation press stays valid
+ESTOP_CONFIRM_WINDOW_S = 5.0
 from .status import StatusPane
+from .teleop import (
+    PRESETS,
+    TICK_INTERVAL_S,
+    ZERO,
+    TeleopModel,
+    TeleopReadout,
+    Velocity,
+)
 from .topdown import TopDownPane
 
 
@@ -110,18 +135,31 @@ class ConsoleApp(App[None]):
     #keymap { height: auto; padding: 0 1; }
     """
 
-    BINDINGS: ClassVar[list[tuple[str, str, str]]] = [
+    BINDINGS: ClassVar[list[Binding | tuple[str, str, str]]] = [
         ("q", "quit", "quit"),
         ("escape", "leave_input", "leave input"),
-        ("a", "steer_left", "steer left"),
-        ("d", "steer_right", "steer right"),
+        ("d", "toggle_drive", "drive"),
+        ("up", "teleop_key('up')", ""),
+        ("down", "teleop_key('down')", ""),
+        ("left", "teleop_key('left')", ""),
+        ("right", "teleop_key('right')", ""),
+        ("1", "select_preset('1')", "preset 1"),
+        ("2", "select_preset('2')", "preset 2"),
+        ("3", "select_preset('3')", "preset 3"),
         ("g", "toggle_arm", "arm"),
+        # Safety bindings must beat every focused widget: the command-line
+        # Input binds ctrl+e itself (cursor-to-end), and priority bindings
+        # are checked at the App before the key is forwarded to the focus.
+        Binding("ctrl+e", "estop", "ESTOP", priority=True),
+        Binding("ctrl+shift+e", "estop_clear", "estop clear", priority=True),
         ("r", "reset_pose", "reset pose"),
         ("t", "toggle_scale", "scale"),
     ]
 
-    #: teleop arm state shown in the footer (a4u.6 will drive it for real)
+    #: teleop arm state shown in the footer (a4u.9 builds the full UI)
     armed = reactive(False)
+    #: whether DRIVE mode is live (arrows drive the robot)
+    drive_active = reactive(False)
 
     def __init__(
         self,
@@ -130,14 +168,30 @@ class ConsoleApp(App[None]):
         endpoint: str | None = None,
         clock: Callable[[], float] = time.monotonic,
         auto_connect: bool = True,
+        teleop_tick_interval: float = TICK_INTERVAL_S,
     ) -> None:
         super().__init__()
         self.session = session
         self.endpoint = endpoint
         self._clock = clock
         self._auto_connect = auto_connect
-        self._steer_w_rad_s = 0.0
         self._last_drive_send: float | None = None
+        # Teleop (a4u.7): held-key model + 10 Hz ticker bookkeeping.
+        # Tests pass a huge tick interval and drive _teleop_tick by hand.
+        self._teleop = TeleopModel(clock)
+        self._teleop_tick_interval = teleop_tick_interval
+        self._teleop_ticker = None
+        self._teleop_sending = False  # a nonzero command is live on the MCU
+        self._teleop_sends: deque[float] = deque(maxlen=64)  # send stamps, 1 Hz window
+        self._teleop_last = Velocity(0.0, 0.0)
+        # ESTOP-clear two-press confirm (a4u.9): stamp of the first press.
+        self._estop_confirm_at: float | None = None
+        # ESTOP latch state (a4u.9): the MCU's ESTOP_LATCHED flag is the
+        # truth; the optimistic flag bridges the gap between sending an
+        # ESTOP and the first STATUS that reflects it (frames already in
+        # flight would otherwise flicker the latch off).
+        self._estop_latched = False
+        self._estop_optimistic = False
         # Host-side dead reckoning (a4u.8): fed from forwarded STATUS frames
         # on the UI thread only — pure math, no link access. The shared
         # injected clock keeps dt deterministic in tests.
@@ -155,10 +209,17 @@ class ConsoleApp(App[None]):
                 self.session,
                 clock=self._clock,
                 drive_stream_active=self._drive_stream_active,
+                armed=lambda: self.armed,
+                confirm_estop_clear=self._confirm_estop_clear,
                 id="console-col",
             )
             with Vertical(id="right-stack"):
-                yield StatusPane(self.session.store, clock=self._clock, id="status")
+                yield StatusPane(
+                    self.session.store,
+                    clock=self._clock,
+                    teleop=self.teleop_readout,
+                    id="status",
+                )
                 yield TopDownPane(id="topdown")
         yield Static(self._keymap_text(), id="keymap")
 
@@ -205,13 +266,26 @@ class ConsoleApp(App[None]):
             self.query_one("#topdown", TopDownPane).note_pose(pose, status.v_meas)
             self._update_estop_banner()
         elif event.kind is ConsoleEventKind.LINK_LOST:
-            self.query_one("#status", StatusPane).refresh_view()
+            self._on_link_lost()
         elif event.kind is ConsoleEventKind.DISCONNECTED:
             self._on_disconnected(event.payload)
         elif event.kind is ConsoleEventKind.COMMAND_RESULT:
+            result = event.payload
+            assert isinstance(result, CommandResult)
+            if result.msg_id == int(codec.MsgId.ESTOP):
+                # An ACKed ESTOP (e.g. the typed verb) holds the latch
+                # until the MCU flag takes over; a NACK means the MCU
+                # refused, so the optimistic bridge must not linger.
+                self._estop_optimistic = result.ok
+                self._update_estop_banner()
+            elif result.ok and result.msg_id == int(codec.MsgId.ESTOP_CLEAR):
+                # The MCU ACK is the release: it proves the robot
+                # accepted the clear, sooner than the next STATUS flag.
+                self._estop_optimistic = False
+                self._update_estop_banner()
             # The REPL pane owns command results: it resolves the pending
             # marker with the shared CLI wording (ACK/NACK).
-            self.query_one(ReplPane).note_command_result(event.payload)
+            self.query_one(ReplPane).note_command_result(result)
 
     def on_link_failed_message(self, message: LinkFailedMessage) -> None:
         self.query_one("#conn-id", Static).update(
@@ -230,7 +304,42 @@ class ConsoleApp(App[None]):
         )
         self._log("HELLO ok")
 
+    def _on_link_lost(self) -> None:
+        """Silence detected: surface it in the status pane immediately.
+
+        A link loss also tears the drive stream down (no link means no
+        commands): the ticker dies and the held set clears without
+        attempting a zero — the MCU's own link-loss/CMD_VEL-timeout path
+        covers the robot. The full teardown also runs on DISCONNECTED.
+        """
+        if self._teardown_drive_silently():
+            self._log("DRIVE aborted: link lost")
+        # The session's reader already flagged the loss in the store
+        # (check_link_loss publishes LINK_LOST on the same edge), so a
+        # re-render is all the status pane needs: it shows "● lost".
+        self.query_one("#status", StatusPane).refresh_view()
+
+    def _teardown_drive_silently(self) -> bool:
+        """Drop the drive stream without touching the link.
+
+        Used when the link itself is gone: no zero CMD_VEL, no SET_MODE
+        (nothing could be sent); the MCU's own link-loss/CMD_VEL-timeout
+        path stops the robot. Returns whether DRIVE was active.
+        """
+        if not self.drive_active:
+            return False
+        self.drive_active = False
+        if self._teleop_ticker is not None:
+            self._teleop_ticker.stop()
+            self._teleop_ticker = None
+        self._teleop.clear()
+        self._teleop_sending = False
+        return True
+
     def _on_disconnected(self, reason: object) -> None:
+        # No link means no commands: tear the drive stream down without
+        # trying to send zero/IDLE (the MCU link-loss path covers it).
+        self._teardown_drive_silently()
         self.query_one("#conn-id", Static).update(
             f"[bold red]disconnected[/] {self._endpoint_text()}"
         )
@@ -241,10 +350,22 @@ class ConsoleApp(App[None]):
 
     def _update_estop_banner(self) -> None:
         status = self.session.store.latest_status
-        latched = status is not None and status.flags & int(
-            codec.StatusFlag.ESTOP_LATCHED
+        latched = bool(
+            status is not None and status.flags & int(codec.StatusFlag.ESTOP_LATCHED)
         )
-        self.query_one("#estop-banner", Static).set_class(bool(latched), "latched")
+        # The MCU flag is the truth once it arrives; the optimistic flag
+        # only bridges the in-flight window (STATUS frames queued before
+        # the MCU processed the ESTOP must not flicker the latch off).
+        if latched:
+            self._estop_optimistic = False
+        self._estop_latched = latched or self._estop_optimistic
+        self.query_one("#estop-banner", Static).set_class(
+            self._estop_latched, "latched"
+        )
+        if latched and self.drive_active:
+            # An ESTOP seen in telemetry must preempt the drive stream at
+            # once (a4u.9's binding reaches the same seam explicitly).
+            self.abort_teleop("ESTOP latched")
 
     def _log(self, line: str) -> None:
         self.query_one(ReplPane).write_line(line)
@@ -257,16 +378,30 @@ class ConsoleApp(App[None]):
 
     def _keymap_text(self) -> str:
         arm = "[bold green]ARMED[/]" if self.armed else "[dim]disarmed[/]"
+        drive = "[bold cyan]DRIVE[/]" if self.drive_active else "[dim]drive[/]"
         return (
-            f"{kbd('esc')} leave input · {kbd('a')}/{kbd('d')} steer · "
-            f"{kbd('g')} arm · {kbd('r')} reset pose · {kbd('t')} scale · "
-            f"{kbd('q')} quit · arm: {arm}"
+            f"{kbd('esc')} leave input · {kbd('d')} drive · "
+            f"{kbd('up')}{kbd('down')}{kbd('left')}{kbd('right')} steer · "
+            f"{kbd('1')}/{kbd('2')}/{kbd('3')} preset · {kbd('g')} arm · "
+            f"{kbd('r')} reset pose · {kbd('t')} scale · {kbd('q')} quit · "
+            f"arm: {arm} · {drive}"
         )
 
     def watch_armed(self, armed: bool) -> None:
         # The watcher also fires when the reactive first materializes (during
         # compose), before #keymap exists — treat "not there yet" as nothing
         # to update; compose renders the current value anyway.
+        if not armed and self.drive_active:
+            # Disarming while driving: DRIVE cannot outlive ARM.
+            self._exit_drive("disarmed")
+        self._refresh_keymap()
+
+    def watch_drive_active(self, drive_active: bool) -> None:
+        # Same compose-order caveat as watch_armed.
+        if self.query("#keymap"):
+            self._refresh_keymap()
+
+    def _refresh_keymap(self) -> None:
         keymap = self.query("#keymap")
         if len(keymap):
             keymap.first(Static).update(self._keymap_text())
@@ -277,6 +412,60 @@ class ConsoleApp(App[None]):
         """Esc: blur the input so printable hotkeys reach the bindings."""
         if isinstance(self.focused, Input):
             self.set_focus(None)
+
+    def action_estop(self) -> None:
+        """Ctrl-E: emergency stop, out-of-band ahead of the command queue.
+
+        Bound app-level so it fires in every mode and focus state. The
+        priority slot preempts any queued FIFO command (the queue being
+        busy cannot delay it), then the teleop seam kills the drive
+        stream. The MCU latches ESTOP until an explicit ESTOP_CLEAR (S10).
+
+        Layered backstops behind this binding (S1): an explicit zero
+        CMD_VEL is sent whenever the held-key set empties, the MCU stops
+        a nonzero CMD_VEL after 2 s without refresh, and the MCU
+        validates every payload (S11) — the binding is the fastest
+        path, not the only one.
+        """
+        self.session.send_estop()
+        self.abort_teleop("ESTOP binding")
+        self._estop_optimistic = True  # until the MCU flag or an ACK lands
+        self._update_estop_banner()
+        self._log("ESTOP sent (priority slot) — latched until estop-clear")
+
+    def action_estop_clear(self) -> None:
+        """Ctrl+Shift+E: clear a latched ESTOP (two-press confirm, S10).
+
+        Routed through the REPL verb so the key and the typed command
+        share one confirm gate (the pane calls back into
+        :meth:`_confirm_estop_clear`), with no second gate here.
+        """
+        self.query_one(ReplPane).submit_command("estop-clear")
+
+    def _confirm_estop_clear(self) -> bool:
+        """Two-press confirm gate for estop-clear, key or verb alike.
+
+        The MCU latches ESTOP until an explicit ESTOP_CLEAR (S10), so
+        releasing it must be deliberate: with a latch active the first
+        press asks for confirmation and returns False; a second press
+        within the window returns True and the caller forwards the verb
+        through the FIFO (ACKed by the MCU, which clears the latch).
+        """
+        if not self._estop_latched:
+            return True
+        now = self._clock()
+        if (
+            self._estop_confirm_at is None
+            or now - self._estop_confirm_at > ESTOP_CONFIRM_WINDOW_S
+        ):
+            self._estop_confirm_at = now
+            self._log(
+                f"ESTOP is latched: press Ctrl+Shift+E again within "
+                f"{ESTOP_CONFIRM_WINDOW_S:.0f} s to confirm clearing"
+            )
+            return False
+        self._estop_confirm_at = None
+        return True
 
     def action_toggle_arm(self) -> None:
         self.armed = not self.armed
@@ -293,18 +482,125 @@ class ConsoleApp(App[None]):
         """t: flip the top-down pane between auto-fit and fixed scale."""
         self.query_one("#topdown", TopDownPane).toggle_scale()
 
-    def action_steer_left(self) -> None:
-        self._steer(-0.5)
+    # -- teleop (a4u.7) --------------------------------------------------------
 
-    def action_steer_right(self) -> None:
-        self._steer(+0.5)
+    def action_toggle_drive(self) -> None:
+        """d: toggle DRIVE (requires ARM; auto SET_MODE pid / IDLE)."""
+        if self.drive_active:
+            self._exit_drive("drive toggled off")
+            return
+        if not self.armed:
+            self._log("drive refused: not armed (press g)")
+            return
+        if not self.session.connected:
+            self._log("drive refused: not connected")
+            return
+        self.session.submit(
+            int(codec.MsgId.SET_MODE),
+            codec.set_mode_encode(codec.SetModeFields(mode=int(codec.Mode.PID))),
+        )
+        self.drive_active = True
+        self._teleop_sending = False
+        self._teleop_ticker = self.set_interval(
+            self._teleop_tick_interval, self._teleop_tick
+        )
+        self._log("DRIVE on (SET_MODE pid) — arrows drive, d exits")
 
-    def _steer(self, w_rad_s: float) -> None:
-        """Latest-value teleop nudge (session slot; non-blocking)."""
-        self._steer_w_rad_s = w_rad_s
-        if self.armed and self.session.connected:
-            self.session.send_cmd_vel(0.0, self._steer_w_rad_s)
-            self._last_drive_send = self._clock()
+    def action_teleop_key(self, key: str) -> None:
+        """Arrow binding: refresh the held-set stamp, send immediately."""
+        if not self.drive_active:
+            return
+        self._teleop.press(key)
+        command = self._teleop.command()
+        if not command.is_zero:
+            self._teleop_sending = True
+            self._send_vel(command)
+
+    def action_select_preset(self, key: str) -> None:
+        """1/2/3: pick the (v, w) magnitude preset for the held set."""
+        self._teleop.preset = key
+        self._log(
+            f"preset {key}: v={PRESETS[key].v_m_s} m/s w={PRESETS[key].w_rad_s} rad/s"
+        )
+        if self.drive_active and self._teleop.held:
+            self._send_vel(self._teleop.command())
+
+    def _teleop_tick(self) -> None:
+        """10 Hz: expire the held set, refresh CMD_VEL (latest-value)."""
+        if not self.drive_active:
+            return
+        self._teleop.expire()
+        if self._teleop.held:
+            self._teleop_sending = True
+            self._send_vel(self._teleop.command())
+        elif self._teleop_sending:
+            # Held-set just went empty: one explicit zero (MCU 2 s timeout
+            # in protocol §5.2 stays the backstop, not the mechanism).
+            self._teleop_sending = False
+            self._send_vel(ZERO)
+
+    def _send_vel(self, velocity: Velocity) -> None:
+        """Push one command through the session's latest-value slot."""
+        if not self.session.connected:
+            return
+        self.session.send_cmd_vel(velocity.v_m_s, velocity.w_rad_s)
+        now = self._clock()
+        self._teleop_sends.append(now)
+        self._teleop_last = velocity
+        self._last_drive_send = now  # keeps the ReplPane drive-stream notice
+
+    def _exit_drive(self, reason: str) -> None:
+        """Leave DRIVE: stop the ticker, zero the command, back to IDLE."""
+        was_active = self.drive_active
+        self.drive_active = False
+        if self._teleop_ticker is not None:
+            self._teleop_ticker.stop()
+            self._teleop_ticker = None
+        self._teleop.clear()
+        self._teleop_sending = False
+        if was_active and self.session.connected:
+            self._send_vel(ZERO)
+            self.session.submit(
+                int(codec.MsgId.SET_MODE),
+                codec.set_mode_encode(codec.SetModeFields(mode=int(codec.Mode.IDLE))),
+            )
+        if was_active:
+            self._log(f"DRIVE off ({reason})")
+
+    def abort_teleop(self, reason: str) -> None:
+        """ESTOP seam for a4u.9: kill the drive stream immediately.
+
+        a4u.9's Ctrl-E binding calls ``session.send_estop()`` (priority
+        slot preempts the FIFO) and then this: the held set and ticker die
+        at once and a zero CMD_VEL is pushed best-effort, but no SET_MODE
+        is sent — ESTOP itself forces IDLE on the MCU.
+        """
+        if self.drive_active:
+            self.drive_active = False
+            if self._teleop_ticker is not None:
+                self._teleop_ticker.stop()
+                self._teleop_ticker = None
+            self._teleop.clear()
+            self._teleop_sending = False
+            self._send_vel(ZERO)
+            self._log(f"DRIVE aborted ({reason})")
+
+    def teleop_readout(self) -> TeleopReadout | None:
+        """Status-pane teleop row, or None when DRIVE is off."""
+        if not self.drive_active:
+            return None
+        now = self._clock()
+        sends = sum(1 for t in self._teleop_sends if now - t <= 1.0)
+        status = self.session.store.latest_status
+        return TeleopReadout(
+            v_cmd=self._teleop_last.v_m_s,
+            w_cmd=self._teleop_last.w_rad_s,
+            v_meas=None if status is None else status.v_meas,
+            w_meas=None if status is None else status.w_meas,
+            send_hz=float(sends),
+            drops=self.session.cmd_vel_drops,
+            held=self._teleop.held,
+        )
 
     def _drive_stream_active(self) -> bool:
         """Whether a steering CMD_VEL is recent enough that the MCU is

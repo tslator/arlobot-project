@@ -97,6 +97,7 @@ class ConsoleSession:
         self._slot_lock = threading.Lock()
         self._priority: _Command | None = None  # ESTOP: one slot, latest wins
         self._cmd_vel: _Command | None = None  # teleop: latest value only
+        self._cmd_vel_drops = 0  # intermediates overwritten before send
         self._ping_sent_at: float | None = None
         self._close_lock = threading.Lock()
         self._transport_closed = True
@@ -182,7 +183,15 @@ class ConsoleSession:
             codec.CmdVelFields(v_m_s=float(v_m_s), w_rad_s=float(w_rad_s))
         )
         with self._slot_lock:
+            if self._cmd_vel is not None:
+                self._cmd_vel_drops += 1  # overwritten before the reader took it
             self._cmd_vel = _Command(int(codec.MsgId.CMD_VEL), body)
+
+    @property
+    def cmd_vel_drops(self) -> int:
+        """How many CMD_VEL intermediates the latest-value slot dropped."""
+        with self._slot_lock:
+            return self._cmd_vel_drops
 
     def ping(self) -> None:
         """Queue a fire-and-forget PING; the reader records the PONG RTT

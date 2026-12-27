@@ -1,0 +1,487 @@
+"""test_tui_teleop.py — held-key teleop: model unit tests + app behavior.
+
+Two layers:
+
+* :class:`~arlobot.tui.teleop.TeleopModel` is pure (injected clock), so the
+  eight-direction matrix, the 0.4 s deadline expiry, and preset scaling are
+  tested directly — this is the in-app companion to the arlobot-a4u.4
+  spike matrix (terminals repeat Key events, never report release).
+* The app tests reuse the scripted-fake pattern from ``test_tui_app``
+  (frozen :class:`FakeClock` + MCU-twin transport) with the wall-clock
+  ticker neutralized (``teleop_tick_interval=3600``): tests call
+  ``_teleop_tick()`` by hand after advancing the fake clock, so every
+  CMD_VEL on the fake wire is deterministic.
+
+Skips cleanly when textual or the snapshot plugin is not installed.
+"""
+
+from __future__ import annotations
+
+import asyncio
+
+import pytest
+
+pytest.importorskip("textual")
+pytest.importorskip("pytest_textual_snapshot")
+
+from arlobot.console import ConsoleSession
+from arlobot.gen import codec
+from arlobot.link import LinkLost
+from arlobot.tui.app import ConsoleApp
+from arlobot.tui.repl import ReplPane
+from arlobot.tui.status import StatusPane
+from arlobot.tui.teleop import (
+    HELD_DEADLINE_S,
+    PRESETS,
+    ZERO,
+    TeleopModel,
+)
+from bridge_fakes import FakeClock
+from test_tui_app import (
+    POLL_TIMEOUT_S,
+    QuietTransport,
+    Setup,
+    connected,
+    plain,
+    status_frame,
+    wait_for,
+)
+
+SET_MODE = int(codec.MsgId.SET_MODE)
+CMD_VEL = int(codec.MsgId.CMD_VEL)
+
+
+# -- TeleopModel unit tests (pure, no Textual) --------------------------------
+
+
+class TestTeleopModel:
+    """The eight-direction matrix + deadline semantics (spike a4u.4)."""
+
+    def model(self, clock: FakeClock, preset: str = "2") -> TeleopModel:
+        return TeleopModel(clock, preset=preset)
+
+    @pytest.mark.parametrize(
+        ("keys", "v", "w"),
+        [
+            (("up",), 1, 0),
+            (("down",), -1, 0),
+            (("left",), 0, 1),
+            (("right",), 0, -1),
+            (("up", "left"), 1, 1),
+            (("up", "right"), 1, -1),
+            (("down", "left"), -1, 1),
+            (("down", "right"), -1, -1),
+        ],
+    )
+    def test_all_eight_directions(self, keys, v, w) -> None:
+        """Diagonals fall out of two distinct held arrows (AC: matrix)."""
+        clock = FakeClock()
+        model = self.model(clock)  # preset 2 = (0.10 m/s, 0.6 rad/s)
+        for key in keys:
+            model.press(key)
+        cmd = model.command()
+        assert cmd.v_m_s == pytest.approx(v * 0.10)
+        assert cmd.w_rad_s == pytest.approx(w * 0.6)
+
+    def test_deadline_expiry_drops_held_key(self) -> None:
+        clock = FakeClock()
+        model = self.model(clock)
+        model.press("up")
+        clock.advance(HELD_DEADLINE_S - 0.1)
+        assert model.expire() == []  # still held within the deadline
+        clock.advance(0.2)  # now past 0.4 s without a repeat event
+        assert model.expire() == ["up"]
+        assert model.command() == ZERO
+
+    def test_repeat_event_refreshes_the_deadline(self) -> None:
+        clock = FakeClock()
+        model = self.model(clock)
+        model.press("up")
+        clock.advance(0.3)
+        model.press("up")  # auto-repeat keeps the key in the set
+        clock.advance(0.3)
+        assert model.expire() == []
+        assert model.command().v_m_s == pytest.approx(0.10)
+
+    @pytest.mark.parametrize("key", ["1", "2", "3"])
+    def test_preset_magnitudes(self, key: str) -> None:
+        clock = FakeClock()
+        model = self.model(clock, preset=key)
+        model.press("up")
+        cmd = model.command()
+        assert cmd.v_m_s == pytest.approx(PRESETS[key].v_m_s)
+        model.press("left")
+        cmd = model.command()
+        assert cmd.w_rad_s == pytest.approx(PRESETS[key].w_rad_s)
+
+    def test_interleaved_arrows_keep_per_key_timing(self) -> None:
+        """Interleaved repeats (the spike's diagonal finding) hold both."""
+        clock = FakeClock()
+        model = self.model(clock)
+        for _ in range(4):  # up/left interleaved at 30 ms, like auto-repeat
+            model.press("up")
+            clock.advance(0.03)
+            model.press("left")
+            clock.advance(0.03)
+        assert set(model.held) == {"up", "left"}
+        cmd = model.command()
+        assert (cmd.v_m_s, cmd.w_rad_s) == pytest.approx((0.10, 0.6))
+        clock.advance(HELD_DEADLINE_S + 0.01)
+        assert sorted(model.expire()) == ["left", "up"]
+        assert model.command() == ZERO
+
+
+# -- app fixtures --------------------------------------------------------------
+
+
+class TeleopSetup(Setup):
+    """Setup with the wall-clock ticker neutralized (ticks driven by hand)."""
+
+    def __init__(self, *, auto_connect: bool = True) -> None:
+        self.clock = FakeClock()
+        self.transports: list[QuietTransport] = []
+
+        def factory() -> QuietTransport:
+            transport = QuietTransport()
+            self.transports.append(transport)
+            return transport
+
+        self.session = ConsoleSession(
+            factory, clock=self.clock, poll_timeout=POLL_TIMEOUT_S
+        )
+        self.app = ConsoleApp(
+            self.session,
+            endpoint="sim.test:9000",
+            clock=self.clock,
+            auto_connect=auto_connect,
+            teleop_tick_interval=3600.0,  # never fires on wall-clock time
+        )
+
+
+def written_msgs(transport: QuietTransport, msg_id: int) -> list[codec.Frame]:
+    """Every written frame with ``msg_id`` (wire truth, not UI state)."""
+    out = []
+    for raw in transport.written:
+        frame = codec.frame_decode(raw)
+        if frame.msg_id == msg_id:
+            out.append(frame)
+    return out
+
+
+def cmd_vels(transport: QuietTransport):
+    return [codec.cmd_vel_decode(f.body) for f in written_msgs(transport, CMD_VEL)]
+
+
+def modes(transport: QuietTransport) -> list[int]:
+    return [
+        codec.set_mode_decode(f.body).mode for f in written_msgs(transport, SET_MODE)
+    ]
+
+
+async def arm_and_drive(setup: TeleopSetup, pilot) -> None:
+    """Connected → armed → DRIVE, waiting for the SET_MODE(pid) on the wire."""
+    await connected(setup, pilot)
+    await pilot.press("escape")  # blur the input so printables reach bindings
+    await pilot.press("g")
+    await pilot.press("d")
+    assert setup.app.drive_active
+    await wait_for(
+        lambda: modes(setup.transport) == [int(codec.Mode.PID)],
+        "SET_MODE pid on the wire",
+    )
+
+
+# -- app behavior tests ----------------------------------------------------------
+
+
+async def _drive_refused_when_disarmed():
+    setup = TeleopSetup()
+    async with setup.app.run_test() as pilot:
+        await connected(setup, pilot)
+        await pilot.press("escape")
+        await pilot.press("d")
+        assert setup.app.drive_active is False
+        lines = "\n".join(setup.app.query_one(ReplPane).lines)
+        assert "not armed" in lines
+
+
+def test_drive_refused_when_disarmed():
+    asyncio.run(_drive_refused_when_disarmed())
+
+
+async def _drive_refused_when_disconnected():
+    setup = TeleopSetup(auto_connect=False)
+    async with setup.app.run_test() as pilot:
+        await pilot.press("escape")
+        await pilot.press("g")
+        await pilot.press("d")
+        assert setup.app.drive_active is False
+
+
+def test_drive_refused_when_disconnected():
+    asyncio.run(_drive_refused_when_disconnected())
+
+
+async def _held_key_sends_preset_then_zero_on_expiry():
+    setup = TeleopSetup()
+    async with setup.app.run_test() as pilot:
+        await arm_and_drive(setup, pilot)
+        await pilot.press("up")  # press sends immediately (preset 1)
+        vels = cmd_vels(setup.transport)
+        assert len(vels) == 1
+        assert (vels[0].v_m_s, vels[0].w_rad_s) == pytest.approx((0.05, 0.0))
+
+        setup.clock.advance(HELD_DEADLINE_S + 0.01)
+        setup.app._teleop_tick()  # release detection: deadline passed
+        # The zero rides the latest-value slot: wait for the reader to flush.
+        await wait_for(
+            lambda: len(cmd_vels(setup.transport)) == 2, "zero CMD_VEL on the wire"
+        )
+        vels = cmd_vels(setup.transport)
+        assert len(vels) == 2  # one explicit zero, then silence
+        assert vels[1].v_m_s == pytest.approx(0.0)
+        assert vels[1].w_rad_s == pytest.approx(0.0)
+
+        setup.app._teleop_tick()  # already zero: nothing more to send
+        assert len(cmd_vels(setup.transport)) == 2
+
+
+def test_held_key_sends_preset_then_zero_on_expiry():
+    asyncio.run(_held_key_sends_preset_then_zero_on_expiry())
+
+
+async def _diagonal_from_two_held_arrows():
+    setup = TeleopSetup()
+    async with setup.app.run_test() as pilot:
+        await arm_and_drive(setup, pilot)
+        await pilot.press("up")
+        await pilot.press("left")  # both within the deadline → diagonal
+        vels = cmd_vels(setup.transport)
+        assert (vels[-1].v_m_s, vels[-1].w_rad_s) == pytest.approx((0.05, 0.3))
+        assert set(setup.app._teleop.held) == {"up", "left"}
+
+
+def test_diagonal_from_two_held_arrows():
+    asyncio.run(_diagonal_from_two_held_arrows())
+
+
+async def _preset_switch_rescales_held_command():
+    setup = TeleopSetup()
+    async with setup.app.run_test() as pilot:
+        await arm_and_drive(setup, pilot)
+        await pilot.press("up")
+        await pilot.press("3")  # (0.20, 1.0) while 'up' is still held
+        vels = cmd_vels(setup.transport)
+        assert len(vels) == 2
+        assert vels[-1].v_m_s == pytest.approx(0.20)
+
+
+def test_preset_switch_rescales_held_command():
+    asyncio.run(_preset_switch_rescales_held_command())
+
+
+async def _exit_drive_sends_zero_and_idle():
+    setup = TeleopSetup()
+    async with setup.app.run_test() as pilot:
+        await arm_and_drive(setup, pilot)
+        await pilot.press("up")
+        await pilot.press("d")  # toggle DRIVE off
+        assert setup.app.drive_active is False
+        await wait_for(
+            lambda: cmd_vels(setup.transport)[-1].v_m_s == pytest.approx(0.0),
+            "zero CMD_VEL on the wire",
+        )
+        await wait_for(
+            lambda: modes(setup.transport)
+            == [int(codec.Mode.PID), int(codec.Mode.IDLE)],
+            "SET_MODE idle on the wire",
+        )
+
+
+def test_exit_drive_sends_zero_and_idle():
+    asyncio.run(_exit_drive_sends_zero_and_idle())
+
+
+async def _disarm_exits_drive():
+    setup = TeleopSetup()
+    async with setup.app.run_test() as pilot:
+        await arm_and_drive(setup, pilot)
+        await pilot.press("g")  # disarm while driving
+        assert setup.app.drive_active is False
+        await wait_for(
+            lambda: cmd_vels(setup.transport)[-1].v_m_s == pytest.approx(0.0),
+            "zero CMD_VEL on the wire",
+        )
+
+
+def test_disarm_exits_drive():
+    asyncio.run(_disarm_exits_drive())
+
+
+async def _estop_latch_aborts_drive_stream():
+    setup = TeleopSetup()
+    async with setup.app.run_test() as pilot:
+        await arm_and_drive(setup, pilot)
+        await pilot.press("up")
+        setup.push_status(
+            status_frame(mode=1, flags=int(codec.StatusFlag.ESTOP_LATCHED))
+        )
+        await wait_for(lambda: not setup.app.drive_active, "estop abort")
+        await wait_for(
+            lambda: cmd_vels(setup.transport)[-1].v_m_s == pytest.approx(0.0),
+            "zero CMD_VEL on the wire",
+        )
+        # abort does NOT send SET_MODE: ESTOP itself forces IDLE on the MCU
+        assert modes(setup.transport) == [int(codec.Mode.PID)]
+
+
+def test_estop_latch_aborts_drive_stream():
+    asyncio.run(_estop_latch_aborts_drive_stream())
+
+
+async def _abort_teleop_seam_for_estop_binding():
+    """The a4u.9 seam: abort kills the stream and zeroes the command."""
+    setup = TeleopSetup()
+    async with setup.app.run_test() as pilot:
+        await arm_and_drive(setup, pilot)
+        await pilot.press("up")
+        setup.app.abort_teleop("estop binding")
+        assert setup.app.drive_active is False
+        assert setup.app._teleop.held == ()
+        await wait_for(
+            lambda: cmd_vels(setup.transport)[-1].v_m_s == pytest.approx(0.0),
+            "zero CMD_VEL on the wire",
+        )
+        vels = cmd_vels(setup.transport)
+        assert vels[-1].v_m_s == pytest.approx(0.0)
+        assert vels[-1].w_rad_s == pytest.approx(0.0)
+
+
+def test_abort_teleop_seam_for_estop_binding():
+    asyncio.run(_abort_teleop_seam_for_estop_binding())
+
+
+async def _link_loss_drops_drive_without_sending():
+    setup = TeleopSetup()
+    async with setup.app.run_test() as pilot:
+        await arm_and_drive(setup, pilot)
+        await pilot.press("up")
+        n_vels = len(cmd_vels(setup.transport))
+        setup.push_status(LinkLost("cable out"))
+        await wait_for(lambda: not setup.app.drive_active, "drive torn down")
+        # no link: nothing further may be written
+        assert len(cmd_vels(setup.transport)) == n_vels
+        # the loss is surfaced: status pane shows the lost indicator and
+        # the transcript says the link died
+        await wait_for(
+            lambda: "lost" in plain(setup.app.query_one("#status", StatusPane)),
+            "lost indicator in status pane",
+        )
+        lines = "\n".join(setup.app.query_one(ReplPane).lines)
+        assert "disconnected" in lines
+
+
+def test_link_loss_event_drops_drive_and_surfaces():
+    asyncio.run(_link_loss_event_drops_drive_and_surfaces())
+
+
+async def _link_loss_event_drops_drive_and_surfaces():
+    """Silence path: the reader's link-loss edge (LINK_LOST event, not a
+    transport exception) tears the drive down and lights the status pane."""
+    setup = TeleopSetup()
+    async with setup.app.run_test() as pilot:
+        await arm_and_drive(setup, pilot)
+        await pilot.press("up")
+        await wait_for(lambda: cmd_vels(setup.transport), "first CMD_VEL")
+        setup.push_status(status_frame(mode=1))
+        await wait_for(
+            lambda: setup.session.store.latest_status is not None, "STATUS ingest"
+        )
+        # Freeze the wire: advance past the host link-loss window so the
+        # reader's check_link_loss publishes LINK_LOST.
+        setup.clock.advance(5.0)
+        await wait_for(lambda: not setup.app.drive_active, "drive torn down")
+        assert setup.session.store.link_lost
+        await wait_for(
+            lambda: "lost" in plain(setup.app.query_one("#status", StatusPane)),
+            "lost indicator in status pane",
+        )
+        lines = "\n".join(setup.app.query_one(ReplPane).lines)
+        assert "DRIVE aborted: link lost" in lines
+
+
+def test_estop_binding_during_drive_kills_stream():
+    asyncio.run(_estop_binding_during_drive_kills_stream())
+
+
+async def _estop_binding_during_drive_kills_stream():
+    """Ctrl-E during DRIVE: priority-slot ESTOP + immediate stream death,
+    with the held key still down (the binding outranks the teleop)."""
+    setup = TeleopSetup()
+    async with setup.app.run_test() as pilot:
+        await arm_and_drive(setup, pilot)
+        await pilot.press("up")
+        await wait_for(lambda: cmd_vels(setup.transport), "first CMD_VEL")
+        await pilot.press("ctrl+e")
+        assert not setup.app.drive_active
+        await wait_for(
+            lambda: written_msgs(setup.transport, int(codec.MsgId.ESTOP)),
+            "ESTOP on the wire",
+        )
+        assert setup.app._estop_optimistic or setup.app._estop_latched
+
+
+def test_link_loss_drops_drive_without_sending():
+    asyncio.run(_link_loss_drops_drive_without_sending())
+
+
+async def _status_pane_shows_teleop_row_only_while_driving():
+    setup = TeleopSetup()
+    async with setup.app.run_test() as pilot:
+        await connected(setup, pilot)
+        pane = setup.app.query_one("#status", StatusPane)
+        setup.push_status(status_frame(mode=0))
+        await wait_for(lambda: pane.snapshot is not None, "status ingest")
+        assert "drive" not in plain(pane)
+
+        await arm_and_drive(setup, pilot)
+        await pilot.press("up")
+        setup.push_status(status_frame(mode=1, v_meas=0.04, w_meas=0.0))
+        await wait_for(
+            lambda: pane.snapshot is not None
+            and pane.snapshot.latest_status is not None
+            and pane.snapshot.latest_status.v_meas == pytest.approx(0.04),
+            "second status ingest",
+        )
+        text = plain(pane)
+        assert "drive" in text and "drops" in text and "Hz" in text
+
+
+def test_status_pane_shows_teleop_row_only_while_driving():
+    asyncio.run(_status_pane_shows_teleop_row_only_while_driving())
+
+
+# -- snapshot --------------------------------------------------------------------
+
+
+def test_snapshot_teleop_drive_row(snap_compare):
+    """Connected + DRIVE with a held arrow: teleop row in the status pane."""
+    setup = TeleopSetup()
+
+    async def run_before(pilot) -> None:
+        await connected(setup, pilot)
+        await pilot.press("escape")
+        await pilot.press("g")
+        await pilot.press("d")
+        await pilot.press("up")
+        setup.push_status(status_frame(mode=1, v_meas=0.04, w_meas=0.0))
+        pane = pilot.app.query_one("#status", StatusPane)
+        await wait_for(
+            lambda: pane.snapshot is not None
+            and pane.snapshot.latest_status is not None,
+            "status ingest",
+        )
+        await pilot.pause()
+        await pilot.pause()
+
+    assert snap_compare(setup.app, run_before=run_before)

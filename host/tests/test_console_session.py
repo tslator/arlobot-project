@@ -313,6 +313,23 @@ class TestCommandPaths:
         assert len(cmd_vels) == 1  # never a replay queue
         assert cmd_vels[0].v_m_s == pytest.approx(3.0)
 
+    def test_cmd_vel_slot_counts_dropped_intermediates(self) -> None:
+        """The drop counter feeds the TUI teleop row (bead arlobot-a4u.7)."""
+        clock = FakeClock()
+        gate = GateTransport(int(codec.MsgId.ESTOP_CLEAR))
+        session, _recorder = make_session(gate, clock)
+        session.connect()
+        session.submit(int(codec.MsgId.ESTOP_CLEAR))  # park the reader
+        assert gate.entered.wait(2.0)
+        assert session.cmd_vel_drops == 0
+        for v in (1.0, 2.0, 3.0):  # two overwrites before the reader wakes
+            session.send_cmd_vel(v, 0.0)
+        assert session.cmd_vel_drops == 2
+        gate.release.set()
+        # The consumed slot is not a drop: still 2 after the send drains.
+        _recorder.wait_count(ConsoleEventKind.COMMAND_RESULT, 2)
+        assert session.cmd_vel_drops == 2
+
     def test_ping_records_pong_rtt(self) -> None:
         clock = FakeClock()
         gate = GateTransport(int(codec.MsgId.PING))

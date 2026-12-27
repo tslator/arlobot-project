@@ -25,6 +25,8 @@ from textual.widgets import Static
 from arlobot.console import TelemetrySnapshot, TelemetryStore
 from arlobot.gen import codec
 
+from .teleop import TeleopReadout
+
 # Block glyphs for the sparklines, bottom to top.
 _SPARK_BLOCKS = "▁▂▃▄▅▆▇█"
 _SPARK_MID = _SPARK_BLOCKS[len(_SPARK_BLOCKS) // 2]
@@ -67,12 +69,14 @@ class StatusPane(Static):
         clock: Callable[[], float] = time.monotonic,
         history: int = 24,
         refresh_interval: float = 1.0,
+        teleop: Callable[[], TeleopReadout | None] | None = None,
         **kwargs,
     ) -> None:
         super().__init__("waiting for link", **kwargs)
         self._store = store
         self._clock = clock
         self._refresh_interval = refresh_interval
+        self._teleop = teleop
         self._v: deque[float] = deque(maxlen=history)
         self._w: deque[float] = deque(maxlen=history)
 
@@ -116,7 +120,28 @@ class StatusPane(Static):
                     f"pkt {status.packet_number}  resync {status.resync_count}"
                 ),
             ]
+        if self._teleop is not None:
+            row = _teleop_markup(self._teleop())
+            if row is not None:
+                lines.append(row)
         self.update("\n".join(lines))
+
+
+def _teleop_markup(readout: TeleopReadout | None) -> str | None:
+    """One teleop row: cmd→meas, send cadence, dropped intermediates."""
+    if readout is None:
+        return None
+
+    def pair(cmd: float, meas: float | None) -> str:
+        measured = "—" if meas is None else f"{meas:+.2f}"
+        return f"{cmd:+.2f}→{measured}"
+
+    held = ",".join(readout.held) if readout.held else "—"
+    return (
+        f"[cyan]drive[/] v {pair(readout.v_cmd, readout.v_meas)}  "
+        f"w {pair(readout.w_cmd, readout.w_meas)}  "
+        f"{readout.send_hz:.0f} Hz  drops {readout.drops}  held {held}"
+    )
 
 
 def _mode_markup(status: codec.StatusFields | None) -> str:

@@ -216,6 +216,12 @@ class ReplPane(Vertical):
 
     ``drive_stream_active`` reports whether a teleop drive stream is live
     (owned by the app, which is the only sender of steering CMD_VEL).
+
+    Safety gates (a4u.9): ``armed`` reports the app's ARM state — the
+    motion verbs ``mode``/``cmd`` refuse while disarmed, mirroring the
+    DRIVE gate; ``confirm_estop_clear`` is the app's two-press confirm
+    gate for ``estop-clear`` (returns True when the release may go out).
+    Both default to permissive so the pane works standalone in tests.
     """
 
     def __init__(
@@ -224,12 +230,16 @@ class ReplPane(Vertical):
         *,
         clock: Callable[[], float] = time.monotonic,
         drive_stream_active: Callable[[], bool] = lambda: False,
+        armed: Callable[[], bool] = lambda: True,
+        confirm_estop_clear: Callable[[], bool] = lambda: True,
         **kwargs: object,
     ) -> None:
         super().__init__(**kwargs)  # type: ignore[arg-type]
         self._session = session
         self._clock = clock
         self._drive_stream_active = drive_stream_active
+        self._armed = armed
+        self._confirm_estop_clear = confirm_estop_clear
         self._pending: deque[_Pending] = deque()
         self._marker_open = False
         self._pong_timer = None
@@ -280,6 +290,11 @@ class ReplPane(Vertical):
 
     # -- submit path -----------------------------------------------------------
 
+    def submit_command(self, raw: str) -> None:
+        """Submit one command line programmatically (app key actions use
+        this so every path runs the same gates as typing it)."""
+        self._submit(raw)
+
     def _submit(self, raw: str) -> None:
         command = raw.strip()
         line_input = self.query_one(ReplInput, ReplInput)
@@ -317,6 +332,15 @@ class ReplPane(Vertical):
             return
 
         plan = self._plan(verb, args)
+        # Arm gate (a4u.9): the motion verbs ride the same ARM contract
+        # as DRIVE — no motion commands while disarmed. ESTOP itself is
+        # never gated: stopping is always allowed.
+        if verb in ("mode", "cmd") and not self._armed():
+            raise CommandError(f"{verb} refused: not armed (press g)")
+        # Two-press confirm gate for estop-clear (S10): the app owns the
+        # latch state and logs the prompt; a refused gate stops here.
+        if verb == "estop-clear" and not self._confirm_estop_clear():
+            return
         if plan.kind == "fifo" and self._drive_stream_active():
             self.write_line(DRIVE_NOTE)
         if plan.kind == "ping":

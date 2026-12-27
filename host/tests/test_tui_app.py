@@ -335,3 +335,218 @@ def test_main_port_flag(monkeypatch):
 def test_main_usage_errors_exit_5(monkeypatch, argv):
     _stub_cli(monkeypatch)
     assert main(argv) == 5
+
+
+# -- safety surface (a4u.9) ----------------------------------------------------
+
+
+def written_msgs(transport, msg_id: int) -> list[codec.Frame]:
+    """Every written frame with ``msg_id`` (wire truth, not UI state)."""
+    out = []
+    for raw in transport.written:
+        frame = codec.frame_decode(raw)
+        if frame.msg_id == msg_id:
+            out.append(frame)
+    return out
+
+
+def transcript(app) -> list[str]:
+    return app.query_one(ReplPane).lines
+
+
+async def _estop_binding_fires_with_input_focused():
+    """Ctrl-E beats the focused Input (which binds ctrl+e itself): the
+    priority binding is checked at the App before the key is forwarded."""
+    setup = Setup()
+    async with setup.app.run_test() as pilot:
+        await connected(setup, pilot)
+        cmdline = setup.app.query_one("#cmdline", Input)
+        cmdline.focus()
+        cmdline.value = "mode pid"  # typed text must not be swallowed oddly
+        await pilot.press("ctrl+e")
+        assert cmdline.value == "mode pid"  # the key never reached the Input
+        await wait_for(
+            lambda: written_msgs(setup.transport, int(codec.MsgId.ESTOP)),
+            "ESTOP on the wire",
+        )
+        assert setup.app._estop_latched
+        banner = setup.app.query_one("#estop-banner", Static)
+        await wait_for(lambda: "latched" in banner.classes, "banner latch")
+
+
+def test_estop_binding_fires_with_input_focused():
+    asyncio.run(_estop_binding_fires_with_input_focused())
+
+
+async def _estop_binding_fires_while_queue_busy():
+    """Queue BUSY cannot delay ESTOP: with the reader parked mid-command,
+    the binding only touches the priority slot (non-blocking), and the
+    slot preempts the FIFO the moment the reader is free."""
+    import threading
+
+    class GateQuietTransport(QuietTransport):
+        """QuietTransport that parks the read after the gated write."""
+
+        def __init__(self) -> None:
+            super().__init__()
+            self.gate_armed = False
+            self.entered = threading.Event()
+            self.release = threading.Event()
+
+        def write(self, data: bytes) -> None:
+            super().write(data)
+            try:
+                frame = codec.frame_decode(data)
+            except codec.CodecError:
+                return
+            if frame.msg_id == int(codec.MsgId.SET_MODE):
+                self.gate_armed = True
+
+        def read(self, timeout: float) -> bytes:
+            if self.gate_armed:
+                self.gate_armed = False
+                self.entered.set()
+                assert self.release.wait(5.0), "test never released the gate"
+            return super().read(timeout)
+
+    clock = FakeClock()
+    transports: list[GateQuietTransport] = []
+
+    def factory() -> GateQuietTransport:
+        t = GateQuietTransport()
+        transports.append(t)
+        return t
+
+    session = ConsoleSession(factory, clock=clock, poll_timeout=POLL_TIMEOUT_S)
+    app = ConsoleApp(session, endpoint="sim.test:9000", clock=clock)
+    async with app.run_test() as pilot:
+        await wait_for(lambda: session.connected, "connect")
+        # Park the reader inside a FIFO SET_MODE's await-ACK.
+        session.submit(int(codec.MsgId.SET_MODE), b"\x01")
+        assert transports[0].entered.wait(5.0), "reader never parked"
+        # Queue a second FIFO command behind the parked one.
+        session.submit(int(codec.MsgId.ODOM_CLEAR))
+        # ESTOP while everything is busy: the action returns immediately.
+        await pilot.press("ctrl+e")
+        assert app._estop_optimistic
+        transports[0].release.set()
+        await wait_for(
+            lambda: written_msgs(transports[0], int(codec.MsgId.ESTOP)),
+            "ESTOP on the wire after release",
+        )
+        estop_at = next(
+            i
+            for i, raw in enumerate(transports[0].written)
+            if codec.frame_decode(raw).msg_id == int(codec.MsgId.ESTOP)
+        )
+        odom_at = next(
+            i
+            for i, raw in enumerate(transports[0].written)
+            if codec.frame_decode(raw).msg_id == int(codec.MsgId.ODOM_CLEAR)
+        )
+        assert estop_at < odom_at  # priority slot beat the queued FIFO
+
+
+def test_estop_binding_fires_while_queue_busy():
+    asyncio.run(_estop_binding_fires_while_queue_busy())
+
+
+async def _estop_clear_requires_two_presses():
+    setup = Setup()
+    async with setup.app.run_test() as pilot:
+        await connected(setup, pilot)
+        await pilot.press("ctrl+e")
+        await wait_for(lambda: setup.app._estop_latched, "latch")
+
+        # First estop-clear press: asks for confirmation, sends nothing.
+        await pilot.press("ctrl+shift+e")
+        assert setup.app._estop_latched
+        assert not written_msgs(setup.transport, int(codec.MsgId.ESTOP_CLEAR))
+        assert "again" in "\n".join(transcript(setup.app))
+
+        # Second press inside the window: ESTOP_CLEAR goes out; the
+        # transport's ACK is what actually clears the latch.
+        await pilot.press("ctrl+shift+e")
+        await wait_for(
+            lambda: written_msgs(setup.transport, int(codec.MsgId.ESTOP_CLEAR)),
+            "ESTOP_CLEAR on the wire",
+        )
+        await wait_for(lambda: not setup.app._estop_latched, "latch clear")
+
+
+def test_estop_clear_requires_two_presses():
+    asyncio.run(_estop_clear_requires_two_presses())
+
+
+async def _estop_clear_confirm_window_expires():
+    setup = Setup()
+    async with setup.app.run_test() as pilot:
+        await connected(setup, pilot)
+        await pilot.press("ctrl+e")
+        await wait_for(lambda: setup.app._estop_latched, "latch")
+        await pilot.press("ctrl+shift+e")  # first confirmation press
+        setup.clock.advance(6.0)  # past ESTOP_CONFIRM_WINDOW_S
+        await pilot.press("ctrl+shift+e")  # must re-ask, not clear
+        assert setup.app._estop_latched
+        assert not written_msgs(setup.transport, int(codec.MsgId.ESTOP_CLEAR))
+
+
+def test_estop_clear_confirm_window_expires():
+    asyncio.run(_estop_clear_confirm_window_expires())
+
+
+async def _estop_clear_verb_shares_the_confirm_gate():
+    """The typed verb runs the same gate as the keybinding (one path)."""
+    setup = Setup()
+    async with setup.app.run_test() as pilot:
+        await connected(setup, pilot)
+        await pilot.press("ctrl+e")
+        await wait_for(lambda: setup.app._estop_latched, "latch")
+
+        cmdline = setup.app.query_one("#cmdline", Input)
+        cmdline.focus()
+        cmdline.value = "estop-clear"
+        await pilot.press("enter")
+        await pilot.pause()
+        assert setup.app._estop_latched  # gate asked, verb did not go out
+        assert not written_msgs(setup.transport, int(codec.MsgId.ESTOP_CLEAR))
+
+        await pilot.press("ctrl+shift+e")  # confirm via key: passes
+        await wait_for(
+            lambda: written_msgs(setup.transport, int(codec.MsgId.ESTOP_CLEAR)),
+            "ESTOP_CLEAR on the wire",
+        )
+
+
+def test_estop_clear_verb_shares_the_confirm_gate():
+    asyncio.run(_estop_clear_verb_shares_the_confirm_gate())
+
+
+async def _motion_verbs_require_arm():
+    setup = Setup()
+    async with setup.app.run_test() as pilot:
+        await connected(setup, pilot)
+        cmdline = setup.app.query_one("#cmdline", Input)
+        for verb in ("mode pid", "cmd 0.5 0.1"):
+            cmdline.focus()
+            cmdline.value = verb
+            await pilot.press("enter")
+            await pilot.pause()
+            head = verb.split()[0]
+            assert f"{head} refused: not armed" in "\n".join(transcript(setup.app))
+        assert not written_msgs(setup.transport, int(codec.MsgId.SET_MODE))
+        assert not written_msgs(setup.transport, int(codec.MsgId.CMD_VEL))
+
+        # Arming lets them through (wire truth).
+        setup.app.armed = True
+        cmdline.focus()
+        cmdline.value = "mode pid"
+        await pilot.press("enter")
+        await wait_for(
+            lambda: written_msgs(setup.transport, int(codec.MsgId.SET_MODE)),
+            "SET_MODE on the wire once armed",
+        )
+
+
+def test_motion_verbs_require_arm():
+    asyncio.run(_motion_verbs_require_arm())

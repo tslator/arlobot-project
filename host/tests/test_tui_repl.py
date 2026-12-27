@@ -166,6 +166,11 @@ async def run_cmd(pilot, app, text: str) -> None:
     await pilot.pause()
 
 
+def arm(app) -> None:
+    """ARM the app: the motion verbs (mode/cmd) are gated behind ARM (a4u.9)."""
+    app.armed = True
+
+
 def last_frame(transport) -> codec.Frame:
     """Decode the most recent frame the session wrote to the link."""
     return codec.frame_decode(transport.written[-1])
@@ -195,6 +200,7 @@ async def _ack_wording_matches_cli_builders():
     setup = Setup()
     async with setup.app.run_test() as pilot:
         await connected(setup, pilot)
+        arm(setup.app)
         await run_cmd(pilot, setup.app, "mode pid")
         await wait_for(
             lambda: set_mode_accepted(int(codec.Mode.PID)) in transcript(setup.app),
@@ -216,6 +222,7 @@ async def _pending_marker_then_scripted_ack():
     async with setup.app.run_test() as pilot:
         await connected(setup, pilot)
 
+        arm(setup.app)
         await run_cmd(pilot, setup.app, "mode pid")
         await wait_for(
             lambda: last_frame(setup.transport).msg_id == int(codec.MsgId.SET_MODE),
@@ -243,6 +250,7 @@ async def _nack_path_renders_cli_rejection_wording():
     async with setup.app.run_test() as pilot:
         await connected(setup, pilot)
 
+        arm(setup.app)
         await run_cmd(pilot, setup.app, "mode pid")
         await wait_for(
             lambda: last_frame(setup.transport).msg_id == int(codec.MsgId.SET_MODE),
@@ -268,6 +276,7 @@ async def _second_command_queues_behind_pending():
     async with setup.app.run_test() as pilot:
         await connected(setup, pilot)
 
+        arm(setup.app)
         await run_cmd(pilot, setup.app, "mode pid")
         await wait_for(
             lambda: last_frame(setup.transport).msg_id == int(codec.MsgId.SET_MODE),
@@ -316,26 +325,28 @@ def test_second_command_queues_behind_pending():
 
 
 async def _drive_stream_notice_behind_steering():
-    """With a fresh steering CMD_VEL, a FIFO command prints the drive notice."""
+    """With a fresh teleop CMD_VEL, a FIFO command prints the drive notice."""
     setup = Setup()
     async with setup.app.run_test() as pilot:
         await connected(setup, pilot)
 
-        # Arm and steer (Esc blurs the input so the hotkeys reach bindings).
+        # Arm, enter DRIVE, hold an arrow (Esc blurs the input so the
+        # hotkeys reach bindings; the arrow keeps a CMD_VEL fresh).
         await pilot.press("escape")
         await pilot.press("g")
         assert setup.app.armed
-        await pilot.press("a")
+        await pilot.press("d")
+        await pilot.press("up")
         await wait_for(
             lambda: any(
                 codec.frame_decode(w).msg_id == int(codec.MsgId.CMD_VEL)
                 for w in setup.transport.written
             ),
-            "steering CMD_VEL on the wire",
+            "teleop CMD_VEL on the wire",
         )
-        # The steering ACK is untracked teleop traffic: no transcript line.
+        # The teleop ACK is untracked traffic: no cmd_vel transcript line.
         await pilot.pause()
-        assert not any("accepted" in line for line in transcript(setup.app))
+        assert not any("cmd_vel" in line for line in transcript(setup.app))
 
         await run_cmd(pilot, setup.app, "mode pid")
         await wait_for(
@@ -491,11 +502,13 @@ def test_snapshot_repl_populated(snap_compare):
         )
         await run_cmd(pilot, setup.app, "help")
         await run_cmd(pilot, setup.app, "status")
+        arm(setup.app)
         await run_cmd(pilot, setup.app, "mode pid")
         await wait_for(
             lambda: set_mode_accepted(int(codec.Mode.PID)) in transcript(setup.app),
             "ACK line",
         )
+        setup.app.armed = False  # keep the snapshot in the disarmed footer state
         await pilot.pause()
         await pilot.pause()
 
