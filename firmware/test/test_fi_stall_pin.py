@@ -113,6 +113,7 @@ def run_stall_pin_case(binary: str) -> list[str]:
     env = dict(os.environ)
     # The pins must stand alone: make sure the S5-arming legacy var is off.
     env.pop("ARLO_SIM_STALL_AFTER_MS", None)
+    env.pop("ARLO_SIM_STALL_TRIGGER_CPS", None)
     env["ARLO_SIM_STALL_SEED"] = SEED
     env["ARLO_SIM_STALL_START_MS"] = str(START_MS)
     env["ARLO_SIM_STALL_DURATION_MS"] = str(DUR_MS)

@@ -43,6 +43,7 @@ dev = [
     # The [tui] extra pulls in textual so the TUI tests run in the dev venv.
     "arlobot[tui]",
     "arlobot-codegen",
+    "pytest-xdist==3.8.0",
 ]
 
 [tool.uv.sources]

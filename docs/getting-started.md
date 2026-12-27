@@ -57,7 +57,7 @@ mode) use `./tools/make.sh` with the same word:
 
 ```bash
 make ci            # the ONLY authoritative gate (tools/ci.sh, fail-fast steps below)
-make test          # cmake -B build && cmake --build build && ctest --test-dir build
+make test          # build + CTest (except sim smoke) + host and codegen tests
 make quick         # build + unit layer + format — fast inner loop for one change
 make test-unit     # ctest -L unit + pytest -m unit (also test-integration / test-system)
 make test-area AREA=cal  # one functional area across C + Python (ctest -L + pytest -m)
@@ -65,7 +65,7 @@ make test-changed  # tests mapped from the git diff via the selector table in
                    # tools/test_select.sh; unmapped paths fall back to the unit layer
 make test-ctest TEST=test_pid   # ctest -R subset; test-pytest ARGS="path -k expr"
 make codegen       # regenerate codec/vectors/reference from protocol/spec.yaml
-make sim           # build + run the Linux sim binary
+make sim           # run sim smoke against the previously built Linux sim
 ```
 
 Targeted runs (bead arlobot-rz4) tag every test with a layer — `unit`
@@ -81,6 +81,15 @@ selector table in `tools/test_select.sh` and runs only the mapped tests,
 falling back to the unit layer whenever a path is unmapped or the diff is
 empty. They are fast feedback, never a
 substitute: "green" still means `make ci` green.
+
+The full gate runs host unit and integration tests with four pytest workers,
+then runs the remaining host tests serially. `test-unit`, `test-integration`,
+and `quick` also use four workers. Set `ARLBOT_PYTEST_JOBS` to a different
+worker count, or `0` for serial execution. Host system tests remain serial;
+CTest uses its own parallel setting. Area and
+explicit pytest selections retain their existing execution mode. The normal
+`make test` CTest leg excludes sim smoke; `make ci` runs it in the separate
+sim step, while `make test-system` and sanitizer runs include it via CTest.
 
 `tools/ci.sh` steps, in order: codegen regen-diff → CMake build →
 CTest + pytest (incl. the PSoC source-root gate,

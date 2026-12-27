@@ -24,8 +24,13 @@
  * WITHOUT arming the S5 hang — the S5 path stays gated solely on
  * ARLO_SIM_STALL_AFTER_MS. The pins override the seed/AFTER start and the
  * seed duration when set (a pinned start of 0 is a real pin); unset or
- * empty keeps the seed envelope byte-identical. main.c validates both at
- * startup and refuses boot (exit 2) on an invalid value.
+ * empty keeps the seed envelope byte-identical. main.c validates the pins
+ * at startup and refuses boot (exit 2) on an invalid value.
+ *
+ * Alternatively, ARLO_SIM_STALL_TRIGGER_CPS=<cps> (1..8000) starts the
+ * window when the selected wheel's positive raw plant speed first reaches
+ * that threshold. It cannot be combined with STALL_START_MS. The duration
+ * pin still applies; no stall occurs if the threshold is never reached.
  *
  * During the stall window the hook forces the stalled wheel to a dead stop
  * (cps = omega = cps_meas = 0, encoder count frozen at its value at the
@@ -141,8 +146,8 @@ void arlo_faultinj_disarm(void);
 void arlo_faultinj_schedule(int *wheel_out, uint32_t *start_ms_out, uint32_t *duration_ms_out);
 
 /* Startup validation of the plant-stall-only pins:
- * returns 0 when ARLO_SIM_STALL_START_MS / ARLO_SIM_STALL_DURATION_MS are
- * unset or valid, -1 when either is set but invalid (the value has been
+ * returns 0 when the start, duration and trigger pins are valid, -1 when
+ * a pin is invalid or start and trigger are both set (the error has been
  * reported on stderr). main.c calls this before serving and refuses boot
  * (exit 2) on -1; the pins themselves are applied by the env arming and
  * never arm the S5 hang. */

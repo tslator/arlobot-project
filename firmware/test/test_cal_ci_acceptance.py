@@ -7,29 +7,14 @@ with every stored point within max(2%, 50 cps) of the sim plant's
 9 cps/us ground truth, zero PAVA merges, zero failed points, and every
 validation spin inside tolerance.
 
-Case 2 (seeded stall, build/arlobot_sim_fi): the plant-stall-only pins
-from bead arlobot-za9 (ARLO_SIM_STALL_START_MS / ARLO_SIM_STALL_DURATION_MS,
-boot-relative; the S5 superloop hang stays armed only by
-ARLO_SIM_STALL_AFTER_MS, which yields exit 3 instead) freeze the left
-wheel inside a pinned window. The window is placed so the §5.2 deadband
-has already closed (the 1520 point measured real motion, anchor 1520)
-when the stall starts, and so it fully covers both attempt windows of a
-later ladder point: that point settles at measured zero with the
-deadband closed — the §5.5 stall — the capture exits 2, and the artifact
-records the failed point (both rejected attempts) plus the run_end
-failure line. This is a point failure, not an abort: no FAULT frame, no
-link loss, exit 2 not 3.
-
-Timing margin (frozen §4 timing at --dwell-ms 300: discard 262 + window
-300 = 562 ms per attempt; boot->ladder-start T0 measures in (1672, 1862]
-ms): the 1520 window closes at T0+1124 <= 2986 ms, so the stall start is
-pinned at 3100 ms — at least 114 ms clear of the 1520 window, and
-clipping the 1520 median to zero would need T0 > 2126. The 2000 ms
-duration covers both attempts (2 x 562 ms) of some post-anchor point for
-every T0 in [1152, 2290]: >= 260 ms of margin on both sides of the
-measured band. The failed point is asserted by shape (left wheel,
-median 0, retry 1), not by a hard-coded pwm_us, so the ~190 ms
-run-to-run T0 jitter cannot flip which point fails.
+Case 2 (seeded stall, build/arlobot_sim_fi): a motion-triggered stall
+freezes the left wheel after the 1520 point has measured real motion.
+The 250 cps threshold lies between the plant's 1520 and 1540 steady-state
+speeds, so the stall starts during the next point's discard interval and
+lasts through both attempts. The capture must exit 2 and record the
+failed point and run_end failure, not abort with a FAULT or link loss.
+An intentional startup delay exceeds the old boot-relative stall window:
+the scenario must not depend on how soon the capture connects.
 
 Run under pytest from the repo root (ci.sh step 6); binaries from
 $ARLOBOT_SIM / $ARLO_FI_SIM_BIN, else build/arlobot_sim(_fi), skipped
@@ -51,10 +36,11 @@ CAPTURE_TIMEOUT_S = 180
 STALL_TIMEOUT_S = 120
 INTER_SESSION_S = 0.25  # sim is single-client
 
-DWELL_MS = "300"  # the frozen §4 default the timing analysis assumes
+DWELL_MS = "300"
 STALL_SEED = "7"  # LCG a%2 == 0 -> left wheel (za9-verified)
-STALL_START_MS = 3100
-STALL_DURATION_MS = 2000
+STALL_TRIGGER_CPS = 250
+STALL_DURATION_MS = 5000
+STALL_STARTUP_DELAY_S = 5.2  # longer than the old 3100 + 2000 ms window
 GROUND_TRUTH_CPS_PER_US = 9.0  # sim plant gain, cps per µs over 1500
 ZERO_BAND_CPS = 30  # §3/§5.2 measured-zero band
 
@@ -71,17 +57,24 @@ def free_port() -> int:
         return s.getsockname()[1]
 
 
-def spawn_sim(binary: pathlib.Path, nvm: pathlib.Path, env_extra=None):
+def spawn_sim(binary: pathlib.Path, nvm: pathlib.Path, env_extra=None, stderr=subprocess.DEVNULL):
     """Boot a sim on a free port and wait for the listener. The S5-arming
     legacy var is stripped so only the intended injection is live."""
     port = free_port()
     env = dict(os.environ)
-    env.pop("ARLO_SIM_STALL_AFTER_MS", None)
+    for key in (
+        "ARLO_SIM_STALL_AFTER_MS",
+        "ARLO_SIM_STALL_SEED",
+        "ARLO_SIM_STALL_START_MS",
+        "ARLO_SIM_STALL_DURATION_MS",
+        "ARLO_SIM_STALL_TRIGGER_CPS",
+    ):
+        env.pop(key, None)
     env.update(env_extra or {})
     proc = subprocess.Popen(
         [str(binary), "--tcp", f"127.0.0.1:{port}", "--nvm-file", str(nvm)],
         stdout=subprocess.DEVNULL,
-        stderr=subprocess.DEVNULL,
+        stderr=stderr,
         env=env,
     )
     deadline = time.monotonic() + 5.0
@@ -172,24 +165,28 @@ def test_clean_capture_spins_pass(clean_capture):
     assert not bad, bad
 
 
-# ---- case 2: pinned plant stall -> exit 2 with the failed point recorded ------
+# ---- case 2: motion-triggered plant stall -> exit 2 --------------------------
 
 
-def test_pinned_stall_point_failure(tmp_path):
+def test_motion_triggered_stall_point_failure(tmp_path):
     sim = find_sim("ARLO_FI_SIM_BIN", "arlobot_sim_fi")
     if sim is None:
         pytest.skip("arlobot_sim_fi not built (run tools/ci.sh build or set ARLO_FI_SIM_BIN)")
-    proc, port = spawn_sim(
-        sim,
-        tmp_path / "nvm.bin",
-        {
-            "ARLO_SIM_STALL_SEED": STALL_SEED,
-            "ARLO_SIM_STALL_START_MS": str(STALL_START_MS),
-            "ARLO_SIM_STALL_DURATION_MS": str(STALL_DURATION_MS),
-        },
-    )
+    sim_log = tmp_path / "sim-stderr.log"
+    with sim_log.open("w") as stderr:
+        proc, port = spawn_sim(
+            sim,
+            tmp_path / "nvm.bin",
+            {
+                "ARLO_SIM_STALL_SEED": STALL_SEED,
+                "ARLO_SIM_STALL_TRIGGER_CPS": str(STALL_TRIGGER_CPS),
+                "ARLO_SIM_STALL_DURATION_MS": str(STALL_DURATION_MS),
+            },
+            stderr=stderr,
+        )
     out = tmp_path / "stall.jsonl"
     try:
+        time.sleep(STALL_STARTUP_DELAY_S)
         cli = run_capture_cli(port, out, STALL_TIMEOUT_S)
     finally:
         proc.terminate()
@@ -199,11 +196,14 @@ def test_pinned_stall_point_failure(tmp_path):
     ends = [r for r in records if r["kind"] == "run_end"]
     # On mismatch, the artifact tail is the diagnostic: include it in every
     # failure message so CI output shows where the ladder actually stopped.
-    diag = f"rc={cli.returncode}\nstdout:\n{cli.stdout}\nartifact tail:\n" + "\n".join(
-        json.dumps(r) for r in (points[-4:] + ends[-1:])
+    sim_stderr = sim_log.read_text()
+    diag = (
+        f"rc={cli.returncode}\nstdout:\n{cli.stdout}\nsimulator stderr:\n{sim_stderr}"
+        "\nartifact tail:\n" + "\n".join(json.dumps(r) for r in (points[-4:] + ends[-1:]))
     )
 
     assert cli.returncode == 2, diag
+    assert "fault injection — left wheel stalled at " in sim_stderr, diag
     assert ends, diag
     end = ends[-1]
     assert end["exit_code"] == 2, diag

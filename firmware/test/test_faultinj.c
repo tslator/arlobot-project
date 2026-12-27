@@ -39,6 +39,7 @@ void setUp(void) {
     unsetenv("ARLO_SIM_STALL_AFTER_MS");
     unsetenv("ARLO_SIM_STALL_START_MS");
     unsetenv("ARLO_SIM_STALL_DURATION_MS");
+    unsetenv("ARLO_SIM_STALL_TRIGGER_CPS");
     arlo_faultinj_disarm();
     arlo_sim_plant_init(&plant, &plant_params);
 }
@@ -228,6 +229,45 @@ void test_env_pin_window_freezes_plant(void) {
     }
 }
 
+void test_motion_trigger_waits_for_threshold_and_stalls_once(void) {
+    uint32_t start, dur;
+    int32_t frozen_enc;
+
+    setenv("ARLO_SIM_STALL_SEED", "7", 1); /* left */
+    setenv("ARLO_SIM_STALL_TRIGGER_CPS", "250", 1);
+    setenv("ARLO_SIM_STALL_DURATION_MS", "200", 1);
+    TEST_ASSERT_EQUAL_INT(0, arlo_faultinj_stall_pin_check());
+    TEST_ASSERT_EQUAL_INT(0, arlo_faultinj_rearm_from_env());
+
+    /* A long startup and a moving 1520 us point must not trigger the stall. */
+    for (uint32_t t = 0; t < 20000u; t += 20u) {
+        tick(&plant, t, t < 19000u ? 0 : 20);
+    }
+    TEST_ASSERT_TRUE(plant.left.cps > 30.0f);
+    TEST_ASSERT_TRUE(plant.left.cps < 250.0f);
+
+    uint32_t t = 20000u;
+    while (plant.left.cps != 0.0f && t < 20500u) {
+        tick(&plant, t, 40);
+        t += 20u;
+    }
+    TEST_ASSERT_EQUAL_FLOAT(0.0f, plant.left.cps);
+    arlo_faultinj_schedule(NULL, &start, &dur);
+    TEST_ASSERT_TRUE(start >= 20000u && start < 20500u);
+    TEST_ASSERT_EQUAL_UINT32(200u, dur);
+    frozen_enc = plant.left.enc;
+    for (; t < start + dur; t += 20u) {
+        tick(&plant, t, 40);
+        TEST_ASSERT_EQUAL_FLOAT(0.0f, plant.left.cps);
+        TEST_ASSERT_EQUAL_INT32(frozen_enc, plant.left.enc);
+    }
+    for (; t < start + dur + 1000u; t += 20u) {
+        tick(&plant, t, 40);
+    }
+    TEST_ASSERT_TRUE(plant.left.cps > 250.0f);
+    TEST_ASSERT_TRUE(plant.left.enc > frozen_enc);
+}
+
 /* A pinned start of 0 is a real pin (unlike the arm() 0 sentinel): the
  * seed-derived start is 500..2500, so a reported 0 proves the pin took. */
 void test_env_pin_start_zero_is_a_real_pin(void) {
@@ -311,6 +351,7 @@ void test_invalid_pin_values_rejected(void) {
         "abc", "-1", "1.5", "12x", " ", "10001", "99999999999999999999"};
     static const char *const bad_dur[] = {
         "abc", "-1", "1.5", "12x", " ", "5001", "99999999999999999999"};
+    static const char *const bad_trigger[] = {"abc", "-1", "0", "1.5", "8001"};
     arlo_sim_plant_t reference, injected;
 
     setenv("ARLO_SIM_STALL_SEED", "7", 1);
@@ -326,6 +367,16 @@ void test_invalid_pin_values_rejected(void) {
         TEST_ASSERT_NOT_EQUAL(0, arlo_faultinj_stall_pin_check());
         TEST_ASSERT_NOT_EQUAL(0, arlo_faultinj_rearm_from_env());
     }
+    unsetenv("ARLO_SIM_STALL_DURATION_MS");
+    for (size_t i = 0; i < sizeof(bad_trigger) / sizeof(bad_trigger[0]); i++) {
+        setenv("ARLO_SIM_STALL_TRIGGER_CPS", bad_trigger[i], 1);
+        TEST_ASSERT_NOT_EQUAL(0, arlo_faultinj_stall_pin_check());
+        TEST_ASSERT_NOT_EQUAL(0, arlo_faultinj_rearm_from_env());
+    }
+    setenv("ARLO_SIM_STALL_TRIGGER_CPS", "250", 1);
+    setenv("ARLO_SIM_STALL_START_MS", "100", 1);
+    TEST_ASSERT_NOT_EQUAL(0, arlo_faultinj_stall_pin_check());
+    TEST_ASSERT_NOT_EQUAL(0, arlo_faultinj_rearm_from_env());
 
     /* Disarmed posture after the refusals: the hook is a plant no-op. */
     arlo_sim_plant_init(&reference, &plant_params);
@@ -352,6 +403,7 @@ int main(void) {
     RUN_CASE(test_disarmed_hook_is_noop);
     RUN_CASE(test_env_pins_override_seed_envelope);
     RUN_CASE(test_env_pin_window_freezes_plant);
+    RUN_CASE(test_motion_trigger_waits_for_threshold_and_stalls_once);
     RUN_CASE(test_env_pin_start_zero_is_a_real_pin);
     RUN_CASE(test_env_pin_range_bounds);
     RUN_CASE(test_env_pin_beats_stall_after_ms_start);

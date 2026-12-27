@@ -427,8 +427,8 @@ int main(int argc, char **argv) {
      * pin the plant stall window only and never arm the S5 hang above. */
     if (arlo_faultinj_stall_pin_check() != 0) {
         fprintf(stderr, "arlobot_sim: error: invalid plant-stall pin env var "
-                        "(ARLO_SIM_STALL_START_MS wants 0..10000, "
-                        "ARLO_SIM_STALL_DURATION_MS wants 0..5000)\n");
+                        "(start 0..10000 ms, duration 0..5000 ms, trigger 1..8000 cps; "
+                        "start and trigger are exclusive)\n");
         return 2;
     }
 #endif

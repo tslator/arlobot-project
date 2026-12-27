@@ -31,9 +31,10 @@ typedef struct fi_state {
     int wheel;         /* 0 = left, 1 = right */
     uint32_t start_ms; /* stall window start, boot-relative ms */
     uint32_t duration_ms;
-    int stalled;        /* currently inside the window (edge tracking) */
-    int32_t last_enc;   /* stalled wheel's count at the previous tick end */
-    int32_t frozen_enc; /* encoder count held during the stall */
+    uint32_t trigger_cps; /* 0 = boot-relative start, otherwise pending threshold */
+    int stalled;          /* currently inside the window (edge tracking) */
+    int32_t last_enc;     /* stalled wheel's count at the previous tick end */
+    int32_t frozen_enc;   /* encoder count held during the stall */
 } fi_state_t;
 
 static fi_state_t g_fi;
@@ -49,6 +50,7 @@ void arlo_faultinj_arm(uint32_t seed, uint32_t start_ms_override) {
     g_fi.wheel = (int)(a % 2u);
     g_fi.start_ms = start_ms_override != 0u ? start_ms_override : 500u + (b % 2001u);
     g_fi.duration_ms = 200u + (c % 801u);
+    g_fi.trigger_cps = 0u;
     g_fi.stalled = 0;
     g_fi.frozen_enc = 0;
     g_fi.last_enc = 0;
@@ -93,20 +95,22 @@ static int fi_parse_env(const char *name, const char *value, unsigned long lo, u
  * override the seed-derived stall window when set, WITHOUT arming the S5
  * superloop hang (that stays gated solely on ARLO_SIM_STALL_AFTER_MS in
  * main.c). Unset or empty = no pin, so the seed envelope stays byte-
- * identical. Returns 0 when both vars are unset or valid; -1 when either
- * is set but invalid (fi_parse_env already reported the offending value).
+ * identical. Returns -1 for invalid pins or conflicting start and trigger.
  * A pinned start of 0 is a real pin (stall from boot), unlike the
- * start_ms_override==0 sentinel on arlo_faultinj_arm(). */
-static int fi_parse_stall_pins(uint32_t *start_out, uint32_t *dur_out, int *pin_start,
-                               int *pin_dur) {
+ * start_ms_override==0 sentinel on arlo_faultinj_arm(). The optional
+ * trigger starts the window when the selected wheel reaches its threshold. */
+static int fi_parse_stall_pins(uint32_t *start_out, uint32_t *dur_out, uint32_t *trigger_out,
+                               int *pin_start, int *pin_dur) {
     const char *start_env = getenv("ARLO_SIM_STALL_START_MS");
     const char *dur_env = getenv("ARLO_SIM_STALL_DURATION_MS");
+    const char *trigger_env = getenv("ARLO_SIM_STALL_TRIGGER_CPS");
     unsigned long v;
 
     *pin_start = 0;
     *pin_dur = 0;
     *start_out = 0u;
     *dur_out = 0u;
+    *trigger_out = 0u;
     if (start_env != NULL && start_env[0] != '\0') {
         if (!fi_parse_env("ARLO_SIM_STALL_START_MS", start_env, 0UL, 10000UL, &v)) {
             return -1;
@@ -121,22 +125,34 @@ static int fi_parse_stall_pins(uint32_t *start_out, uint32_t *dur_out, int *pin_
         *pin_dur = 1;
         *dur_out = (uint32_t)v;
     }
+    if (trigger_env != NULL && trigger_env[0] != '\0') {
+        if (*pin_start) {
+            fprintf(stderr,
+                    "arlobot_sim: fault injection: stall start and trigger are exclusive\n");
+            return -1;
+        }
+        if (!fi_parse_env("ARLO_SIM_STALL_TRIGGER_CPS", trigger_env, 1UL, 8000UL, &v)) {
+            return -1;
+        }
+        *trigger_out = (uint32_t)v;
+    }
     return 0;
 }
 
 int arlo_faultinj_stall_pin_check(void) {
-    uint32_t start, dur;
+    uint32_t start, dur, trigger;
     int pin_start, pin_dur;
 
-    return fi_parse_stall_pins(&start, &dur, &pin_start, &pin_dur);
+    return fi_parse_stall_pins(&start, &dur, &trigger, &pin_start, &pin_dur);
 }
 
 /* Arm from the environment (S5 precedent in main.c). ARLO_SIM_STALL_SEED
  * arms the plant stall; ARLO_SIM_STALL_AFTER_MS, when set, pins the plant
  * stall start (it still arms the S5 superloop hang independently — see
  * faultinj.h). The plant-stall-only pins (ARLO_SIM_STALL_START_MS /
- * ARLO_SIM_STALL_DURATION_MS) override the seed/AFTER
- * window and never arm S5. Unset seed = injection stays off. Returns -1
+ * ARLO_SIM_STALL_DURATION_MS) override the seed/AFTER window and never
+ * arm S5. The motion trigger substitutes for the boot-relative start.
+ * Unset seed = injection stays off. Returns -1
  * when a pin var is invalid (startup check already refused boot; stay
  * disarmed), 0 otherwise. */
 static int fi_arm_from_env(void) {
@@ -144,7 +160,7 @@ static int fi_arm_from_env(void) {
     unsigned long seed = 0;
     unsigned long start_override = 0;
     const char *after_env;
-    uint32_t pin_start, pin_dur;
+    uint32_t pin_start, pin_dur, trigger;
     int pin_start_set, pin_dur_set;
 
     if (seed_env == NULL || seed_env[0] == '\0') {
@@ -153,7 +169,7 @@ static int fi_arm_from_env(void) {
     if (!fi_parse_env("ARLO_SIM_STALL_SEED", seed_env, 0UL, 0xFFFFFFFFUL, &seed)) {
         return 0;
     }
-    if (fi_parse_stall_pins(&pin_start, &pin_dur, &pin_start_set, &pin_dur_set) != 0) {
+    if (fi_parse_stall_pins(&pin_start, &pin_dur, &trigger, &pin_start_set, &pin_dur_set) != 0) {
         return -1;
     }
     after_env = getenv("ARLO_SIM_STALL_AFTER_MS");
@@ -166,6 +182,15 @@ static int fi_arm_from_env(void) {
     }
     if (pin_dur_set) {
         g_fi.duration_ms = pin_dur;
+    }
+    g_fi.trigger_cps = trigger;
+    if (trigger != 0u) {
+        fprintf(stderr,
+                "arlobot_sim: fault injection armed — seed %lu: %s wheel stalls at %u cps "
+                "for %u ms\n",
+                seed, g_fi.wheel == 0 ? "left" : "right", (unsigned)trigger,
+                (unsigned)g_fi.duration_ms);
+        return 0;
     }
     fprintf(stderr,
             "arlobot_sim: fault injection armed — seed %lu: %s wheel stalls at %u ms for %u ms\n",
@@ -196,6 +221,14 @@ void arlo_faultinj_plant_hook(arlo_sim_plant_t *plant, uint32_t uptime_ms) {
     }
 
     w = g_fi.wheel == 0 ? &plant->left : &plant->right;
+    if (g_fi.trigger_cps != 0u) {
+        if (w->cps < (float)g_fi.trigger_cps) {
+            g_fi.last_enc = w->enc;
+            return;
+        }
+        g_fi.start_ms = uptime_ms;
+        g_fi.trigger_cps = 0u;
+    }
     in_window = uptime_ms >= g_fi.start_ms && uptime_ms < g_fi.start_ms + g_fi.duration_ms;
     if (!in_window) {
         g_fi.stalled = 0;

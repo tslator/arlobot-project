@@ -81,11 +81,11 @@ cmd=${1:-}
 case "$cmd" in
   unit)
     ctest_label unit
-    "$pytest_bin" host/ -m unit
+    "$pytest_bin" host/ -m unit -n "${ARLBOT_PYTEST_JOBS:-4}"
     ;;
   integration)
     ctest_label integration
-    "$pytest_bin" host/ -m integration
+    "$pytest_bin" host/ -m integration -n "${ARLBOT_PYTEST_JOBS:-4}"
     ;;
   system)
     ctest_label system
@@ -238,14 +238,14 @@ PATHS
        { [ -z "$names_sel" ] && [ -z "$areas_sel" ] && [ -z "$files_sel" ]; }; then
       echo "test-changed: running unit layer (unmapped path or empty selection)"
       ctest_label unit
-      "$pytest_bin" host/ -m unit
+      "$pytest_bin" host/ -m unit -n "${ARLBOT_PYTEST_JOBS:-4}"
     fi
     ;;
   quick)
     # Subagent inner loop: unit layers + the format leg (fast, catches the
     # most common review nits). Sanitizer/valgrind legs stay gate-only.
     ctest_label unit
-    "$pytest_bin" host/ -m unit
+    "$pytest_bin" host/ -m unit -n "${ARLBOT_PYTEST_JOBS:-4}"
     sh tools/ci.sh format
     ;;
   ctest)

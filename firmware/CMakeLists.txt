@@ -94,7 +94,8 @@ target_compile_definitions(arlobot_sim_fi PRIVATE ARLO_FAULT_INJECTION=1)
 # asserts well-formed HELLO_ACK/PONG replies (CRC valid) + the bad-CLI
 # nonzero-exit contract. Uses the generated Python codec for framing, so
 # it needs a python3 that can import arlobot (the repo venv; ci.sh puts
-# .venv/bin on PATH when configuring).
+# .venv/bin on PATH when configuring). The full gate runs this in its sim
+# step rather than the normal CTest leg; sanitizer runs still include it.
 find_program(ARLO_SMOKE_PYTHON NAMES python3 python)
 if(ARLO_SMOKE_PYTHON)
     add_test(NAME sim_smoke
@@ -110,7 +111,7 @@ if(ARLO_SMOKE_PYTHON)
         COMMAND ${ARLO_SMOKE_PYTHON} ${CMAKE_CURRENT_SOURCE_DIR}/test/test_fi_stall_pin.py
                 $<TARGET_FILE:arlobot_sim_fi>)
 else()
-    message(STATUS "sim_smoke: no python3 found on PATH — smoke test not registered")
+    message(STATUS "sim_smoke and fi_stall_pin: no python3 found on PATH — tests not registered")
 endif()
 
 # test_nvm_file — Unity suite for the sim file-NVRAM adapter (bead
@@ -339,8 +340,8 @@ add_test(NAME test_nvm_boot COMMAND test_nvm_boot)
 #           so `ctest -L cal` + `pytest -m cal` is one selection (make
 #           test-area). LABELS is a list property, so `-L` selection composes
 #           across both axes; each test carries exactly one layer and one area.
-# Selection entry points live in tools/make.sh. The full gate is unfiltered
-# (ci.sh step_test), so labels never change what `make ci` runs.
+# Selection entry points live in tools/make.sh. Labels do not change what
+# the full gate runs; sim_smoke is scheduled separately by ci.sh.
 if(ARLO_SMOKE_PYTHON)
     # sim_smoke drives HELLO/PING framing over loopback -> protocol;
     # fi_stall_pin pins the plant-stall env -> control.

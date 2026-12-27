@@ -21,7 +21,7 @@ functional slice across the C and Python stacks (arlobot-rz4.5).
 The maps below are the single source of truth: a new test file that is not
 listed fails collection, so the taxonomy cannot silently drift. Selection
 entry points live in tools/make.sh; the full gate (ci.sh step_test) runs
-unfiltered, so markers never change what ``make ci`` executes.
+unit/integration tests in parallel and the remaining tests serially.
 
 The terminal-summary hook also reports infrastructure skips (missing sim
 binary, missing Docker) as a distinct outcome, so a dependency gap cannot
@@ -60,6 +60,7 @@ LAYER_BY_FILE: dict[str, str] = {
     "test_psoc_source_roots": "unit",
     "test_session_conformance_sim": "system",
     "test_smoke": "unit",
+    "test_test_select": "system",
     "test_tui_app": "integration",
     "test_tui_keys": "integration",
     "test_tui_repl": "integration",
@@ -107,6 +108,7 @@ AREA_BY_FILE: dict[str, str] = {
     "test_psoc_source_roots": "control",
     "test_session_conformance_sim": "protocol",
     "test_smoke": "cli",
+    "test_test_select": "cli",
     "test_tui_app": "tui",
     "test_tui_keys": "tui",
     "test_tui_repl": "tui",

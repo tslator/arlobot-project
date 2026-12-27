@@ -76,7 +76,8 @@
 #   ARLBOT_SANITIZE_BUILD_DIR (default "${ARLBOT_BUILD_DIR}-sanitize"),
 #   ARLBOT_TSAN_BUILD_DIR (default "${ARLBOT_BUILD_DIR}-tsan"),
 #   ARLBOT_BUILD_JOBS (default: container-visible CPUs),
-#   ARLBOT_TEST_JOBS (default: container-visible CPUs).
+#   ARLBOT_TEST_JOBS (default: container-visible CPUs),
+#   ARLBOT_PYTEST_JOBS (default: 4; 0 runs pytest serially).
 set -eu
 (set -o pipefail) 2>/dev/null && set -o pipefail  # bash/zsh/new dash only
 
@@ -84,6 +85,10 @@ repo_root=$(cd "$(dirname "$0")/.." && pwd)
 cd "$repo_root"
 
 build_dir=${ARLBOT_BUILD_DIR:-build}
+case "$build_dir" in
+  /*) build_path=$build_dir ;;
+  *) build_path="$repo_root/$build_dir" ;;
+esac
 tool_pref=${ARLBOT_TOOL_PREFERENCE:-system}
 case "$tool_pref" in
   system|venv) ;;
@@ -258,11 +263,15 @@ step_test() {
     echo "ERROR: $build_dir is not configured — run the build step first (tools/ci.sh build)" >&2
     exit 1
   fi
-  "$ctest_bin" --test-dir "$build_dir" --parallel "$test_jobs" --output-on-failure
+  # sim_smoke runs in the dedicated sim step; retain its CTest registration
+  # for targeted selections and sanitizer builds.
+  "$ctest_bin" --test-dir "$build_dir" --parallel "$test_jobs" \
+    -E '^sim_smoke$' --output-on-failure
   pytest_bin=$(prefer_venv pytest)
   ARLBOT_BUILD_DIR=$build_dir
   export ARLBOT_BUILD_DIR
-  "$pytest_bin" host/
+  "$pytest_bin" host/ -m 'unit or integration' -n "${ARLBOT_PYTEST_JOBS:-4}"
+  "$pytest_bin" host/ -m 'not (unit or integration)' -n 0
   # P3b corpus self-check (bead workspace-vbx.4.2): replay every golden
   # vector in protocol/vectors/ through the generated Python codec and
   # assert every negative vector is rejected with its expected error code.
@@ -288,7 +297,7 @@ step_sim() {
   # committed `arlo` CLI subprocess. Needs a Python that can import the
   # generated codec — the pinned venv (prefer_venv).
   python_bin=$(prefer_venv python)
-  sim_bin="$repo_root/$build_dir/arlobot_sim"
+  sim_bin="$build_path/arlobot_sim"
   if [ ! -x "$sim_bin" ]; then
     echo "ERROR: $sim_bin not built — run the build step first (tools/ci.sh build)" >&2
     exit 1
@@ -299,20 +308,20 @@ step_sim() {
 step_cal() {
   # Step 6 — cal-capture headless acceptance (bead arlobot-jk6.2,
   # cal-capture-v0 §10): the clean-plant capture on the plain sim and the
-  # pinned plant-stall fault case on the fi sim (za9 plant-stall-only
-  # pins), both driven through the committed `arlo cal capture` CLI
-  # against the step-3 builds. The pinned stall must exit 2 with the
-  # failed point recorded in the JSONL artifact (point failure, not a
-  # link-loss abort). Needs the pinned venv (arlobot is installed there);
+  # motion-triggered plant-stall fault case on the fi sim, both driven
+  # through the `arlo cal capture` CLI against the step-3 builds. The
+  # stall must exit 2 with the failed point recorded in the JSONL artifact
+  # (point failure, not a link-loss abort). Needs the pinned venv;
   # kept out of step 4's `pytest host/` by living under firmware/test/.
-  for b in "$repo_root/$build_dir/arlobot_sim" "$repo_root/$build_dir/arlobot_sim_fi"; do
+  for b in "$build_path/arlobot_sim" "$build_path/arlobot_sim_fi"; do
     if [ ! -x "$b" ]; then
       echo "ERROR: $b not built — run the build step first (tools/ci.sh build)" >&2
       exit 1
     fi
   done
   pytest_bin=$(prefer_venv pytest)
-  "$pytest_bin" firmware/test/test_cal_ci_acceptance.py
+  ARLOBOT_SIM="$build_path/arlobot_sim" ARLO_FI_SIM_BIN="$build_path/arlobot_sim_fi" \
+    "$pytest_bin" firmware/test/test_cal_ci_acceptance.py
 }
 
 step_format() {
