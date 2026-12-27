@@ -11,6 +11,7 @@
 #   docker compose -f docker/compose.dev.yaml up --build      # dev loop
 #   docker compose -f docker/compose.dev.yaml run --rm smoke  # B3 smoke
 #   docker compose -f docker/compose.dev.yaml --profile gui up gui  # rviz2
+#   docker compose -f docker/compose.dev.yaml --profile dev run --rm dev  # dev shell
 #
 # With the stack up, the `arlo` console can share the busy link through the
 # bridge relay from the host:  arlo --tcp 127.0.0.1:7777 status
@@ -91,6 +92,42 @@ services:
       bridge:
         condition: service_started
     profiles: ["gui"]
+    stdin_open: true
+    tty: true
+
+  # Interactive dev shell (manual work only, profile-gated): builds the
+  # *bind-mounted* ros/ tree at container start (docker/dev-entrypoint.sh)
+  # with colcon test verbs, rosdep, gdb etc. layered on the bridge image
+  # (Dockerfile.dev). Same named-context ordering as the gui overlay —
+  # requires Compose >= 2.24. Own tag (arlobot-bridge:dev-img, like gui's
+  # :gui): reusing the shared arlobot-bridge:dev tag would clobber it with
+  # the overlay, and the sim/bridge containers would then run the dev
+  # entrypoint against a missing /workspace/ros and die. Mounts are
+  # read-write, but every colcon artifact (build/, install/, log/) stays
+  # container-side under /opt/arlobot/ros2_ws, so the host checkout stays
+  # clean. ROS discovery rides the compose network with FastDDS, so
+  # `ros2 topic list` inside sees the bridge's topics when sim + bridge
+  # are up. Run:
+  #   docker compose -f docker/compose.dev.yaml --profile dev run --rm dev
+  dev:
+    image: arlobot-bridge:dev-img
+    build:
+      context: ..
+      dockerfile: docker/Dockerfile.dev
+      # Same pattern as gui: build on the bridge *build result* (named
+      # context), not on a local tag BuildKit might resolve against the
+      # registry. See Dockerfile.dev's BASE_IMAGE arg.
+      args:
+        BASE_IMAGE: basectx
+      additional_contexts:
+        basectx: service:bridge
+    volumes:
+      - ../ros:/workspace/ros
+      - ../host:/workspace/host
+    depends_on:
+      bridge:
+        condition: service_started
+    profiles: ["dev"]
     stdin_open: true
     tty: true
 
