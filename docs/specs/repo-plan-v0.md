@@ -206,7 +206,7 @@ explicit user go-ahead.
 │   ├── check_codegen.py              # regenerate + git diff --exit-code (D10)
 │   └── format.sh                     # clang-format + ruff + black
 │
-├── Makefile                          # make test | codegen | sim | ci | sync-check
+├── Makefile                          # make test | codegen | sim | ci (sync-check retired by C20)
 ├── .clang-format
 ├── .gitignore
 └── AGENTS.md                         # existing bd instructions (unchanged)
@@ -281,7 +281,10 @@ the `.cydsn` neighborhood was found false.)*
 Runs identically on a dev machine and in Docker; steps in order, fail-fast:
 
 1. `check_codegen.py` — regenerate all four outputs, `git diff --exit-code`.
-2. `sync_psoc_sources.py --check`.
+2. `sync_psoc_sources.py --check`. *(Retired 2026-12-26 by the hosted-CI
+   amendment below; tooling removed 2026-12-27 per C20/ADR-0043 — the
+   source-root gate `host/tests/test_psoc_source_roots.py` now runs inside
+   step 4's `pytest host/`.)*
 3. `cmake -B build && cmake --build build && ctest --test-dir build` (gcc **and** clang matrix).
 4. `pytest host/` (codec vectors, link, cli, cal; bridge tests skip without rclpy).
 5. Sim smoke: launch `arlobot_sim` on loopback TCP → scripted `arlo` session
@@ -509,9 +512,9 @@ the ROS-side mirror of safety §9 S12):**
 
 | ID | Title | Dep | Acceptance criteria |
 |---|---|---|---|
-| F1 | `.cydsn` scaffold + sync script + CI check | Z1 | `sync_psoc_sources.py --check` green in ci.sh; `.cydsn` references only synced `src/` |
+| F1 | `.cydsn` scaffold + sync script + CI check | Z1 | `sync_psoc_sources.py --check` green in ci.sh; `.cydsn` references only synced `src/` *(superseded 2026-12-27 by C20/ADR-0043: the sync script and `src/` tree were never needed and were removed in bead arlobot-9r6.3; F1's surviving acceptance is the `.cydsn` scaffold plus the source-root gate `host/tests/test_psoc_source_roots.py`)* |
 | F2 | PSoC adapters: CDC UART, EEPROM nvm, PWM/enc/timer, WDT/LVD, boot table | F1,N1 | code review vs safety §2/§3 (init order, relay-open-until-mode-entry, LVD→interrupt-not-reset **at the frozen §2 DLVI configuration `LVI_D_SEL = 0101b`, C18**, WDT feed gating, `.noinit` marker, reset-cause read); unit-level adapter tests against mocked Creator APIs where possible |
-| F3 | cydsn build gate + Creator build docs | F2 | *(manual-gated build step — B9, 2026-12-20; D11: no Windows/Creator in this environment; same pattern as F4)* Automated-checkable: the documented Creator build procedure is present and complete (Creator 4.x, Windows-only per §3.2) and sync-check stays green. The actual `firmware.elf` build on a Windows/Creator machine is an explicitly human-gated step: performed when a Windows machine is available, with a build session report recorded in the issue; no CI step (§3.3) claims this build. **C17 (2026-12-20): the F3 bead stays open until that build session report is attached — the `m4-psoc` tag does not close F3** |
+| F3 | cydsn build gate + Creator build docs | F2 | *(manual-gated build step — B9, 2026-12-20; D11: no Windows/Creator in this environment; same pattern as F4)* Automated-checkable: the documented Creator build procedure is present and complete (Creator 4.x, Windows-only per §3.2) and sync-check stays green *(the sync-check clause was superseded 2026-12-27 by C20/ADR-0043: the source-root gate `host/tests/test_psoc_source_roots.py` is the automated check now)*. The actual `firmware.elf` build on a Windows/Creator machine is an explicitly human-gated step: performed when a Windows machine is available, with a build session report recorded in the issue; no CI step (§3.3) claims this build. **C17 (2026-12-20): the F3 bead stays open until that build session report is attached — the `m4-psoc` tag does not close F3** |
 | F4 | *(deferred, HW-gated)* on-target verification | F3 + hardware | nvram T14 (golden-blob parity), T16 (reset-during-write guard), safety S15 on-target, WDT prescaler math verified; **C12 (2026-12-20): discharge safety §8.1 R1–R4 as an executable hardware gate — R1 independent ESTOP isolation, R2 measured overcurrent/thermal cutoff, R3 relay opening on POR / WDT reset / LVD / RESET / aborted init, and R4 init-abort relay safety. Every result must be classified `VERIFIED`, `DOCUMENTED GAP`, or `UNSAFE / CREWED USE PROHIBITED`, with test conditions, supply/load, instrumentation, repetitions, raw traces, mitigations, and approval recorded. R1/R3 failure is unsafe for crewed use and reopens C6; R2/R4 gaps require a named operational disposition and approved mitigation before crewed use.**; hardware session report attached. **C17 (2026-12-20): the report must also discharge safety-v0 §8.2 V1–V6 — frozen report content for T14 (byte-identical blob images + hashes), T16 (per-disturbance-source results), S15 on-target (measured relay-open time), a *measured* WDT timeout within ±10% of nominal and ≥ 10× worst-case row write, real motor/encoder behavior (V5), and **C18 (2026-12-20, ADR-0024): V6 — measured LVD trip voltage against the frozen §2 DLVI window, interrupt-not-reset classification, and a timestamped trip→ISR→IDLE→relay-command chain**. The F4 bead stays open until the report covering §8.1 R1–R4 and §8.2 V1–V6 is attached; CI evidence alone never closes F4** |
 
 ### M5 — deferred parity (coarse placeholders)

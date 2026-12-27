@@ -33,7 +33,7 @@ Architecture Decision Records, one per locked decision. Index:
 | ADR | Decision | Status |
 |---|---|---|
 | [0001](adr/0001-repo-root-top-level.md) | Repo root: top-level dirs directly in `/workspace` (D1) | Accepted |
-| [0002](adr/0002-manifest-driven-psoc-sync.md) | Manifest-driven PSoC source sync, `--check` in CI (D2) | Accepted |
+| [0002](adr/0002-manifest-driven-psoc-sync.md) | Manifest-driven PSoC source sync, `--check` in CI (D2) | **Superseded by 0043** |
 | [0003](adr/0003-codegen-yaml-parser-pyyaml.md) | PyYAML as codegen parser (D3) | Accepted |
 | [0004](adr/0004-protocol-v0-2-before-m1.md) | Protocol v0.2/v0.3 amendment before M1, bead P0 (D4) | Accepted |
 | [0005](adr/0005-python-naming.md) | `arlobot` / `arlo` / `arlo-bridge` naming (D5) | Accepted |
@@ -73,6 +73,8 @@ Architecture Decision Records, one per locked decision. Index:
 | [0039](adr/0039-cmd-vel-finiteness-precedence.md) | CMD_VEL finiteness check precedes the PID mode gate: non-finite payload is `NACK(BAD_PAYLOAD)` in every mode, only non-finite rejects count in `cmd_reject_count` (safety-v0 C22 / protocol v0.8) | Accepted 2026-12-26 |
 | [0040](adr/0040-nvram-seq-exhaustion-pre-write-rejection.md) | NVRAM seq exhaustion: commit rejected before any write at `max(valid seq) == 0xFFFFFFFE` (fault + `NACK(NVM_ERROR)`, `NVM_ERASE` recovery); boot does not fault a VALID max-seq slot (nvram-blob-v0 A7) | Accepted 2026-12-26 |
 | [0041](adr/0041-ping-pong-only-client-blind-liveness.md) | `PING` is PONG-only (never ACKed; malformed-`PING` `NACK` is an error-rejection exception); §3.1 window carve-outs; RAW-watchdog liveness is client-blind with frame-arrival stamping and tick-granular expiry (protocol v0.9) | Accepted 2026-12-27 |
+| [0042](adr/0042-retire-zig-sandbox-fallback.md) | Retire the zig-cc sandbox compiler fallback; the tools container is the only sanctioned toolchain | Accepted 2026-12-27 |
+| [0043](adr/0043-psoc-source-roots.md) | PSoC Creator in-place source references replace the manifest-sync design (replaces plan D2, §3.2) | Accepted 2026-12-27 |
 
 Raw interview inputs behind the specs: [`adr/context/`](adr/context/) (`context-brief`,
 audit trail only).

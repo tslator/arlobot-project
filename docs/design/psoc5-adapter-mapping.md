@@ -116,7 +116,8 @@ is hardware-independent (and several modules are dead weight per the
    call generated APIs inline; the only seams are the `motor.c`/`encoder.c`
    function-pointer tables for host tests. New: the core never sees `project.h`;
    only hand-written files under `adapters/psoc5/adapters/` may include generated
-   headers, and Creator only ever sees the synced `..\src\` neighborhood.
+   headers, and Creator references the canonical source roots in place
+   (`core`/`gen`/psoc `adapters`, [ADR-0043](../adr/0043-psoc-source-roots.md)).
 2. **ISR-context marshalling.** `canif.c` ran protocol logic in ISRs with manual
    interrupt masking. The new framing/session are polled from the superloop, so
    the CDC adapter must move ISR-received bytes into a ring buffer feeding the
@@ -191,14 +192,14 @@ Each item states what to investigate, why it matters, and where the answer lands
   section for `.noinit` in the Creator project. Investigate Creator's
   `.cydwr`/linker-script hooks for a noinit section. *Lands in: F2 + F3 build
   report.*
-- **Q10 — Sync-rule interaction with generated code.** The CI path check fails
-  `.cydsn` path tokens resolving outside `src/`; generated code (`project.h`,
-  component headers) lives in `firmware.cydsn/Generated_Source`, which Creator
-  adds implicitly. Verify the check tolerates Creator's own generated include
-  paths and that adapter `.c` files including `project.h` still pass the gate.
-  **[assumed]** Creator adds `Generated_Source` automatically; confirm on the
-  first Windows session (F3). *Lands in: F2/F3; extend
-  `host/tests/test_sync_psoc_sources.py` if needed.*
+- **Q10 — Sync-rule interaction with generated code.** *(Resolved
+  2026-12-27.)* The successor gate is `host/tests/test_psoc_source_roots.py`
+  (bead arlobot-9r6.3): it whitelists Creator-managed content
+  (`Generated_Source/`, `TopDesign/`, the `.cydwr`, `cyapicallbacks.h`) and
+  requires every *user* reference to resolve inside a canonical source root.
+  The **[assumed]** item was confirmed on the Windows session: Creator adds
+  `Generated_Source` implicitly, and adapter `.c` files including
+  `project.h` pass the gate (the gate checks references, not includes).
 
 ## 7. Risks
 
@@ -211,7 +212,8 @@ Each item states what to investigate, why it matters, and where the answer lands
   model's wrap-safe delta contract (protocol §4.1).
 - **R4 (from Q10):** discovering mid-F3 that the sync gate rejects the real
   Creator project layout; cheap to pre-check by dry-running the checker against
-  a representative `.cyprj`.
+  a representative `.cyprj`. *(Moot as of 2026-12-27: the sync gate was
+  superseded by the source-root gate before it could bite — see Q10 resolution.)*
 
 ## 8. Suggested sequencing
 
@@ -250,7 +252,7 @@ reported as hardware evidence.
 
 **Precondition.** The Creator project must be folded in so the component `.h`
 files and generated implementation are available (F3 dependency; see also the
-Q10 sync-gate check). `nvm_eeprom.c` then compiles on the host against
+Q10 source-root-gate check). `nvm_eeprom.c` then compiles on the host against
 stub/mock `EEPROM_*`/`CySpc*`/`CyFlash` headers — no target toolchain needed.
 
 **Stub design.** The mocks record the ordered call sequence (lock / row-buffer

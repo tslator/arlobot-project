@@ -107,8 +107,8 @@ make ci            # the full §3.3 gate, entirely inside the tools container
 ./tools/make.sh ci # same thing without make — required inside opencode-container
 ```
 
-Fail-fast steps (see `tools/ci.sh`): codegen audit + regen-diff → psoc
-sync-check → cmake build → ctest + pytest + vector-corpus self-check → sim
+Fail-fast steps (see `tools/ci.sh`): codegen audit + regen-diff → cmake
+build → ctest + pytest + vector-corpus self-check → sim
 smoke (the loopback session above, incl. the M1 vertical slice hello →
 status → PID → cmd_vel → estop → estop-clear, driven end-to-end through the
 `arlo` CLI) → cal-capture acceptance → format checks → bridge image build
@@ -120,7 +120,7 @@ All commands (`tools/make.sh` prints the same list):
 
 ```
 ci  build  test  test-unit  test-integration  test-system  quick  test-times
-test-ctest  test-pytest  valgrind  plt-scan  sanitize  codegen  sim  sync-check
+test-ctest  test-pytest  valgrind  plt-scan  sanitize  codegen  sim
 cal  format  docs  build-clean  toolchain-manifest  image  bridge  shell
 ```
 
@@ -133,6 +133,6 @@ host/        Python dist "arlobot" (arlo CLI, link client, cal, bridge)
 docs/        specs, ADRs, guides (start at docs/README.md)
 tools/       make.sh (command definitions), run.sh (container launcher),
              Dockerfile (tools image), ci.sh (the gate), toolchain.json
-             (version manifest), bootstrap.sh, codegen/sync/format checkers
+             (version manifest), bootstrap.sh, codegen/format checkers
 docker/      bridge image + dev compose
 ```

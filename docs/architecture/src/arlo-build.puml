@@ -14,10 +14,10 @@ rectangle "CMake (host) [E114]" {
 }
 
 rectangle "tools/ci.sh — THE gate (7 steps) [E120]" as CI {
-  rectangle "1 codegen regen-diff | 2 sync --check\n3 cmake + build + ctest (gcc & clang)\n4 pytest host/ | 5 sim smoke\n6 cal-capture headless | 7 ruff+black+clang-format [E121]" as STEPS
+  rectangle "1 codegen regen-diff | 2 cmake + build\n3 ctest + pytest host/ (incl. source-root gate)\n4 sim smoke | 5 cal-capture headless\n6 ruff+black+clang-format [E121]" as STEPS
 }
 
-artifact "PSoC Creator project\nmanifest copy (bead F4) [E119,E126]" as PSOC
+artifact "PSoC Creator project\nin-place source refs (bead F4) [E119,E126]" as PSOC
 rectangle "docker compose dev loop\nsim + bridge [E124]" as DEV
 rectangle "milestone tags WAIVED (C19)\nproject works out of main [E123,E143]" as TAGS
 
@@ -29,7 +29,7 @@ SIM --> UT : integration
 UT --> CI
 SIM --> CI
 CI ..> TAGS : status = green trunk + bead state\n(no tags cut) [E123,E143]
-CI ..> PSOC : sync check only\n(no on-target build) [E126]
+CI ..> PSOC : source-root gate only\n(no on-target build) [E126]
 DEV --> SIM
 
 legend right

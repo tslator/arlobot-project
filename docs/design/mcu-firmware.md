@@ -178,11 +178,11 @@ beyond the layer table:
 
 | Constraint | Value / rule | Source |
 |---|---|---|
-| Language / libc | C11, `-Wall -Wextra -Werror`; no libc beyond `<stdint.h>`/`<string.h>`; no libm (core-internal `arlo_sincos`, ≤ 5e-7 abs error) | plan §2, D2 [E51], [E115] |
+| Language / libc | C11, `-Wall -Wextra -Werror`; no libc beyond `<stdint.h>`/`<string.h>`; no libm (core-internal `arlo_sincos`, ≤ 5e-7 abs error) | plan §2 [E51], [E115] |
 | NVRAM | 2048 B, 16 B rows, erased 0x00; 4 slots (2×76 B config, 2×134 B cal) + headers; endurance ≥ 10k saves/slot even at hot derating — no wear leveling by design | nvram §1–§2, §8 [E72], [E82] |
 | Blocking budgets | row write 10 ms typ / 20 ms max; commit stall ≈120/200 ms; save-ACK budget 500 ms | nvram §4, protocol §3.2 [E73], [E23] |
 | Timing envelope | all frozen timers of §5; byte-gap flush 50 ms | protocol §9 |
-| Build | `arlobot_core` STATIC via CMake; PSoC image built only by PSoC Creator 4.x from the manifest-synced `src/` tree (never hand-edited) | plan §3.1–§3.2 [E114], [E119] |
+| Build | `arlobot_core` STATIC via CMake; PSoC image built only by PSoC Creator 4.x from the canonical source roots referenced in place (`core`/`gen`/psoc `adapters`, [ADR-0043](../adr/0043-psoc-source-roots.md)); the `.cyprj` is Creator-maintained, never hand-edited | plan §3.1–§3.2 (as amended by C20) [E114], [E119] |
 | Size | no frozen byte budget; nvram §13 covers NVRAM sizing only — flash/RAM budget is an **F4 unknown** (see §9) | — |
 
 ## 8. Verification
@@ -196,9 +196,11 @@ Evidence classes are strictly separated (ledger grading; [E139]):
   C↔Python codec parity [E116].
 - nvram T1–T13, T15, T17 in `test_nvmcore`; protocol conformance via the
   sim twin; safety S1–S18 fault-injection matrix (safety §9).
-- All run under `tools/ci.sh` (7 steps, the only entry point) [E120].
+- All run under `tools/ci.sh` (the only entry point; authoritative step list
+  in its header) [E120].
 
-**Human-gated (F3):** the PSoC Creator build of the synced tree — cannot run
+**Human-gated (F3):** the PSoC Creator build of the source-root project —
+cannot run
 in the acceptance environment (no Windows/Creator); stays open until a human
 attaches the build report [E126], [E139].
 

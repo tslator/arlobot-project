@@ -10,8 +10,8 @@ and gated — build topology, codegen, the CI gate, versioning and milestones?
 
 ![ArloBot Core build graph and CI gate — protocol YAML codegen emitting
 committed generated C and Python, arlobot_core static lib built into the sim
-executable and per-suite CTest binaries, manifest-synced PSoC Creator project
-checked (never built) by the gate, milestone tags waived (C19) with status
+executable and per-suite CTest binaries, PSoC Creator project with in-place
+source refs checked (never built) by the gate, milestone tags waived (C19) with status
 carried by green trunk plus bead state, docker compose dev loop driving sim + bridge](arlo-build.svg)
 Source: [`src/arlo-build.puml`](src/arlo-build.puml)
 
@@ -50,20 +50,23 @@ outputs (plan D10, [ADR-0010]): `firmware/gen/arlobot_codec.{h,c}`,
 - `spec.yaml` is derived from the amended protocol doc — never the reverse
   (plan §6).
 
-## PSoC sync and deferred on-target build
+## PSoC source roots and deferred on-target build
 
-`tools/sync_psoc_sources.py` copies `core/`, `ports/`, `gen/`, and
-`adapters/psoc5/adapters/` into `adapters/psoc5/src/` per
-`sync-manifest.json`; the copy is idempotent and `--check` exits nonzero on
-drift as CI step 2 (plan D2, §3.2, [ADR-0002]) [E119]. The Creator project
-references only the synced `src/` tree (plan §3.2).
+The Creator project references the canonical firmware trees **in place**:
+`firmware.cyprj` stores per-file relative references into `firmware/core`,
+`firmware/gen`, and the psoc5 `adapters/` directory, plus relative include
+directories (plan §3.2 as amended by C20, [ADR-0043], superseding the
+retired manifest-sync design) [E119]. The CI source-root gate
+(`host/tests/test_psoc_source_roots.py`, run inside `pytest host/`) enforces
+that every reference resolves inside a canonical root and that Creator's
+core source set matches CMake `arlobot_core`.
 
 On-target work is **deferred** [E126]: the Creator build (bead **F3**) is
 explicitly **human-gated** — no Windows/Creator exists in the acceptance
 environment (plan D11, B9) — and on-target verification (bead **F4**: nvram
 T14/T16, safety S15, WDT prescaler math) is **hardware-gated**
 ([ADR-0011]). This is why the diagram draws the CI → PSoC Creator edge
-dashed: the gate only checks sync, it never builds on-target [E126]. The F4
+dashed: the gate only checks source references and parity, it never builds on-target [E126]. The F4
 report content is frozen in safety §8.2 V1–V6 (C17/C18) — including a *measured*
 WDT timeout (±10% of nominal), real motor/encoder behavior, and (C18) measured
 LVD trip behavior against the frozen §2 DLVI configuration — and the
@@ -79,15 +82,18 @@ in Docker, fail-fast; `make ci` is the only entry point (plan D6, §3.3,
 | # | Step | What it proves |
 |---|---|---|
 | 1 | `check_codegen.py` regen-diff | committed generated files match `spec.yaml` [E118] |
-| 2 | `sync_psoc_sources.py --check` | synced PSoC `src/` tree matches the manifest [E119] |
-| 3 | cmake + build + ctest (gcc **and** clang matrix) | core + sim + all CTest suites build and pass on both compilers [E114], [E121] |
-| 4 | `pytest host/` | codec vectors, link, CLI, cal; bridge tests skip without rclpy [E121] |
-| 5 | sim smoke | scripted `arlo` session over loopback TCP: hello → status stream → SET_MODE(PID) → cmd_vel → estop → clear [E121] |
-| 6 | cal-capture headless acceptance | clean-plant run within max(2 %, 50 cps) of ground truth; seeded-stall run exits code 2 (cal §10) [E121] |
-| 7 | ruff + black --check + clang-format | formatting/lint parity across Python and C [E121] |
+| 2 | cmake + build | core + sim + all CTest binaries compile (gcc **and** clang matrix on the §3.3 runner) [E114], [E121] |
+| 3 | ctest + `pytest host/` | C suites; codec vectors, link, CLI, cal, and the PSoC source-root gate [E119]; bridge tests skip without rclpy [E121] |
+| 4 | sim smoke | scripted `arlo` session over loopback TCP: hello → status stream → SET_MODE(PID) → cmd_vel → estop → clear [E121] |
+| 5 | cal-capture headless acceptance | clean-plant run within max(2 %, 50 cps) of ground truth; seeded-stall run exits code 2 (cal §10) [E121] |
+| 6 | ruff + black --check + clang-format | formatting/lint parity across Python and C [E121] |
 
-Root Makefile entry points: `make test | codegen | sim | ci | sync-check`
-(plan §2) [E125].
+Later beads appended steps 7–12 (bridge image build, valgrind memcheck,
+ASan+UBSan, bead lint, TSan; opt-in PLT scan) — see the `tools/ci.sh` header
+for the authoritative list.
+
+Root Makefile entry points: `make test | codegen | sim | ci`
+(plan §2, as amended by C20) [E125].
 
 ## Test substrate
 

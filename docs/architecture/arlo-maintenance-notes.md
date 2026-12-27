@@ -63,7 +63,8 @@ policy ([E133]–[E136]).
 ## 4. Deferred work — gated, not forgotten
 
 - **F3 — PSoC Creator build: human-gated.** No Windows/Creator exists in the
-  acceptance environment (plan D11, B9); CI only checks the manifest sync, it
+  acceptance environment (plan D11, B9); CI only checks the source-root
+  gate (path policy + Creator↔CMake parity, ADR-0043), it
   never builds on-target. The build happens on a Windows machine with a
   session report [E126]. → [development](arlo-development.md)
 - **F4 — on-target verification: hardware-gated**

@@ -55,8 +55,10 @@ get green — fix the code or amend the spec via [ADR-0016](adr/0016-spec-change
   `gen/` outputs.
 
 **Generated files** — `firmware/gen/`, `host/src/arlobot/gen/`, `protocol/DESIGN.md`,
-`protocol/vectors/`, `adapters/psoc5/src/` are generated. Hand-editing them is a CI
-failure by design.
+`protocol/vectors/` are generated. Hand-editing them is a CI
+failure by design. (The Creator project files under `adapters/psoc5/` are
+Creator-managed rather than generated, and are likewise never hand-edited;
+the source-root gate checks their references — [ADR-0043](adr/0043-psoc-source-roots.md).)
 
 ## Documentation changes
 

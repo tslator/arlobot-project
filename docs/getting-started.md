@@ -11,7 +11,7 @@ A clean-slate reimplementation of the ArloBot robot core:
 
 - **Firmware** — pure C11 core (`firmware/core/`) with port headers as the only
   hardware seam; two builds: a Linux **sim** (CMake) and a PSoC5LP image (PSoC
-  Creator, Windows, synced via manifest).
+  Creator, Windows, referencing the canonical source roots in place).
 - **Protocol** — `protocol/spec.yaml` is the single source of truth; C codec, Python
   codec, rendered reference, and conformance vectors are all generated from it.
 - **Host tools** — Python dist `arlobot`: `arlo` console (status/mode/cmd/cal/tune) and
@@ -46,7 +46,7 @@ host/              Python dist "arlobot" (CLI, cal, bridge)
 docker/            bridge image + dev compose (sim + bridge loop)
 tools/             make.sh (command definitions), run.sh (container launcher),
                    Dockerfile (tools image), ci.sh (the gate), toolchain.json,
-                   sync_psoc_sources.py, check_codegen.py
+                   check_codegen.py
 ```
 
 ## Daily commands (target state)
@@ -63,7 +63,6 @@ make test-unit     # ctest -L unit + pytest -m unit (also test-integration / tes
 make test-ctest TEST=test_pid   # ctest -R subset; test-pytest ARGS="path -k expr"
 make codegen       # regenerate codec/vectors/reference from protocol/spec.yaml
 make sim           # build + run the Linux sim binary
-make sync-check    # verify PSoC synced sources match the manifest
 ```
 
 Targeted runs (bead arlobot-rz4) tag every test with a layer — `unit`
@@ -72,9 +71,10 @@ Targeted runs (bead arlobot-rz4) tag every test with a layer — `unit`
 markers applied by `host/tests/conftest.py`. They are fast feedback, never a
 substitute: "green" still means `make ci` green.
 
-`tools/ci.sh` steps, in order: codegen regen-diff → sync `--check` → CMake build →
-CTest + pytest + vector-corpus self-check → sim smoke → cal-capture headless
-acceptance → format checks → bridge image build (SKIPPED without a daemon) →
+`tools/ci.sh` steps, in order: codegen regen-diff → CMake build →
+CTest + pytest (incl. the PSoC source-root gate,
+`host/tests/test_psoc_source_roots.py`) + vector-corpus self-check → sim
+smoke → cal-capture headless acceptance → format checks → bridge image build (SKIPPED without a daemon) →
 valgrind memcheck → ASan+UBSan build + ctest; `plt-scan` is opt-in.
 See [specs/repo-plan-v0.md §3.3](specs/repo-plan-v0.md).
 

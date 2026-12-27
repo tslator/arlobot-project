@@ -13,7 +13,7 @@ package "firmware/" {
   artifact "gen/arlobot_codec.{h,c} (generated)\ncommit-only [E116,E117]" as GENC
   artifact "ports/ (include-only)\nHW interface [E114]" as PORTS
   artifact "adapters/sim/main.c\nSim board [E111]" as SIM
-  artifact "PSoC Creator project\nmanifest-copied [E119]" as PSOC
+  artifact "PSoC Creator project\nin-place source refs [E119]" as PSOC
 }
 
 package "host/" {
@@ -24,7 +24,7 @@ package "host/" {
 
 package "tools/" {
   artifact "ci.sh (7-step gate) [E120]" as CI
-  artifact "sync_psoc_sources.py [E119]" as SYNC
+  artifact "test_psoc_source_roots.py\nsource-root gate [E119]" as GATE
   artifact "check_codegen.py [E118]" as CHKCG
 }
 
@@ -33,8 +33,8 @@ YAML --> HGEN : codegen [E117]
 COREC --> GENC : compiled into
 COREC ..> PORTS : calls only via\nport interface [E114]
 COREC --> SIM : static lib\narlobot_core [E114]
-COREC ..> PSOC : manifest copy\n(bead F4) [E126]
-SYNC ..> PSOC
+COREC ..> PSOC : in-place source refs\n(bead F4) [E126]
+GATE ..> PSOC : path policy +\nsource-set parity
 CLI --> HGEN
 CLI ..> SIM : host link (TCP, TCP_NODELAY) [E16]
 CLI ..> BRIDGE : via bridge TCP relay\n(flock held by bridge) [E108,E110]

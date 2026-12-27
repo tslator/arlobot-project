@@ -67,7 +67,7 @@ commit messages. Section citations point into [specs/](README.md#specs--specs-so
 | **plant** | The sim's motor model: first-order lag plus encoder quantization, matching the cal-capture §10 acceptance model. |
 | **fault-injection hooks** | `adapters/sim/faultinj.c` hooks (scenarios S1–S17) compiled only under `-DARLO_FAULT_INJECTION=1`. |
 | **regen-diff gate** | CI step 1: regenerate all codegen outputs, `git diff --exit-code` must be clean ([ADR-0010](adr/0010-committed-generated-files.md)). |
-| **sync-check** | `tools/sync_psoc_sources.py --check`: synced PSoC `src/` tree must match the manifest ([ADR-0002](adr/0002-manifest-driven-psoc-sync.md)). |
+| **source-root gate** | `host/tests/test_psoc_source_roots.py`: every `.cyprj` source/include path resolves inside a canonical root (`firmware/core|ports|gen` or the psoc5 `adapters/`), and Creator's core source set matches CMake `arlobot_core` (plan §3.2 as amended, [ADR-0043](adr/0043-psoc-source-roots.md); replaces the retired sync-check of ADR-0002). |
 | **milestone tags** | `m1-sim-e2e` … `m5-parity` on trunk `main` — **waived** (owner decision 2026-12-23, plan C19); the project works directly out of `main` and the F3/F4 session-report close rules apply without tags ([ADR-0012](adr/0012-trunk-milestone-tags-commits.md)). |
 | **bead** | A tracked work item in `bd`; leaf-level with doc-cited acceptance criteria ([ADR-0008](adr/0008-bead-granularity.md)). |
 | **human-gated step** | A verification that cannot run in CI (Creator build F3, on-target F4); performed by a human with a session report attached to the bead ([ADR-0011](adr/0011-acceptance-environment-no-hw.md)). |

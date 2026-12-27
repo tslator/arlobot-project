@@ -38,7 +38,7 @@ evidence; **no simulated result ever closes an F4 item** [E139].
 | T-13 | PID command timeout: 2 s → ramp to zero through accel limiter (L2) | safety §1 L2; protocol §3.2 [E48] | [mcu-firmware §5](../design/mcu-firmware.md) | E3, E4 | sim S12-class cases; STATUS bit1 observed | sim |
 | T-14 | Codec parity C↔Python + never-stale generated artifacts | plan §4; protocol §8; ADR-0003/0010 | [protocol-shared-data §5, §8](../design/protocol-shared-data.md) | P2, P3, C1, D1 | `test_vectors.{c,py}` identical-file replay; `check_codegen.py` regen-diff (CI step 1) | sim |
 | T-15 | Cal table wire↔NVRAM single-codec identity + validator (strict monotonicity, ≥1500 µs mirror domain) | nvram §3.1; protocol §6; cal §2 (B4) [E87] | [protocol-shared-data §3](../design/protocol-shared-data.md); [mcu-firmware §3](../design/mcu-firmware.md) | N3, C2 | protocol §6 validation cases; E3 sub-1500 rejection + mirror tests; **golden-blob on-flash parity T14 → F4** | sim + **F4** |
-| T-16 | PSoC Creator build of the synced tree exists and matches reviewed sources | plan §3.2 (D2) [E119] | [mcu-firmware §7](../design/mcu-firmware.md) | F3 | `sync_psoc_sources.py --check` green in CI (sim-side); **Creator build report is human-gated** | sim + **F3** |
+| T-16 | PSoC Creator build of the in-place source-root project exists and matches reviewed sources | plan §3.2 (amended by C20) [E119] | [mcu-firmware §7](../design/mcu-firmware.md) | F3 | `test_psoc_source_roots.py` green in CI (path policy + source-set parity); **Creator build report is human-gated** | sim + **F3** |
 
 ## Reading rules
 
