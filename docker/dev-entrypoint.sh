@@ -8,8 +8,9 @@
 # container start instead, and keeps the host checkout clean by writing all
 # build artifacts *out of tree*: build/, install/, and log/ all live under
 # /opt/arlobot/ros2_ws, never inside the mounted /workspace. (colcon
-# defaults log/ to the current directory, so --log-path is required, not
-# optional.)
+# defaults log/ to the current directory, so the log location must be set
+# explicitly — via `colcon --log-base`, a general option that must precede
+# the `build` verb on colcon-core >= 0.21; there is no --log-path there.)
 #
 # Environment flags:
 #   ARLBOT_SKIP_BUILD=1     skip the colcon build for a quick shell (e.g.
@@ -41,13 +42,13 @@ if [ "${ARLBOT_SKIP_BUILD:-0}" = "1" ]; then
     echo "dev-entrypoint: ARLBOT_SKIP_BUILD=1 — skipping colcon build" >&2
 else
     # cd to a neutral directory as a second guard against stray artifacts in
-    # the mounted tree; --log-path below is the primary one.
+    # the mounted tree; --log-base below is the primary one (a colcon general
+    # option, so it goes before the `build` verb).
     cd /opt/arlobot
-    colcon build \
+    colcon --log-base /opt/arlobot/ros2_ws/log build \
         --base-paths /workspace/ros \
         --build-base /opt/arlobot/ros2_ws/build \
-        --install-base /opt/arlobot/ros2_ws/install \
-        --log-path /opt/arlobot/ros2_ws/log
+        --install-base /opt/arlobot/ros2_ws/install
 fi
 
 # Source the fresh overlay so the just-built packages (e.g. arlobot_msgs)
