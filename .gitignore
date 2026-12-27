@@ -32,3 +32,6 @@ compile_commands.json
 output_folder/
 freesoc.cydsn.zip
 nvm.bin
+
+# Textual snapshot-test byproduct written at repo root (bead arlobot-zsq)
+snapshot_report.html
