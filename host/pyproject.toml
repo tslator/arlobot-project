@@ -36,6 +36,7 @@ packages = ["src/arlobot"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
+addopts = ["--random-order"]
 # Layer markers applied by tests/conftest.py's LAYER_BY_FILE map (bead
 # arlobot-xif): unit = in-process fast loop, integration = loopback sockets /
 # pty / Textual pilot, system = launches arlobot_sim or repo tooling.

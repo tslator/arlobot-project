@@ -91,6 +91,12 @@ explicit pytest selections retain their existing execution mode. The normal
 `make test` CTest leg excludes sim smoke; `make ci` runs it in the separate
 sim step, while `make test-system` and sanitizer runs include it via CTest.
 
+Host pytest runs shuffle module order and tests within each module. Each run
+prints its `--random-order-seed`; reproduce a failure with the same selection,
+worker count and `./tools/make.sh test-pytest host/ --random-order-seed=SEED`.
+For a full-gate failure, include the reported phase's `-m` selection and `-n`
+worker count. Parallel worker scheduling may still change the execution order.
+
 The full host test gate combines statement coverage from both pytest phases
 and normally exiting Python subprocesses. It reports missing lines across the
 `arlobot` package and requires at least 91% overall; raise this floor as

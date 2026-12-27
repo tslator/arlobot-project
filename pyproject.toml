@@ -32,6 +32,7 @@ dev = [
     "ninja==1.13.2",
     "pytest==9.2.0",
     "pytest-cov==7.0.0",
+    "pytest-random-order==1.2.0",
     # Textual snapshot-test stack for the TUI (bead arlobot-a4u.5); the
     # syrupy pin is lifted by [tool.uv] override-dependencies above.
     "pytest-textual-snapshot==1.1.0",

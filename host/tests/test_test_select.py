@@ -114,6 +114,51 @@ def test_cal_gate_uses_selected_build_simulators(tmp_path: Path) -> None:
     ]
 
 
+def test_host_random_order_reports_and_reproduces_seed(tmp_path: Path) -> None:
+    test_file = tmp_path / "test_order.py"
+    test_file.write_text(
+        "".join(f"def test_{index}():\n    assert False\n" for index in range(12))
+    )
+    env = os.environ.copy()
+    env.update(PYTEST_DISABLE_PLUGIN_AUTOLOAD="1", PYTEST_PLUGINS="random_order.plugin")
+    env.pop("PYTEST_ADDOPTS", None)
+
+    def run_pytest(seed: int, *args: str) -> subprocess.CompletedProcess[str]:
+        return subprocess.run(
+            [
+                sys.executable,
+                "-m",
+                "pytest",
+                "-c",
+                str(REPO_ROOT / "host/pyproject.toml"),
+                str(test_file),
+                f"--random-order-seed={seed}",
+                *args,
+            ],
+            env=env,
+            capture_output=True,
+            text=True,
+            check=False,
+            timeout=30,
+        )
+
+    def collected(seed: int) -> list[str]:
+        result = run_pytest(seed, "--collect-only", "-q")
+        assert result.returncode == 0, result.stdout + result.stderr
+        return [line for line in result.stdout.splitlines() if "::test_" in line]
+
+    first = collected(101)
+    assert len(first) == 12
+    assert collected(101) == first
+    other = collected(202)
+    assert set(other) == set(first)
+    assert other != first
+
+    failed = run_pytest(101, "-x")
+    assert failed.returncode == 1
+    assert "Using --random-order-seed=101" in failed.stdout
+
+
 @pytest.mark.parametrize("workers", ["0", "2"])
 def test_host_coverage_combines_phases_and_resets_previous_run(
     tmp_path: Path, workers: str
