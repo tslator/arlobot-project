@@ -254,6 +254,58 @@ static void test_hello_ready(void) {
     TEST_ASSERT_EQUAL_UINT(0U, app.uptime_ms);
 }
 
+static void test_rejected_hello_preserves_active_pid_command(void) {
+    arlo_set_mode_fields_t mode = {ARLO_MODE_PID};
+    arlo_cmd_vel_fields_t cmd = {0.3f, 0.1f};
+    arlo_hello_fields_t bad_hello;
+    arlo_nack_fields_t nack;
+    uint8_t body[ARLO_HELLO_BODY_BYTES];
+    size_t n = 0;
+    uint8_t bad_seq;
+    uint32_t last_cmd_ms;
+
+    send_hello();
+    step();
+    g_out_len = 0;
+    TEST_ASSERT_EQUAL_INT(ARLO_OK, arlo_set_mode_encode(&mode, body, sizeof body, &n));
+    send_msg(ARLO_MSG_SET_MODE, body, n);
+    step();
+    TEST_ASSERT_EQUAL_UINT(1U, g_nreplies);
+    TEST_ASSERT_EQUAL_UINT(ARLO_MSG_ACK, g_replies[0].id);
+
+    g_out_len = 0;
+    TEST_ASSERT_EQUAL_INT(ARLO_OK, arlo_cmd_vel_encode(&cmd, body, sizeof body, &n));
+    send_msg(ARLO_MSG_CMD_VEL, body, n);
+    step();
+    TEST_ASSERT_EQUAL_UINT(1U, g_nreplies);
+    TEST_ASSERT_EQUAL_UINT(ARLO_MSG_ACK, g_replies[0].id);
+    TEST_ASSERT_EQUAL_UINT(ARLO_MODE_PID, app.modectl.mode);
+    TEST_ASSERT_TRUE(app.modectl.pid_cmd_active);
+    TEST_ASSERT_FLOAT_WITHIN(0.0001f, cmd.v_m_s, app.pid.target_v);
+    TEST_ASSERT_FLOAT_WITHIN(0.0001f, cmd.w_rad_s, app.pid.target_w);
+    last_cmd_ms = app.modectl.pid_last_cmd_ms;
+
+    memset(&bad_hello, 0, sizeof bad_hello);
+    bad_hello.major = 1U;
+    TEST_ASSERT_EQUAL_INT(ARLO_OK, arlo_hello_encode(&bad_hello, body, sizeof body, &n));
+    g_out_len = 0;
+    send_msg(ARLO_MSG_HELLO, body, n);
+    bad_seq = g_seq;
+    step();
+    TEST_ASSERT_EQUAL_UINT(1U, g_nreplies);
+    TEST_ASSERT_EQUAL_UINT(ARLO_MSG_NACK, g_replies[0].id);
+    TEST_ASSERT_EQUAL_INT(ARLO_OK, arlo_nack_decode(g_replies[0].body, g_replies[0].blen, &nack));
+    TEST_ASSERT_EQUAL_UINT(ARLO_MSG_HELLO, nack.ref_id);
+    TEST_ASSERT_EQUAL_UINT(bad_seq, nack.ref_seq);
+    TEST_ASSERT_EQUAL_UINT(ARLO_NACK_VERSION_MISMATCH, nack.err_code);
+    TEST_ASSERT_EQUAL_UINT(ARLO_SESSION_READY, app.session.state);
+    TEST_ASSERT_EQUAL_UINT(ARLO_MODE_PID, app.modectl.mode);
+    TEST_ASSERT_TRUE(app.modectl.pid_cmd_active);
+    TEST_ASSERT_EQUAL_UINT32(last_cmd_ms, app.modectl.pid_last_cmd_ms);
+    TEST_ASSERT_FLOAT_WITHIN(0.0001f, cmd.v_m_s, app.pid.target_v);
+    TEST_ASSERT_FLOAT_WITHIN(0.0001f, cmd.w_rad_s, app.pid.target_w);
+}
+
 /* Reply order inside one drain: every frame handled in link order, each
  * answered before the next is touched (PONG echo, then the CFG_GET
  * snapshot + ACK). */
@@ -441,6 +493,7 @@ static void test_timeout_clamp(void) {
 int main(void) {
     UNITY_BEGIN();
     RUN_TEST(test_hello_ready);
+    RUN_TEST(test_rejected_hello_preserves_active_pid_command);
     RUN_TEST(test_reply_order_within_drain);
     RUN_TEST(test_blocking_commit_skips_missed_ticks);
     RUN_TEST(test_suspend_resets_on_ok_commit);

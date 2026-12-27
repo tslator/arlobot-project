@@ -33,11 +33,65 @@ INTER_VERB_S = 0.15
 
 
 def find_sim_binary() -> pathlib.Path | None:
-    """$ARLOBOT_SIM wins; else any build*/arlobot_sim (ci.sh builds build/)."""
-    env = os.environ.get("ARLOBOT_SIM")
-    candidates = [pathlib.Path(env)] if env else []
-    candidates += sorted(REPO_ROOT.glob("build*/arlobot_sim"))
-    return next((c for c in candidates if c.is_file() and os.access(c, os.X_OK)), None)
+    """Use an explicitly selected simulator or build before searching build trees."""
+    explicit = os.environ.get("ARLOBOT_SIM")
+    build_dir = os.environ.get("ARLBOT_BUILD_DIR")
+    if explicit:
+        source = "ARLOBOT_SIM"
+        binary = pathlib.Path(explicit)
+    elif build_dir:
+        source = "ARLBOT_BUILD_DIR"
+        binary = REPO_ROOT / build_dir / "arlobot_sim"
+    else:
+        return next(
+            (
+                c
+                for c in sorted(REPO_ROOT.glob("build*/arlobot_sim"))
+                if c.is_file() and os.access(c, os.X_OK)
+            ),
+            None,
+        )
+    if not binary.is_file() or not os.access(binary, os.X_OK):
+        raise RuntimeError(
+            f"{source} selects a missing or non-executable simulator: {binary}"
+        )
+    return binary
+
+
+def test_find_sim_binary_uses_configured_build(
+    tmp_path: pathlib.Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    stale = tmp_path / "build-a" / "arlobot_sim"
+    current = tmp_path / "build-z" / "arlobot_sim"
+    for binary in (stale, current):
+        binary.parent.mkdir()
+        binary.write_bytes(b"")
+        binary.chmod(0o755)
+    monkeypatch.setattr(sys.modules[__name__], "REPO_ROOT", tmp_path)
+    monkeypatch.delenv("ARLOBOT_SIM", raising=False)
+    monkeypatch.setenv("ARLBOT_BUILD_DIR", "build-z")
+    assert find_sim_binary() == current
+    monkeypatch.setenv("ARLOBOT_SIM", str(stale))
+    assert find_sim_binary() == stale
+    stale.chmod(0o644)
+    with pytest.raises(RuntimeError, match="ARLOBOT_SIM"):
+        find_sim_binary()
+
+
+@pytest.mark.parametrize("env_name", ["ARLOBOT_SIM", "ARLBOT_BUILD_DIR"])
+def test_find_sim_binary_rejects_missing_explicit_path(
+    tmp_path: pathlib.Path, monkeypatch: pytest.MonkeyPatch, env_name: str
+) -> None:
+    fallback = tmp_path / "build" / "arlobot_sim"
+    fallback.parent.mkdir()
+    fallback.write_bytes(b"")
+    fallback.chmod(0o755)
+    monkeypatch.setattr(sys.modules[__name__], "REPO_ROOT", tmp_path)
+    monkeypatch.delenv("ARLOBOT_SIM", raising=False)
+    monkeypatch.delenv("ARLBOT_BUILD_DIR", raising=False)
+    monkeypatch.setenv(env_name, str(tmp_path / "missing"))
+    with pytest.raises(RuntimeError, match=env_name):
+        find_sim_binary()
 
 
 def free_port() -> int:

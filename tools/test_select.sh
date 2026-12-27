@@ -26,6 +26,8 @@ set -eu
 repo_root=$(cd "$(dirname "$0")/.." && pwd)
 cd "$repo_root"
 build_dir=${ARLBOT_BUILD_DIR:-build-tools}
+ARLBOT_BUILD_DIR=$build_dir
+export ARLBOT_BUILD_DIR
 # Tool resolution mirrors ci.sh policy (ADR-0027/0028): system cmake/ctest
 # stay on PATH (prepending .venv/bin would shadow them and trip the
 # toolchain-drift check in any ci.sh step invoked later, e.g. `quick`'s

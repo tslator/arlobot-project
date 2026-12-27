@@ -73,9 +73,12 @@ make test-times            # per-test timing baseline (ctest + pytest --duration
 
 Artifacts land in `build-tools/` (the container's CMake tree,
 `ARLBOT_BUILD_DIR`): `arlobot_sim` plus the fault-injection twin
-`arlobot_sim_fi`. Never share a CMake cache between the container tree and a
-host tree — one build dir per toolchain (ADR-0027 decision 2); `make
-build-clean` removes stale `build*` trees.
+`arlobot_sim_fi`. Simulator-backed host tests use the selected build tree
+rather than an older `build*` tree; a missing selected binary is an error.
+Direct pytest runs can override the simulator with `ARLOBOT_SIM`. Never share
+a CMake cache between the container tree and a host tree — one build dir per
+toolchain (ADR-0027 decision 2); `make build-clean` removes stale `build*`
+trees.
 
 ### 2. Run the sim and drive it with the `arlo` CLI
 

@@ -233,6 +233,8 @@ step_test() {
   fi
   "$ctest_bin" --test-dir "$build_dir" --output-on-failure
   pytest_bin=$(prefer_venv pytest)
+  ARLBOT_BUILD_DIR=$build_dir
+  export ARLBOT_BUILD_DIR
   "$pytest_bin" host/
   # P3b corpus self-check (bead workspace-vbx.4.2): replay every golden
   # vector in protocol/vectors/ through the generated Python codec and

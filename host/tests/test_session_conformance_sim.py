@@ -15,10 +15,10 @@ Drives the built ``arlobot_sim`` over TCP and asserts the five §2.2 cases
 Skips when the sim binary is not built (same policy as test_cli_e2e).
 
 The sim is a real single-client subprocess: its accept loop notices a
-dropped socket only on its next poll pass, and its 10 Hz STATUS stream
+dropped socket only on its next poll pass, and its 5 Hz STATUS stream
 lags under full-suite load, so every wall-clock window here is
 load-scaled (see :func:`load_timeouts.timeout_scale`, arlobot-87a).
-Scaling only ever *widens* waits — the §2.2 assertions are unchanged.
+Scaling widens observation windows, not the firmware's safety deadlines.
 """
 
 from __future__ import annotations
@@ -38,7 +38,7 @@ from test_cli_e2e import find_sim_binary, free_port
 SCALE = timeout_scale()
 
 INTER_SESSION_S = 0.25  # sim is single-client — let the previous socket drop
-STATUS_WAIT_S = 2.0  # STATUS streams at telem.status_hz (default 10 Hz)
+STATUS_WAIT_S = 2.0  # STATUS streams at a fixed 5 Hz
 
 KEY_PID_KP_L = 0x0100
 KEY_LIM_V_MAX = 0x0300
@@ -124,9 +124,8 @@ def wait_status_mode(
 ) -> None:
     """Block until a STATUS frame reports ``expect`` as the mode (§5.1).
 
-    The window is load-scaled: under contention the sim's STATUS stream
-    lags, and even the negative check in case (e) just observes PID for
-    *longer*, never shorter.
+    The window is load-scaled because the sim's STATUS stream can lag
+    under contention.
     """
     seen: list[int] = []
     deadline = time.monotonic() + timeout * SCALE
@@ -141,18 +140,6 @@ def wait_status_mode(
     raise AssertionError(
         f"no STATUS with mode {codec.Mode(expect).name} in {timeout}s; saw {names}"
     )
-
-
-def poll_until(
-    client: LinkClient, pred, timeout: float = 1.0, what: str = "frame"
-) -> codec.Frame:
-    """Poll frames until ``pred`` matches; return the match."""
-    deadline = time.monotonic() + timeout * SCALE
-    while time.monotonic() < deadline:
-        for frame in client.poll(0.05):
-            if pred(frame):
-                return frame
-    raise AssertionError(f"no matching {what} within {timeout}s")
 
 
 def ack_ref(frame: codec.Frame) -> tuple[int, int] | None:
@@ -257,15 +244,18 @@ def test_cfg_save_in_flight_acks_before_hello_ack(client: LinkClient) -> None:
 # --------------------------------------------------------------- (e) -----
 
 
-def test_major_mismatch_hello_has_no_effects(client: LinkClient) -> None:
+@pytest.mark.parametrize("delay_before_hello", [0.0, 3.0])
+def test_major_mismatch_hello_has_no_effects(
+    client: LinkClient, delay_before_hello: float
+) -> None:
     """§2.2(e): a HELLO rejected on major mismatch changes nothing."""
     assert set_mode(client, int(codec.Mode.PID)).ok
-    client.send_unacked(
-        int(codec.MsgId.CMD_VEL),
-        codec.cmd_vel_encode(codec.CmdVelFields(v_m_s=0.3, w_rad_s=0.1)),
-    )
     cfg_set(client, KEY_PID_KP_L, 7.5)
     wait_status_mode(client, int(codec.Mode.PID))
+    # PID has no command timeout until the first CMD_VEL. The active
+    # command case is covered with a controlled clock in test_app.c.
+    time.sleep(delay_before_hello)
+    hello_started = time.monotonic()
     bad_seq = client.send_unacked(
         int(codec.MsgId.HELLO),
         codec.hello_encode(
@@ -274,18 +264,35 @@ def test_major_mismatch_hello_has_no_effects(client: LinkClient) -> None:
             )
         ),
     )
-    nack = poll_until(
-        client,
-        lambda f: f.msg_id == int(codec.MsgId.NACK),
-        what="NACK(VERSION_MISMATCH)",
+    nack_seen = False
+    status = None
+    observed = []
+    deadline = time.monotonic() + STATUS_WAIT_S * SCALE
+    while status is None and time.monotonic() < deadline:
+        for frame in client.poll(0.05):
+            if not nack_seen and frame.msg_id == int(codec.MsgId.NACK):
+                n = codec.nack_decode(frame.body)
+                assert n.ref_id == int(codec.MsgId.HELLO)
+                assert n.ref_seq == bad_seq
+                assert n.err_code == int(codec.NackCode.VERSION_MISMATCH)
+                nack_seen = True
+            elif frame.msg_id == int(codec.MsgId.STATUS):
+                current = codec.status_decode(frame.body)
+                observed.append(f"STATUS after_nack={nack_seen}: {current}")
+                if nack_seen:
+                    status = current
+                    break
+            elif frame.msg_id == int(codec.MsgId.FAULT):
+                observed.append(f"FAULT: {codec.fault_decode(frame.body)}")
+    diagnostics = f"elapsed={time.monotonic() - hello_started:.3f}s, frames={observed}"
+    assert nack_seen, f"no NACK(VERSION_MISMATCH) for rejected HELLO; {diagnostics}"
+    assert status is not None, f"no STATUS after rejected HELLO; {diagnostics}"
+    assert status.mode == int(codec.Mode.PID), (
+        f"STATUS after rejected HELLO: mode={codec.Mode(status.mode).name}, "
+        f"flags={status.flags:#x}, cmd_age_ms={status.cmd_age_ms}, "
+        f"packet={status.packet_number}; {diagnostics}"
     )
-    n = codec.nack_decode(nack.body)
-    assert n.ref_id == int(codec.MsgId.HELLO)
-    assert n.ref_seq == bad_seq
-    assert n.err_code == int(codec.NackCode.VERSION_MISMATCH)
-    # None of the §2.2 effects: no forced IDLE, no config change, and the
-    # session is intact — a valid repeated HELLO still hands over.
-    wait_status_mode(client, int(codec.Mode.PID), timeout=0.5)
+    # No config change; the session remains intact.
     assert cfg_get(client, KEY_PID_KP_L) == pytest.approx(7.5)
     client.hello()
     assert set_mode(client, int(codec.Mode.IDLE)).ok
