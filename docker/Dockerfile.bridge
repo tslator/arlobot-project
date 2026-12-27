@@ -14,10 +14,12 @@
 #                                (the A7 runtime floor: the bridge smoke runs
 #                                under the image Python against the installed
 #                                dist)
-#   * `ros/arlobot_msgs`       — built with colcon into an overlay at
-#                                /opt/arlobot/install; the msgs live in the
-#                                image ONLY — the Python dist stays ROS-free
-#                                (plan §7.1, C14, D5/D11)
+#   * the `ros/` tree          — every package under ros/ is built with colcon
+#                                into an overlay at /opt/arlobot/install (this
+#                                closes design-doc D3's revisit trigger:
+#                                in-repo ROS 2 components are the consumers);
+#                                the msgs live in the image ONLY — the Python
+#                                dist stays ROS-free (plan §7.1, C14, D5/D11)
 #
 # Services source /opt/arlobot/install/setup.bash (which overlays
 # /opt/ros/humble) before running the bridge node or the smoke script;
@@ -45,13 +47,15 @@ RUN cmake -S repo/firmware -B firmware-build \
 # 2. The arlobot dist (bridge node, link client, `arlo` console).
 RUN python3 -m pip --no-cache-dir install ./repo/host
 
-# 3. arlobot_msgs (ament_cmake + rosidl) into the /opt/arlobot/install
-#    overlay, so `from arlobot_msgs.msg import Status` resolves after
-#    sourcing ARLBOT_SETUP. --base-paths (not --paths): repo/ros is a
+# 3. The whole ros/ tree (ament_cmake + rosidl packages such as
+#    arlobot_msgs) into the /opt/arlobot/install overlay, so
+#    `from arlobot_msgs.msg import Status` and any added ros/ package resolve
+#    after sourcing ARLBOT_SETUP. No --packages-select: every package under
+#    ros/ ships, not just the msgs. --base-paths (not --paths): repo/ros is a
 #    container directory that colcon must crawl recursively to *find* the
-#    package; --paths would treat the given directory itself as the package.
+#    packages; --paths would treat the given directory itself as the package.
 RUN . /opt/ros/humble/setup.sh \
- && colcon build --packages-select arlobot_msgs --base-paths repo/ros \
+ && colcon build --base-paths repo/ros \
       --build-base /opt/arlobot/msgs-build --install-base /opt/arlobot/install
 
 # Path to the ROS overlay to source before bridge/msgs work, e.g.
