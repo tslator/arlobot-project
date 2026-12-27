@@ -90,6 +90,9 @@ CTest uses its own parallel setting. Area and
 explicit pytest selections retain their existing execution mode. The normal
 `make test` CTest leg excludes sim smoke; `make ci` runs it in the separate
 sim step, while `make test-system` and sanitizer runs include it via CTest.
+Registered firmware CTest tests have a 60-second default timeout; sim smoke
+retains its 120-second CTest timeout. The separate `make sim` step does not
+run through CTest.
 
 Host pytest runs shuffle module order and tests within each module. Each run
 prints its `--random-order-seed`; reproduce a failure with the same selection,

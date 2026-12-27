@@ -330,6 +330,15 @@ target_link_libraries(test_nvm_boot PRIVATE arlobot_core unity)
 target_compile_options(test_nvm_boot PRIVATE -std=c11 -Wall -Wextra -Werror)
 add_test(NAME test_nvm_boot COMMAND test_nvm_boot)
 
+# Apply a default to every registered test without replacing explicit budgets.
+get_property(arlobot_tests DIRECTORY PROPERTY TESTS)
+foreach(test_name IN LISTS arlobot_tests)
+    get_property(has_timeout TEST ${test_name} PROPERTY TIMEOUT SET)
+    if(NOT has_timeout)
+        set_tests_properties(${test_name} PROPERTIES TIMEOUT 60)
+    endif()
+endforeach()
+
 # ---- CTest label axes (beads arlobot-rz4.2, arlobot-rz4.5) --------------------
 # Two orthogonal label axes for targeted runs:
 #   layer — `ctest -L unit` is the fast inner loop (in-process Unity binaries,

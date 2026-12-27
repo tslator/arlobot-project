@@ -1,5 +1,7 @@
 """Verify test-runner selections and build artifacts."""
 
+import json
+import math
 import os
 import shlex
 import subprocess
@@ -9,6 +11,32 @@ from pathlib import Path
 import pytest
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
+
+
+def test_firmware_ctest_timeouts() -> None:
+    build_dir = REPO_ROOT / os.environ.get("ARLBOT_BUILD_DIR", "build-tools")
+    result = subprocess.run(
+        ["ctest", "--test-dir", str(build_dir), "--show-only=json-v1"],
+        capture_output=True,
+        text=True,
+        check=True,
+        timeout=30,
+    )
+    tests = json.loads(result.stdout)["tests"]
+    assert tests
+    timeouts = {}
+    for test in tests:
+        timeout = next(
+            (prop["value"] for prop in test["properties"] if prop["name"] == "TIMEOUT"),
+            None,
+        )
+        assert (
+            isinstance(timeout, (int, float)) and math.isfinite(timeout) and timeout > 0
+        ), f'{test["name"]} has no finite positive CTest timeout: {timeout!r}'
+        timeouts[test["name"]] = timeout
+    assert timeouts["test_odom"] == 60
+    if "sim_smoke" in timeouts:
+        assert timeouts["sim_smoke"] == 120
 
 
 @pytest.mark.parametrize(
