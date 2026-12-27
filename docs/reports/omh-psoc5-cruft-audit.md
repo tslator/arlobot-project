@@ -3,7 +3,9 @@
 Status: **DONE** (audited and executed 2026-12-26). The Creator-gated work
 (no Windows/Creator in the agent environment, decision D11) was executed
 by the maintainer and landed as commit `972515f`; see §2 for evidence and
-the one open deviation (orphan `UART_IntClock` group in `.cydwr`).
+the one deviation (orphan `UART_IntClock` group in `.cydwr`) — since
+resolved: the maintainer removed it in the 2026-12-27 Creator session
+(commit `337a0d0`, `arlobot-0ck` closed), build successful.
 
 > **Amendment (2026-12-26, same day):** the maintainer confirmed — and this
 > report re-verified — that the USBUART class sources **cannot be suppressed**

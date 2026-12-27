@@ -14,6 +14,10 @@ follow-up bead tracks removing it via the Creator Clock List on the next
 session. This runbook remains the authoritative procedure for that
 follow-up and any re-run.
 
+> **Follow-up closed (2026-12-27, `arlobot-0ck`):** the maintainer's next
+> Creator session removed the orphan `UART_IntClock` clock group (commit
+> `337a0d0`); build successful. V2 is now fully satisfied.
+
 > **Superseded (2026-12-27, `arlobot-4uj`):** the boot translation unit
 > moved. `firmware.cydsn/main.c` was folded into `adapters/psoc_main.c`
 > and deleted; the `.cyprj` now references `..\adapters\psoc_main.c` and
