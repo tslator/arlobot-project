@@ -1,0 +1,46 @@
+/* psoc_main.c — PSoC 5LP boot translation unit (entry point).
+ *
+ * This is the composition root for the PSoC target, the twin of the sim's
+ * adapters/sim/main.c: it owns only machine glue, while the whole
+ * superloop policy lives in core/app.c (arlo_app_init / arlo_app_step /
+ * arlo_app_boot). F2 turns the stub loop below into the real boot table:
+ * bind the port adapters in this directory (motor PWM/relays, QuadDec
+ * encoders, SysTick time_ms, USBUART link, EEPROM nvm ops, WDT) in the
+ * safety §3 order, then drive the app contract (arlobot-4uj / arlobot-9r6).
+ *
+ * The file lives under adapters/ — a canonical source root — so every
+ * user source the Creator project compiles resolves inside
+ * firmware/core|ports|gen or this adapter directory; only Creator-
+ * managed files (TopDesign.cysch, firmware.cydwr, cyapicallbacks.h,
+ * Generated_Source/) stay in firmware.cydsn/. The linker requires one
+ * `main` symbol, not a file named main.c: firmware.cydsn/main.c was
+ * folded here and deleted (arlobot-4uj).
+ */
+#include "project.h"
+
+/* arlobot-a4r: startup timing sweep of arlo_sincos (DWT cycle counter).
+ * Set to 0 to restore the bare stub; see sincos_bench.h. */
+#define ARLO_SINCOS_BENCH 0
+
+#if ARLO_SINCOS_BENCH
+/* Plain include: ..\adapters is on the Creator include path. */
+#include "sincos_bench.h"
+#endif
+
+int main(void) {
+    CyGlobalIntEnable; /* Enable global interrupts. */
+
+    /* Place your initialization/startup code here (e.g. MyInst_Start()) */
+
+#if ARLO_SINCOS_BENCH
+    /* Readback: live-watch `arlo_bench` in the debugger; trust the fields
+     * only once arlo_bench.ready == 0xA4B7C0DE. */
+    arlo_sincos_bench();
+#endif
+
+    for (;;) {
+        /* Place your application code here. */
+    }
+}
+
+/* [] END OF FILE */

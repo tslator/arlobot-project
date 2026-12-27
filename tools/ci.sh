@@ -296,7 +296,7 @@ step_format() {
   # firmware/vendor/** is vendored third-party code — never format-gated (§2).
   # firmware/adapters/psoc5/firmware.cydsn/** is the PSoC Creator project
   # tree: Generated_Source/ and codegentemp/ are Creator codegen output and
-  # the surviving user files (main.c, cyapicallbacks.h) are edited on the
+  # the surviving user file (cyapicallbacks.h) is edited on the
   # Windows side, where Creator does not emit clang-format-clean code. The
   # whole tree is therefore excluded like vendor; the directory is kept
   # read-only in container trees to prevent drift from the Windows project.

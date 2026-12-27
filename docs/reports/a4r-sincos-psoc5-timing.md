@@ -20,7 +20,9 @@ int-convert costs on Cortex-M3 are not visible from host measurements.
 
 Harness: `firmware/adapters/psoc5/adapters/sincos_bench.c/.h`, invoked
 from the Creator stub `main.c` behind `ARLO_SINCOS_BENCH` before the
-superloop.
+superloop. *(Note 2026-12-27: the entry point moved — the bench toggle now
+lives in `adapters/psoc_main.c`; `firmware.cydsn/main.c` was folded into it
+and deleted, `arlobot-4uj`.)*
 
 - **Instrumentation:** Cortex-M3 DWT cycle counter (`CYCCNT`), enabled
   via `DEMCR.TRCENA` + `DWT_CTRL.CYCCNTENA`. Cycle-accurate, no external
@@ -127,7 +129,8 @@ The ADR has been amended to cite these numbers.
 1. Linux: sources under `firmware/core` + `firmware/gen` are referenced
    in place by `firmware.cydsn` (see `firmware/adapters/psoc5/README.md`).
 2. Windows/Creator: *Add Existing Item* → `adapters/sincos_bench.c` and
-   `sincos_bench.h` (one-time; `main.c` already wired), build, flash,
+   `sincos_bench.h` (one-time; the boot TU `adapters/psoc_main.c` already
+   wires the bench), build, flash,
    start a debug session, run to/inside the superloop, live-watch
    `arlo_bench`.
 3. Reachability re-check (host, no hardware):

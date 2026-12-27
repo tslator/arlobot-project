@@ -12,6 +12,15 @@ the one open deviation (orphan `UART_IntClock` group in `.cydwr`).
 > The class-file rows below were therefore re-classified from REMOVE to
 > ACCEPT-AS-ARTIFACT; the only component removal left is the SCB UART.
 
+> **Amendment (2026-12-27, `arlobot-4uj`):** the 2026-12-26 `psoc_main.c`
+> decision below is **superseded**: the boot translation unit now lives at
+> `adapters/psoc_main.c` (the original Option A) and `firmware.cydsn/main.c`
+> was folded into it and deleted. The two-`main()` trap is removed the other
+> way round — exactly one entry-point TU exists and no `main.c` remains in
+> the psoc5 tree. The `.cyprj` references `..\adapters\psoc_main.c` and
+> `..\adapters` is on the include path. §0 describes the pre-rewire state
+> and is kept as the audit record.
+
 Bead: `arlobot-omh`. Design basis: [mcu-firmware §4.1/§9](../design/mcu-firmware.md),
 [psoc5-adapter-mapping](../design/psoc5-adapter-mapping.md) (F2 = CDC UART,
 EEPROM nvm, PWM/encoder/timer, WDT/LVD adapters + boot table).
@@ -125,7 +134,7 @@ if it is still listed, then save (Creator re-stamps `.cydwr`).
   bind the `adapters/` port adapters, and drive
   `arlo_app_init`/`arlo_app_step` exactly like the sim's
   `adapters/sim/main.c` reference shell. This removes the future
-  two-`main()` trap.
+  two-`main()` trap. *(Superseded 2026-12-27 — see the amendment above.)*
 
 ## 4. Evidence
 

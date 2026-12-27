@@ -158,12 +158,11 @@ explicit user go-ahead.
 │   │   │   ├── wdt_thread.c          #   watchdog thread, same gating rule as PSoC
 │   │   │   └── faultinj.c            #   S1–S17 injection hooks (test builds)
 │   │   └── psoc5/
-│   │       ├── firmware.cydsn/       # PSoC Creator project (Creator is Windows-only)
-│   │       ├── src/                  # GENERATED: vendored core/ports/gen + psoc adapters (D2)
-│   │       ├── adapters/             # hand-written PSoC adapters (checked in here, synced by manifest)
-│   │       │   ├── link_cdc.c  ├── nvm_eeprom.c  ├── motor_hw.c  ├── encoder_hw.c
-│   │       │   ├── time_hw.c   └── fault_hw.c    # WDT/LVD/reset-cause/.noinit marker
-│   │       └── sync-manifest.json    # source→dest copy manifest
+│   │       ├── firmware.cydsn/       # PSoC Creator project (Windows-only); Creator-managed files only
+│   │       └── adapters/             # hand-written PSoC adapters (checked in here, referenced in place, C20)
+│   │           ├── psoc_main.c       #   boot translation unit (entry point)
+│   │           ├── link_cdc.c  ├── nvm_eeprom.c  ├── motor_hw.c  ├── encoder_hw.c
+│   │           ├── time_hw.c   └── fault_hw.c    # WDT/LVD/reset-cause/.noinit marker
 │   ├── vendor/
 │   │   ├── unity/                    # pinned (D7)
 │   │   └── cmock/                    # pinned (D7)
@@ -204,7 +203,6 @@ explicit user go-ahead.
 │
 ├── tools/
 │   ├── ci.sh                         # THE authoritative gate (D6)
-│   ├── sync_psoc_sources.py          # manifest copy + --check (D2)
 │   ├── check_codegen.py              # regenerate + git diff --exit-code (D10)
 │   └── format.sh                     # clang-format + ruff + black
 │
@@ -262,7 +260,7 @@ the `.cydsn` neighborhood was found false.)*
 - The Creator project references the canonical firmware trees **in place**: the
   `.cyprj` stores per-file relative references (`persistent="..\..\..\core\*.c"`-
   style paths into `firmware/core`, `firmware/gen`, and the hand-written adapters)
-  plus relative include directories `..\..\..\core;..\..\..\gen;..\..\..\ports`.
+  plus relative include directories `..\..\..\core;..\..\..\gen;..\..\..\ports;..\adapters`.
   Absolute per-machine paths appear only in the gitignored generated
   `elab_dependencies.txt` build cache, never in project configuration.
 - **No vendored `src/` tree and no sync tooling.** The manifest copy script and

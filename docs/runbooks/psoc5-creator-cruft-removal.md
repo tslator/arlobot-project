@@ -14,6 +14,14 @@ follow-up bead tracks removing it via the Creator Clock List on the next
 session. This runbook remains the authoritative procedure for that
 follow-up and any re-run.
 
+> **Superseded (2026-12-27, `arlobot-4uj`):** the boot translation unit
+> moved. `firmware.cydsn/main.c` was folded into `adapters/psoc_main.c`
+> and deleted; the `.cyprj` now references `..\adapters\psoc_main.c` and
+> `..\adapters` is on the include path. §6 and §7 below describe the
+> 2026-12-26 state and are kept as the executed-session record; on any
+> re-run the `ARLO_SINCOS_BENCH` toggle lives in `adapters/psoc_main.c`
+> and `psoc_main.c` is expected **present** (it is the entry point).
+
 ## Scope — what this session does and does not do
 
 **Does:**

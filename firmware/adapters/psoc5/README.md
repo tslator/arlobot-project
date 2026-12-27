@@ -14,21 +14,22 @@ was never built. See `arlobot-9r6` / ADR-0002 supersession for the re-derivation
 
 | Path              | Role                                                                                                                |
 | ----------------- | ------------------------------------------------------------------------------------------------------------------- |
-| `adapters/`       | Hand-written PSoC adapters (checked in, edited here). F2 adds CDC UART, EEPROM nvm, PWM/encoder/timer, WDT/LVD adapters here. |
-| `firmware.cydsn/` | PSoC Creator 4.x project. `main.c` here is the current entry-point stub; Creator regenerates project details when opened on Windows. |
+| `adapters/`       | Hand-written PSoC adapters (checked in, edited here). `psoc_main.c` is the boot translation unit (entry point). F2 adds CDC UART, EEPROM nvm, PWM/encoder/timer, WDT/LVD adapters here. |
+| `firmware.cydsn/` | PSoC Creator 4.x project. Contains only Creator-managed files: `TopDesign.cysch`, `firmware.cydwr`, the Creator user hook `cyapicallbacks.h`, and `Generated_Source/`. No user sources live here (`main.c` was folded into `adapters/psoc_main.c`, `arlobot-4uj`). |
 
 ## Source references (direct paths)
 
 The `.cyprj` lists user sources individually, with paths relative to
 `firmware.cydsn/`:
 
-- Sources: `..\..\..\core\*.c` (all of `firmware/core`) and
-  `..\..\..\gen\arlobot_codec.c`.
+- Sources: `..\..\..\core\*.c` (all of `firmware/core`),
+  `..\..\..\gen\arlobot_codec.c`, and `..\adapters\*.c` (`psoc_main.c`,
+  `sincos_bench.c`).
 - Headers (Solution Explorer visibility only; the compiler uses the include
   paths below): `firmware/core`, `firmware/gen`, and `firmware/ports` headers.
 - Include directories (C/C++ settings, GCC and ARM/RealView platforms, Debug
   and Release; IAR has no such key — its includes go through its command line):
-  `..\..\..\core;..\..\..\gen;..\..\..\ports`.
+  `..\..\..\core;..\..\..\gen;..\..\..\ports;..\adapters`.
 
 `ports/` must stay on the include path: the core sources include
 `encoder.h`, `fault.h`, `link.h`, `motor.h`, `nvm.h`, and `time.h` by bare
@@ -37,26 +38,29 @@ name.
 Two consequences to know:
 
 - **New source files need one Creator action.** A `.c` file added under
-  `firmware/core` on Linux is *not* picked up automatically; add it in Creator
-  via *Add Existing Item* (or extend the `.cyprj` entries) so it compiles.
-  Source-root auto-scan may replace this once Creator 4.4 semantics are
-  confirmed on Windows (`arlobot-9r6.1`).
-- **Exactly one `main`.** `firmware.cydsn/main.c` is the only entry point
-  in the project. F2 turns it into the real boot translation unit:
-  include `app.h` (it is on the include path), bind the port adapters
-  from `adapters/`, and drive `arlo_app_init`/`arlo_app_step` — the same
-  pattern as the sim's `adapters/sim/main.c` reference shell. The former
-  `adapters/psoc_main.c` placeholder (a sync-pipeline fossil) was
-  deleted 2026-12-26 so no second `main()` can be wired in by accident.
+  `firmware/core` on Linux is *not* picked up automatically — Creator 4.4
+  has no source-root auto-scan (confirmed on Windows, `arlobot-9r6.1`);
+  add it in Creator via *Add Existing Item* (or extend the `.cyprj`
+  entries) so it compiles.
+- **Exactly one `main`, in `adapters/psoc_main.c`.** The linker needs one
+  `main` symbol, not a file named `main.c`, so the entry point lives under
+  a canonical source root like every other user source. F2 turns it into
+  the real boot translation unit: include `app.h` (it is on the include
+  path), bind the port adapters in `adapters/`, and drive
+  `arlo_app_init`/`arlo_app_step` — the same pattern as the sim's
+  `adapters/sim/main.c` reference shell. `firmware.cydsn/main.c` was
+  folded into it and deleted (2026-12-27, `arlobot-4uj`); do not re-add a
+  `main.c` to the `.cydsn` — a second `main()` is a link error.
 
 ## Path rules
 
 Every source/include path in the project files must be relative and must
 resolve inside `firmware/core`, `firmware/ports`, `firmware/gen`, or this
-adapter directory — never an absolute or per-machine path. A CI gate that
-parses the `.cyprj` and cross-checks its source set against CMake
-`arlobot_core` is planned in `arlobot-9r6`; until it lands, keep the rule by
-inspection.
+adapter directory — never an absolute or per-machine path. The only user
+file permitted at the `.cydsn` root is the Creator-managed hook
+`cyapicallbacks.h`. A CI gate that parses the `.cyprj` and cross-checks
+its source set against CMake `arlobot_core` is planned in `arlobot-9r6`;
+until it lands, keep the rule by inspection.
 
 ## Workflow
 
