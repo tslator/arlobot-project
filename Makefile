@@ -5,7 +5,7 @@
 #
 # NOTE: recipe lines below must be indented with TABs, not spaces.
 
-.PHONY: ci container-ci build test test-ctest test-pytest test-unit test-integration test-system quick test-times valgrind plt-scan sanitize tsan codegen sim cal format docs build-clean toolchain-manifest image bridge shell help
+.PHONY: ci container-ci build test test-ctest test-pytest test-unit test-integration test-system test-area test-changed quick test-times valgrind plt-scan sanitize tsan codegen sim cal format docs build-clean toolchain-manifest image bridge shell help
 .DEFAULT_GOAL := ci
 
 ## ci: full §3.3 gate in the tools container (tools/make.sh)
@@ -43,6 +43,17 @@ test-integration:
 ## test-system: build + system layer only (tests that launch arlobot_sim / CLIs / Docker)
 test-system:
 	./tools/make.sh test-system
+
+## test-area: build + one functional area across C + Python (make test-area AREA=cal;
+## areas: protocol control nvm cal tune link bridge tui cli)
+test-area:
+	./tools/make.sh test-area $(AREA)
+
+## test-changed: build + tests mapped from the git diff (tracked edits vs HEAD
+## + untracked files) via the selector table in tools/test_select.sh; unmapped
+## paths fall back to the unit layer
+test-changed:
+	./tools/make.sh test-changed
 
 ## quick: build + unit layer + format — the fast subagent inner loop
 quick:

@@ -39,8 +39,20 @@ testpaths = ["tests"]
 # Layer markers applied by tests/conftest.py's LAYER_BY_FILE map (bead
 # arlobot-xif): unit = in-process fast loop, integration = loopback sockets /
 # pty / Textual pilot, system = launches arlobot_sim or repo tooling.
+# Area markers applied by tests/conftest.py's AREA_BY_FILE map (bead
+# arlobot-rz4.5): a second, orthogonal axis naming the functional area, so
+# `make test-area <area>` selects the same slice across ctest LABELS and here.
 markers = [
     "unit: in-process only — no sockets, PTYs, subprocesses, or wall-clock waits",
     "integration: loopback sockets, PTY pairs, or the Textual pilot",
     "system: launches a built binary as a subprocess (arlobot_sim, CLI, Docker)",
+    "protocol: wire protocol — framing, session, golden vectors",
+    "control: motion/control core — plant, PID, modectl, safety, watchdog",
+    "nvm: non-volatile storage — NVRAM blob, file adapter, boot classification",
+    "cal: calibration — table assembly, ladder, capture run, e2e",
+    "tune: tuning — config store, capture, fitting",
+    "link: host link stack — TCP/serial transports, framer, client session",
+    "bridge: ROS bridge — relay, reconnect, failsafe, ROS contract",
+    "tui: operator console — console core + Textual app",
+    "cli: CLI surface and repo tooling — arlo CLI, packaging, make.sh",
 ]

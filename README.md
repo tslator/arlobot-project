@@ -60,6 +60,12 @@ make quick                 # build + unit layer + format — the fast inner loop
 make test-unit             # ctest -L unit + pytest -m unit (~1 min after build)
 make test-integration      # loopback/pty/Textual subset
 make test-system           # the sim-subprocess e2e tests
+make test-area AREA=cal    # one functional area across C + Python
+                           # (protocol|control|nvm|cal|tune|link|bridge|tui|cli)
+make test-changed          # tests mapped from the git diff (tracked edits vs
+                           # HEAD + untracked files) via the selector table in
+                           # tools/test_select.sh; unmapped paths fall back to
+                           # the unit layer
 make test-ctest TEST=test_pid                       # ctest -R regex
 make test-pytest ARGS="host/tests/test_cal_ladder.py -k ladder"
 make test-times            # per-test timing baseline (ctest + pytest --durations)
@@ -119,7 +125,7 @@ see [docs/getting-started.md](docs/getting-started.md).
 All commands (`tools/make.sh` prints the same list):
 
 ```
-ci  build  test  test-unit  test-integration  test-system  quick  test-times
+ci  build  test  test-unit  test-integration  test-system  test-area  test-changed  quick  test-times
 test-ctest  test-pytest  valgrind  plt-scan  sanitize  codegen  sim
 cal  format  docs  build-clean  toolchain-manifest  image  bridge  shell
 ```

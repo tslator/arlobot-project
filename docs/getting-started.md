@@ -60,6 +60,9 @@ make ci            # the ONLY authoritative gate (tools/ci.sh, fail-fast steps b
 make test          # cmake -B build && cmake --build build && ctest --test-dir build
 make quick         # build + unit layer + format — fast inner loop for one change
 make test-unit     # ctest -L unit + pytest -m unit (also test-integration / test-system)
+make test-area AREA=cal  # one functional area across C + Python (ctest -L + pytest -m)
+make test-changed  # tests mapped from the git diff via the selector table in
+                   # tools/test_select.sh; unmapped paths fall back to the unit layer
 make test-ctest TEST=test_pid   # ctest -R subset; test-pytest ARGS="path -k expr"
 make codegen       # regenerate codec/vectors/reference from protocol/spec.yaml
 make sim           # build + run the Linux sim binary
@@ -68,7 +71,15 @@ make sim           # build + run the Linux sim binary
 Targeted runs (bead arlobot-rz4) tag every test with a layer — `unit`
 (in-process), `integration` (loopback sockets / pty / Textual pilot),
 `system` (launches `arlobot_sim` / CLIs / Docker) — via ctest `LABELS` and
-markers applied by `host/tests/conftest.py`. They are fast feedback, never a
+markers applied by `host/tests/conftest.py`. A second, orthogonal axis tags
+each test with one functional area — `protocol`, `control`, `nvm`, `cal`,
+`tune`, `link`, `bridge`, `tui`, `cli` — so `make test-area AREA=<name>`
+selects the same functional slice across both stacks (`ctest -L <name>` +
+`pytest -m <name>`). `make test-changed` builds on both axes: it maps the
+changed paths (`git diff --name-only HEAD` + untracked files) through the
+selector table in `tools/test_select.sh` and runs only the mapped tests,
+falling back to the unit layer whenever a path is unmapped or the diff is
+empty. They are fast feedback, never a
 substitute: "green" still means `make ci` green.
 
 `tools/ci.sh` steps, in order: codegen regen-diff → CMake build →

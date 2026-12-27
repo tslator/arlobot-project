@@ -20,6 +20,12 @@
 #   test-unit           build + unit layer only (ctest -L unit + pytest -m unit)
 #   test-integration    build + integration layer only
 #   test-system         build + system layer only (launches sim/CLI subprocesses)
+#   test-area <AREA>    build + one functional area across both stacks
+#                       (AREA: protocol|control|nvm|cal|tune|link|bridge|tui|cli)
+#   test-changed        build + tests mapped from the git diff (tracked edits
+#                       vs HEAD + untracked files) via the selector table in
+#                       tools/test_select.sh; unmapped paths fall back to the
+#                       unit layer
 #   quick               build + unit layer + format (subagent inner loop)
 #   test-times          full ctest + pytest --durations (timing baseline)
 #   valgrind            build + memcheck leg over the Unity test binaries
@@ -63,7 +69,7 @@ if [ -z "$cli" ]; then
 fi
 
 usage() {
-  printf 'usage: tools/make.sh [ci|build|test|test-ctest|test-pytest|test-unit|test-integration|test-system|quick|test-times|valgrind|plt-scan|sanitize|tsan|codegen|sim|cal|format|docs|build-clean|toolchain-manifest|image|bridge|shell]\n'
+  printf 'usage: tools/make.sh [ci|build|test|test-ctest|test-pytest|test-unit|test-integration|test-system|test-area <AREA>|test-changed|quick|test-times|valgrind|plt-scan|sanitize|tsan|codegen|sim|cal|format|docs|build-clean|toolchain-manifest|image|bridge|shell]\n'
   printf 'All gate commands run inside the tools container via tools/run.sh.\n'
 }
 
@@ -139,7 +145,7 @@ cmd=${1:-ci}
 # does not forward ARLBOT_SANITIZE_BUILD_DIR / ARLBOT_TSAN_BUILD_DIR into the
 # container).
 case "$cmd" in
-  ci|container-ci|build|test|valgrind|plt-scan|sim|cal|test-ctest|test-pytest|test-unit|test-integration|test-system|quick|test-times)
+  ci|container-ci|build|test|valgrind|plt-scan|sim|cal|test-ctest|test-pytest|test-unit|test-integration|test-system|test-area|test-changed|quick|test-times)
     guard_stale_cache "$ARLBOT_BUILD_DIR" ;;
   sanitize)
     guard_stale_cache "${ARLBOT_BUILD_DIR}-sanitize" ;;
@@ -156,6 +162,8 @@ case "$cmd" in
   test-unit)           select unit ;;
   test-integration)    select integration ;;
   test-system)         select system ;;
+  test-area)           select area "$@" ;;
+  test-changed)        select changed ;;
   quick)               select quick ;;
   test-times)          select times ;;
   valgrind)            gate build valgrind ;;

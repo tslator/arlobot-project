@@ -14,6 +14,8 @@
 #   tools/test_select.sh unit            # ctest -L unit + pytest -m unit
 #   tools/test_select.sh integration     # ctest -L integration + pytest -m integration
 #   tools/test_select.sh system          # ctest -L system + pytest -m system
+#   tools/test_select.sh area <AREA>     # ctest -L <AREA> + pytest -m <AREA> (functional axis)
+#   tools/test_select.sh changed         # git-diff-driven selection (selector table below)
 #   tools/test_select.sh quick           # unit subset + format leg
 #   tools/test_select.sh ctest [REGEX]   # ctest -R REGEX (default: all)
 #   tools/test_select.sh pytest [ARGS]   # pytest with the given args
@@ -68,6 +70,156 @@ case "$cmd" in
     ctest_label system
     "$pytest_bin" host/ -m system
     ;;
+  area)
+    # Functional-area axis (bead arlobot-rz4.5): same selection mechanism as
+    # the layers, but the label/marker names a functional area so one command
+    # spans the C and Python stacks. Validate the name so a typo fails loudly
+    # instead of silently selecting nothing.
+    area=${1:-}
+    case "$area" in
+      protocol|control|nvm|cal|tune|link|bridge|tui|cli) ;;
+      *)
+        echo "usage: tools/test_select.sh area <protocol|control|nvm|cal|tune|link|bridge|tui|cli>" >&2
+        exit 2
+        ;;
+    esac
+    ctest_label "$area"
+    "$pytest_bin" host/ -m "$area"
+    ;;
+  changed)
+    # Diff-driven selection (bead arlobot-rz4.6): map every changed path
+    # (tracked edits vs HEAD + untracked files) through the selector table
+    # below, run the selected tests in this one container entry, and fall
+    # back to the unit layer whenever anything is unmapped or the diff is
+    # empty, so nothing silently goes untested. git ships in the tools image
+    # (tools/Dockerfile); a missing git or a non-repo tree counts as an
+    # empty diff -> unit layer.
+    changed_paths=""
+    if command -v git >/dev/null 2>&1 && git rev-parse --git-dir >/dev/null 2>&1; then
+      changed_paths=$( { git diff --name-only HEAD; git ls-files --others --exclude-standard; } 2>/dev/null | sort -u )
+    fi
+
+    # Selector accumulators (newline-separated; deduped before running).
+    ctest_names="" areas="" pytest_files="" unmapped=0
+    add_ctest() {
+      for n in "$@"; do ctest_names="$ctest_names
+$n"; done
+    }
+    add_area() {
+      for n in "$@"; do areas="$areas
+$n"; done
+    }
+    add_pytest() {
+      for n in "$@"; do pytest_files="$pytest_files
+$n"; done
+    }
+
+    # ---- selector table: changed path -> test selector ---------------------
+    # The documented mapping (AC): one glob per line, sorted, reason in the
+    # trailing comment. Firmware source files that map 1:1 to a Unity binary
+    # select it by name (ctest -R); shared firmware areas and host packages
+    # select the functional-area axis (ctest -L + pytest -m, bead
+    # arlobot-rz4.5); a test file selects itself. Anything not matched here
+    # is UNMAPPED and forces the unit-layer fallback.
+    while IFS= read -r p; do
+      [ -n "$p" ] || continue
+      case "$p" in
+        firmware/adapters/sim/faultinj.[ch]) add_ctest test_faultinj ;;                # sim fault-injection hooks
+        firmware/adapters/sim/main.[ch]) add_ctest sim_smoke ;;                        # sim CLI/link entry (system smoke)
+        firmware/adapters/sim/nvm_file.[ch]) add_ctest test_nvm_file test_nvram ;;     # sim file-NVRAM adapter
+        firmware/adapters/sim/plant.[ch]) add_ctest test_plant test_faultinj ;;        # sim motor plant
+        firmware/adapters/sim/wdt.[ch]) add_ctest test_wdt test_wdt_seam ;;            # sim WDT monitor (both builds)
+        firmware/core/app.[ch]) add_ctest test_app ;;                                  # superloop policy
+        firmware/core/caltab.[ch]) add_ctest test_caltab ;;                            # cal table module
+        firmware/core/config.[ch]) add_ctest test_config ;;                            # runtime config store
+        firmware/core/dbc.h) add_ctest test_dbc test_dbc_disabled ;;                   # design-by-contract header
+        firmware/core/framing.[ch]) add_ctest test_framing ;;                          # framing reader
+        firmware/core/modectl.[ch]) add_ctest test_modectl ;;                          # mode FSM + estop latch
+        firmware/core/nvmcore.[ch]) add_ctest test_nvram test_nvm_boot ;;              # NVRAM blob core
+        firmware/core/odom.[ch]) add_ctest test_odom ;;                                # odometry + arlo_sincos
+        firmware/core/pid.[ch]) add_ctest test_pid ;;                                  # PID + accel limiter
+        firmware/core/safety.[ch]) add_ctest test_safety ;;                            # safety monitor
+        firmware/core/session.[ch]) add_ctest test_session ;;                          # session state machine
+        firmware/gen/*) add_ctest test_vectors ;;                                      # generated protocol codec
+        firmware/test/sim_smoke.py) add_ctest sim_smoke ;;                             # sim loopback smoke
+        firmware/test/test_cal_ci_acceptance.py) add_area cal ;;                       # cal-capture acceptance
+        firmware/test/test_fi_stall_pin.py) add_ctest fi_stall_pin ;;                  # plant-stall fault pin
+        firmware/test/test_port_mocks.py) add_area control ;;                          # port-mock guard
+        firmware/test/test_wdt.c) add_ctest test_wdt test_wdt_seam ;;                   # one source, two binaries
+        firmware/test/test_*.c) add_ctest "$(basename "$p" .c)" ;;                     # Unity suite -> its own binary
+        host/src/arlobot/bridge/*) add_area bridge ;;                                  # ROS bridge package
+        host/src/arlobot/cal/*) add_area cal ;;                                        # calibration package
+        host/src/arlobot/cli/*) add_area cli ;;                                        # arlo CLI package
+        host/src/arlobot/console/*) add_area tui ;;                                    # console core behind the TUI
+        host/src/arlobot/gen/*) add_area protocol ;;                                   # generated Python codec
+        host/src/arlobot/link/*) add_area link ;;                                      # serial/TCP link package
+        host/src/arlobot/tui/*) add_area tui ;;                                        # Textual TUI package
+        host/src/arlobot/tune/*) add_area tune ;;                                      # tuning package
+        host/tests/test_*.py) add_pytest "$p" ;;                                       # a test file guards itself
+        protocol/*) add_ctest test_vectors ;;                                          # spec/codegen/golden vectors
+        *) unmapped=1 ;;
+      esac
+    done <<PATHS
+$changed_paths
+PATHS
+
+    # Dedupe the collected selectors (sort -u over the newline lists).
+    names_sel=$(printf '%s\n' "$ctest_names" | sed '/^$/d' | sort -u)
+    areas_sel=$(printf '%s\n' "$areas" | sed '/^$/d' | sort -u)
+    files_sel=$(printf '%s\n' "$pytest_files" | sed '/^$/d' | sort -u)
+
+    # Report the computed selection before running it (transparency: the
+    # reader can see what was mapped and what forced the fallback).
+    echo "test-changed: changed paths:"
+    if [ -n "$changed_paths" ]; then
+      printf '%s\n' "$changed_paths" | sed 's/^/  /'
+    else
+      echo "  (none)"
+    fi
+    show_sel() { # $1 label, $2 newline-list
+      if [ -n "$2" ]; then
+        printf '  %s: %s\n' "$1" "$(printf '%s' "$2" | tr '\n' ' ')"
+      fi
+    }
+    echo "test-changed: mapped selection:"
+    show_sel "ctest -R" "$names_sel"
+    show_sel "areas (ctest -L + pytest -m)" "$areas_sel"
+    show_sel "pytest files" "$files_sel"
+    if [ "$unmapped" -eq 1 ]; then
+      echo "  unmapped path present -> unit-layer fallback will also run"
+    fi
+
+    for a in $areas_sel; do
+      ctest_label "$a"
+      "$pytest_bin" host/ -m "$a"
+    done
+    if [ -n "$names_sel" ]; then
+      re=""
+      for n in $names_sel; do
+        if [ -n "$re" ]; then re="$re|$n"; else re="$n"; fi
+      done
+      rc=0
+      ctest --test-dir "$build_dir" -R "^($re)\$" --output-on-failure || rc=$?
+      if [ "$rc" -eq 8 ]; then
+        printf '  (no ctest tests matched the selected names)\n'
+      elif [ "$rc" -ne 0 ]; then
+        exit "$rc"
+      fi
+    fi
+    if [ -n "$files_sel" ]; then
+      # Reuse the positional params to hold the file list (test paths are
+      # repo-controlled and whitespace-free by convention).
+      set --
+      for f in $files_sel; do set -- "$@" "$f"; done
+      "$pytest_bin" "$@"
+    fi
+    if [ "$unmapped" -eq 1 ] || \
+       { [ -z "$names_sel" ] && [ -z "$areas_sel" ] && [ -z "$files_sel" ]; }; then
+      echo "test-changed: running unit layer (unmapped path or empty selection)"
+      ctest_label unit
+      "$pytest_bin" host/ -m unit
+    fi
+    ;;
   quick)
     # Subagent inner loop: unit layers + the format leg (fast, catches the
     # most common review nits). Sanitizer/valgrind legs stay gate-only.
@@ -93,7 +245,7 @@ case "$cmd" in
     "$pytest_bin" host/ --durations=20 -q
     ;;
   *)
-    echo "usage: tools/test_select.sh [unit|integration|system|quick|ctest [REGEX]|pytest [ARGS]|times]" >&2
+    echo "usage: tools/test_select.sh [unit|integration|system|area <AREA>|changed|quick|ctest [REGEX]|pytest [ARGS]|times]" >&2
     exit 2
     ;;
 esac

@@ -1,5 +1,5 @@
-"""conftest.py — layer taxonomy for the host test suite (beads arlobot-xif,
-arlobot-rz4.2).
+"""conftest.py — layer + area taxonomy for the host test suite (beads
+arlobot-xif, arlobot-rz4.2, arlobot-rz4.5).
 
 Every test file is tagged with exactly one layer marker so targeted subsets
 can run without the full gate:
@@ -13,7 +13,12 @@ can run without the full gate:
                     the ``arlo``/``arlo-tui`` CLIs, repo tooling, or Docker
                     (``make test-system``).
 
-The map below is the single source of truth: a new test file that is not
+A second, orthogonal axis tags every file with exactly one functional
+*area* (``protocol`` / ``control`` / ``nvm`` / ``cal`` / ``tune`` / ``link``
+/ ``bridge`` / ``tui`` / ``cli``) so ``make test-area cal`` selects the same
+functional slice across the C and Python stacks (arlobot-rz4.5).
+
+The maps below are the single source of truth: a new test file that is not
 listed fails collection, so the taxonomy cannot silently drift. Selection
 entry points live in tools/make.sh; the full gate (ci.sh step_test) runs
 unfiltered, so markers never change what ``make ci`` executes.
@@ -66,6 +71,53 @@ LAYER_BY_FILE: dict[str, str] = {
     "test_vectors": "unit",
 }
 
+# File stem (no .py) -> functional area (bead arlobot-rz4.5). Orthogonal to
+# the layer axis: every file gets exactly one area, and the two axes combine
+# (e.g. ``pytest -m cal`` vs ``pytest -m "cal and system"``). Keep one line
+# per file; sorted for diffability. Judgment calls (noted in the bead):
+# console_* files test the framework-agnostic console core behind the Textual
+# TUI -> tui; test_packaging_tui_extra guards the [tui] extra -> tui; the
+# packaging/make.sh harness files (test_smoke, test_cli, test_make_sh_stale_cache)
+# are CLI-surface tooling -> cli; test_psoc_source_roots guards the firmware
+# project trees -> control.
+AREA_BY_FILE: dict[str, str] = {
+    "test_bridge_failsafe": "bridge",
+    "test_bridge_flock": "bridge",
+    "test_bridge_reconnect": "bridge",
+    "test_bridge_relay": "bridge",
+    "test_bridge_ros_contract": "bridge",
+    "test_bridge_ros_docker": "bridge",
+    "test_bridge_sim": "bridge",
+    "test_cal_assembly": "cal",
+    "test_cal_e2e_sim": "cal",
+    "test_cal_ladder": "cal",
+    "test_cal_run": "cal",
+    "test_cli": "cli",
+    "test_cli_e2e": "cli",
+    "test_console_pose": "tui",
+    "test_console_session": "tui",
+    "test_console_verbs": "tui",
+    "test_link_framing": "link",
+    "test_link_serial": "link",
+    "test_link_session": "link",
+    "test_link_tcp": "link",
+    "test_link_vectors": "link",
+    "test_make_sh_stale_cache": "cli",
+    "test_packaging_tui_extra": "tui",
+    "test_psoc_source_roots": "control",
+    "test_session_conformance_sim": "protocol",
+    "test_smoke": "cli",
+    "test_tui_app": "tui",
+    "test_tui_keys": "tui",
+    "test_tui_repl": "tui",
+    "test_tui_teleop": "tui",
+    "test_tui_topdown": "tui",
+    "test_tune_capture_fake": "tune",
+    "test_tune_e2e_sim": "tune",
+    "test_tune_fit": "tune",
+    "test_vectors": "protocol",
+}
+
 # Substrings that mark a skip as an infrastructure gap rather than a
 # deliberate conditional skip (skipif reasons in the sim/ROS modules).
 _INFRA_SKIP_MARKERS = ("not built", "docker", "ros")
@@ -74,21 +126,36 @@ _INFRA_SKIP_MARKERS = ("not built", "docker", "ros")
 def pytest_collection_modifyitems(
     config: pytest.Config, items: list[pytest.Item]
 ) -> None:
-    """Tag every collected item with its file's layer marker; fail loudly on
-    test files missing from LAYER_BY_FILE so new files get classified."""
-    untagged: set[str] = set()
+    """Tag every collected item with its file's layer and area markers; fail
+    loudly on test files missing from either map so new files get classified
+    on both axes."""
+    untagged_layer: set[str] = set()
+    untagged_area: set[str] = set()
     for item in items:
         stem = item.path.stem
         layer = LAYER_BY_FILE.get(stem)
         if layer is None:
-            untagged.add(stem)
-            continue
-        item.add_marker(getattr(pytest.mark, layer))
-    if untagged:
+            untagged_layer.add(stem)
+        else:
+            item.add_marker(getattr(pytest.mark, layer))
+        area = AREA_BY_FILE.get(stem)
+        if area is None:
+            untagged_area.add(stem)
+        else:
+            item.add_marker(getattr(pytest.mark, area))
+    if untagged_layer:
         pytest.exit(
             "conftest.py LAYER_BY_FILE is missing entries for: "
-            + ", ".join(sorted(untagged))
+            + ", ".join(sorted(untagged_layer))
             + " — add each file with its layer (unit|integration|system)",
+            returncode=1,
+        )
+    if untagged_area:
+        pytest.exit(
+            "conftest.py AREA_BY_FILE is missing entries for: "
+            + ", ".join(sorted(untagged_area))
+            + " — add each file with its area (protocol|control|nvm|cal|tune"
+            "|link|bridge|tui|cli)",
             returncode=1,
         )
 
