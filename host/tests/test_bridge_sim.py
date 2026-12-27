@@ -366,5 +366,6 @@ class TestTimeoutScaleGuard:
 
     def test_scale_rejects_non_numeric_env(self, monkeypatch) -> None:
         monkeypatch.setenv(_SCALE_ENV, "lots")
-        with pytest.raises(ValueError):
+        pattern = "^ARLOBOT_TEST_TIMEOUT_SCALE must be a number, got 'lots'$"
+        with pytest.raises(ValueError, match=pattern):
             timeout_scale()

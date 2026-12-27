@@ -434,6 +434,22 @@ def test_bad_input_prints_one_error_line_and_never_crashes():
     asyncio.run(_bad_input_prints_one_error_line_and_never_crashes())
 
 
+def test_unexpected_runtime_error_is_not_reported_as_disconnected(monkeypatch):
+    async def run():
+        setup = Setup(auto_connect=False)
+        async with setup.app.run_test():
+            pane = setup.app.query_one(ReplPane)
+
+            def fail(_command):
+                raise RuntimeError("unexpected dispatch failure")
+
+            monkeypatch.setattr(pane, "_dispatch", fail)
+            with pytest.raises(RuntimeError, match="^unexpected dispatch failure$"):
+                pane.submit_command("ping")
+
+    asyncio.run(run())
+
+
 # -- history + Tab completion ---------------------------------------------------------
 
 

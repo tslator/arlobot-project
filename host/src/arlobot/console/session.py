@@ -54,6 +54,10 @@ from .telemetry import TelemetryStore, is_telemetry
 DEFAULT_POLL_TIMEOUT_S = 0.02
 
 
+class ConsoleNotConnectedError(RuntimeError):
+    """A console command was submitted without an established session."""
+
+
 @dataclass(frozen=True)
 class _Command:
     """One queued request as the reader thread sees it."""
@@ -302,7 +306,7 @@ class ConsoleSession:
 
     def _require_client(self) -> None:
         if self._client is None:
-            raise RuntimeError("ConsoleSession is not connected")
+            raise ConsoleNotConnectedError("ConsoleSession is not connected")
 
     def _close_transport(self) -> None:
         with self._close_lock:

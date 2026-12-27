@@ -47,14 +47,14 @@ def test_timing_scaled_floor():
 def test_median_odd_even():
     assert median([3, 1, 2]) == 2
     assert median([4, 1, 3, 2]) == 2.5
-    with pytest.raises(ValueError):
+    with pytest.raises(ValueError, match="^median of empty sample list$"):
         median([])
 
 
 def test_stddev_population():
     assert stddev([2, 2, 2]) == 0
     assert stddev([1, 3]) == pytest.approx(1.0)
-    with pytest.raises(ValueError):
+    with pytest.raises(ValueError, match="^stddev of empty sample list$"):
         stddev([])
 
 

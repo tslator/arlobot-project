@@ -53,7 +53,7 @@ from arlobot.cli.format import (
     pong_line,
     set_mode_accepted,
 )
-from arlobot.console import ConsoleSession
+from arlobot.console import ConsoleNotConnectedError, ConsoleSession
 from arlobot.gen import codec
 from arlobot.link import CommandResult
 
@@ -307,7 +307,7 @@ class ReplPane(Vertical):
             self._dispatch(command)
         except CommandError as exc:
             self.write_line(f"error: {exc}")
-        except RuntimeError:
+        except ConsoleNotConnectedError:
             # ConsoleSession._require_client: the link is not up yet.
             self.write_line("error: not connected")
 

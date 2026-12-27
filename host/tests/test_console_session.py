@@ -25,6 +25,7 @@ import pytest
 from arlobot.console import (
     ConsoleEvent,
     ConsoleEventKind,
+    ConsoleNotConnectedError,
     ConsoleSession,
     TelemetryStore,
 )
@@ -160,7 +161,9 @@ class TestHelloLifecycle:
         clock = FakeClock()
         transport = FakeTransport(script=[hello_ack_bytes(major=1)])
         session, recorder = make_session(transport, clock)
-        with pytest.raises(VersionMismatchError):
+        with pytest.raises(
+            VersionMismatchError, match=r"^peer protocol major 1 refused \(host is 0\)$"
+        ):
             session.connect()
         assert transport.closed  # nothing left open
         assert not session.connected
@@ -193,11 +196,18 @@ class TestHelloLifecycle:
     def test_commands_require_connection(self) -> None:
         clock = FakeClock()
         session, _recorder = make_session(FakeTransport(), clock)
-        with pytest.raises(RuntimeError):
+        with pytest.raises(
+            ConsoleNotConnectedError, match="^ConsoleSession is not connected$"
+        ) as exc_info:
             session.submit(int(codec.MsgId.CFG_SAVE))
-        with pytest.raises(RuntimeError):
+        assert isinstance(exc_info.value, RuntimeError)
+        with pytest.raises(
+            ConsoleNotConnectedError, match="^ConsoleSession is not connected$"
+        ):
             session.send_estop()
-        with pytest.raises(RuntimeError):
+        with pytest.raises(
+            ConsoleNotConnectedError, match="^ConsoleSession is not connected$"
+        ):
             session.send_cmd_vel(0.1, 0.0)
 
 

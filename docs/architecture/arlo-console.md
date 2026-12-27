@@ -25,7 +25,9 @@ from Textual. `ConsoleSession` (`session.py`) owns the transport and the
 `LinkClient`: `connect()` runs the HELLO gate, one reader thread pumps
 `client.poll()` into the `TelemetryStore`, commands serialize through a
 FIFO (window-1), `ESTOP` preempts via a priority slot, and `CMD_VEL` uses a
-latest-value drop-intermediate slot. The verbs in `console/verbs.py` are
+latest-value drop-intermediate slot. Commands submitted without a session
+raise `ConsoleNotConnectedError`, a `RuntimeError` subclass. The verbs in
+`console/verbs.py` are
 **data-returning** (`StatusResult`, `ModeResult`, `CmdResult`, …) — no
 printing, no UI types. `PoseEstimator` (`pose.py`) is part of this layer
 (see [the DR caveat](#dr-estimate-caveat) below).
