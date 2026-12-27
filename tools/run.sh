@@ -33,8 +33,9 @@
 #   ARLBOT_MOUNT_LABEL    bind-mount label   (default ":z")
 #   ARLBOT_PTRACE         1 → --cap-add SYS_PTRACE
 #
-# ARLBOT_BUILD_DIR and ARLBOT_TOOL_PREFERENCE (tools/ci.sh switches) are
-# forwarded into the container when set in the environment.
+# ARLBOT_BUILD_DIR, ARLBOT_TOOL_PREFERENCE, ARLBOT_BUILD_JOBS, and
+# ARLBOT_TEST_JOBS (tools/ci.sh switches) are forwarded into the container
+# when set in the environment.
 #
 # Known limitation (bead arlobot-n2x): under the opencode-container socket
 # docker shim, commands that fork/vfork inside the container fail —
@@ -120,5 +121,7 @@ exec "$cli" run --rm \
   -e HOME=/tmp \
   -e ARLBOT_BUILD_DIR \
   -e ARLBOT_TOOL_PREFERENCE \
+  -e ARLBOT_BUILD_JOBS \
+  -e ARLBOT_TEST_JOBS \
   $ttyopt $ptraceopt \
   "$image" "$@"

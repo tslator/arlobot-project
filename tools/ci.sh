@@ -74,7 +74,9 @@
 # Step names: codegen build test sim cal format docker valgrind sanitize beads-lint (default) + plt-scan tsan (opt-in)
 # Environment: ARLBOT_BUILD_DIR, ARLBOT_TOOL_PREFERENCE (see policy above),
 #   ARLBOT_SANITIZE_BUILD_DIR (default "${ARLBOT_BUILD_DIR}-sanitize"),
-#   ARLBOT_TSAN_BUILD_DIR (default "${ARLBOT_BUILD_DIR}-tsan").
+#   ARLBOT_TSAN_BUILD_DIR (default "${ARLBOT_BUILD_DIR}-tsan"),
+#   ARLBOT_BUILD_JOBS (default: container-visible CPUs),
+#   ARLBOT_TEST_JOBS (default: container-visible CPUs).
 set -eu
 (set -o pipefail) 2>/dev/null && set -o pipefail  # bash/zsh/new dash only
 
@@ -90,6 +92,30 @@ case "$tool_pref" in
     exit 2
     ;;
 esac
+
+resolve_jobs() {
+    name=$1
+    value=$2
+    if [ -z "$value" ]; then
+      if command -v nproc >/dev/null 2>&1; then
+        value=$(nproc)
+      elif command -v getconf >/dev/null 2>&1; then
+        value=$(getconf _NPROCESSORS_ONLN)
+      else
+        value=1
+      fi
+    fi
+    case "$value" in
+      ''|*[!0-9]*|0)
+        printf 'ERROR: %s="%s" must be a positive integer\n' "$name" "$value" >&2
+        exit 2
+        ;;
+    esac
+    printf '%s\n' "$value"
+}
+
+build_jobs=$(resolve_jobs ARLBOT_BUILD_JOBS "${ARLBOT_BUILD_JOBS:-}")
+test_jobs=$(resolve_jobs ARLBOT_TEST_JOBS "${ARLBOT_TEST_JOBS:-}")
 
 ALL_STEPS="codegen build test sim cal format docker valgrind sanitize beads-lint"
 # Opt-in steps: valid when named explicitly (tools/ci.sh build plt-scan),
@@ -184,10 +210,10 @@ step_build() {
   # cmake binary is in use (ADR-0027 design §4: pinned cmake + real
   # compilers is a valid combination).
   cmake_bin=$(prefer_system cmake)
-  echo "  cmake: $("$cmake_bin" --version | head -1) ($cmake_bin); build dir: $build_dir"
+  echo "  cmake: $("$cmake_bin" --version | head -1) ($cmake_bin); build dir: $build_dir; build jobs: $build_jobs"
   cmake_recipe
   PATH="$repo_root/.venv/bin:$PATH" "$cmake_bin" -B "$build_dir" $cmake_gen -S firmware $cmake_comp $cmake_launcher
-  "$cmake_bin" --build "$build_dir"
+  "$cmake_bin" --build "$build_dir" --parallel "$build_jobs"
 }
 
 # Resolve the CMake configure recipe for the current environment into
@@ -227,11 +253,12 @@ step_test() {
   # ctest moved here from step_build (bead arlobot-bkz) so the build step is
   # purely configure + compile; the order (ctest before pytest) is unchanged.
   ctest_bin=$(prefer_system ctest)
+  echo "  ctest jobs: $test_jobs"
   if [ ! -f "$build_dir/CMakeCache.txt" ]; then
     echo "ERROR: $build_dir is not configured — run the build step first (tools/ci.sh build)" >&2
     exit 1
   fi
-  "$ctest_bin" --test-dir "$build_dir" --output-on-failure
+  "$ctest_bin" --test-dir "$build_dir" --parallel "$test_jobs" --output-on-failure
   pytest_bin=$(prefer_venv pytest)
   ARLBOT_BUILD_DIR=$build_dir
   export ARLBOT_BUILD_DIR
@@ -420,10 +447,10 @@ step_sanitize() {
     PATH="$repo_root/.venv/bin:$PATH" "$cmake_bin" -B "$san_dir" $cmake_gen -S firmware $cmake_comp $cmake_launcher \
       -DCMAKE_C_FLAGS="$san_flags" -DCMAKE_EXE_LINKER_FLAGS="$san_flags"
   fi
-  "$cmake_bin" --build "$san_dir"
+  "$cmake_bin" --build "$san_dir" --parallel "$build_jobs"
   ASAN_OPTIONS=detect_leaks=0 \
   UBSAN_OPTIONS=print_stacktrace=1:halt_on_error=1 \
-    "$ctest_bin" --test-dir "$san_dir" --output-on-failure
+    "$ctest_bin" --test-dir "$san_dir" --parallel "$test_jobs" --output-on-failure
 }
 
 step_tsan() {
@@ -544,9 +571,9 @@ EOF
     PATH="$repo_root/.venv/bin:$PATH" "$cmake_bin" -B "$tsan_dir" $cmake_gen -S firmware $cmake_comp $cmake_launcher \
       -DCMAKE_C_FLAGS="$tsan_flags" -DCMAKE_EXE_LINKER_FLAGS="$tsan_flags"
   fi
-  "$cmake_bin" --build "$tsan_dir"
+  "$cmake_bin" --build "$tsan_dir" --parallel "$build_jobs"
   TSAN_OPTIONS=halt_on_error=1 \
-    "$ctest_bin" --test-dir "$tsan_dir" --output-on-failure
+    "$ctest_bin" --test-dir "$tsan_dir" --parallel "$test_jobs" --output-on-failure
   # pry.6: sanitizer-aware smoke runner. ctest above still discards the
   # sim's stdout/stderr (sim_smoke uses DEVNULL), so this re-runs S5 with
   # captured output and asserts HELLO_ACK startup/completion, the full

@@ -28,6 +28,25 @@ cd "$repo_root"
 build_dir=${ARLBOT_BUILD_DIR:-build-tools}
 ARLBOT_BUILD_DIR=$build_dir
 export ARLBOT_BUILD_DIR
+
+test_jobs=${ARLBOT_TEST_JOBS:-}
+if [ -z "$test_jobs" ]; then
+  if command -v nproc >/dev/null 2>&1; then
+    test_jobs=$(nproc)
+  elif command -v getconf >/dev/null 2>&1; then
+    test_jobs=$(getconf _NPROCESSORS_ONLN)
+  else
+    test_jobs=1
+  fi
+fi
+case "$test_jobs" in
+  ''|*[!0-9]*|0)
+    printf 'ERROR: ARLBOT_TEST_JOBS="%s" must be a positive integer\n' "$test_jobs" >&2
+    exit 2
+    ;;
+esac
+echo "ctest jobs: $test_jobs"
+
 # Tool resolution mirrors ci.sh policy (ADR-0027/0028): system cmake/ctest
 # stay on PATH (prepending .venv/bin would shadow them and trip the
 # toolchain-drift check in any ci.sh step invoked later, e.g. `quick`'s
@@ -48,7 +67,7 @@ fi
 ctest_label() {
   label=$1
   rc=0
-  ctest --test-dir "$build_dir" -L "$label" --output-on-failure || rc=$?
+  ctest --test-dir "$build_dir" -L "$label" --parallel "$test_jobs" --output-on-failure || rc=$?
   if [ "$rc" -eq 8 ]; then
     printf '  (no ctest tests labeled "%s")\n' "$label"
   elif [ "$rc" -ne 0 ]; then
@@ -201,7 +220,7 @@ PATHS
         if [ -n "$re" ]; then re="$re|$n"; else re="$n"; fi
       done
       rc=0
-      ctest --test-dir "$build_dir" -R "^($re)\$" --output-on-failure || rc=$?
+      ctest --test-dir "$build_dir" -R "^($re)\$" --parallel "$test_jobs" --output-on-failure || rc=$?
       if [ "$rc" -eq 8 ]; then
         printf '  (no ctest tests matched the selected names)\n'
       elif [ "$rc" -ne 0 ]; then
@@ -231,9 +250,9 @@ PATHS
     ;;
   ctest)
     if [ $# -gt 0 ]; then
-      ctest --test-dir "$build_dir" -R "$1" --output-on-failure
+      ctest --test-dir "$build_dir" -R "$1" --parallel "$test_jobs" --output-on-failure
     else
-      ctest --test-dir "$build_dir" --output-on-failure
+      ctest --test-dir "$build_dir" --parallel "$test_jobs" --output-on-failure
     fi
     ;;
   pytest)
@@ -243,7 +262,7 @@ PATHS
     # Baseline for the 30-50 min gate tax (bead arlobot-rz4.1): per-test ctest
     # times (printed per test, persisted in Testing/*/Test.xml) plus the
     # slowest pytest tests.
-    ctest --test-dir "$build_dir" --output-on-failure
+    ctest --test-dir "$build_dir" --parallel "$test_jobs" --output-on-failure
     "$pytest_bin" host/ --durations=20 -q
     ;;
   *)
