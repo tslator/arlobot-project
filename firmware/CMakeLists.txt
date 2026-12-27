@@ -137,6 +137,17 @@ target_link_libraries(test_wdt PRIVATE unity pthread)
 target_compile_options(test_wdt PRIVATE -std=c11 -Wall -Wextra -Werror)
 add_test(NAME test_wdt COMMAND test_wdt)
 
+# test_wdt_seam — same source compiled with the ARLO_WDT_TEST_SEAM build
+# variant (bead arlobot-pry.5): deterministic strict-window boundary,
+# stop-vs-expiry, and callback-lifetime cases driven by the injectable
+# clock + park handshake in wdt.h — no wall-clock sleeps in the timing.
+add_executable(test_wdt_seam test/test_wdt.c adapters/sim/wdt.c)
+target_include_directories(test_wdt_seam PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/adapters/sim)
+target_link_libraries(test_wdt_seam PRIVATE unity pthread)
+target_compile_options(test_wdt_seam PRIVATE -std=c11 -Wall -Wextra -Werror)
+target_compile_definitions(test_wdt_seam PRIVATE ARLO_WDT_TEST_SEAM)
+add_test(NAME test_wdt_seam COMMAND test_wdt_seam)
+
 # test_dbc — Unity suite for the core design-by-contract header (bead
 # arlobot-4bh.2): each macro class reports its own kind + label + module
 # through the port handler (captured via longjmp from the test's handler).

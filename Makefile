@@ -5,7 +5,7 @@
 #
 # NOTE: recipe lines below must be indented with TABs, not spaces.
 
-.PHONY: ci container-ci build test valgrind plt-scan sanitize codegen sim cal format docs build-clean toolchain-manifest image bridge shell help
+.PHONY: ci container-ci build test valgrind plt-scan sanitize tsan codegen sim cal format docs build-clean toolchain-manifest image bridge shell help
 .DEFAULT_GOAL := ci
 
 ## ci: full §3.3 gate in the tools container (tools/make.sh)
@@ -35,6 +35,11 @@ plt-scan:
 ## sanitize: ASan+UBSan tree build + ctest in the tools container
 sanitize:
 	./tools/make.sh sanitize
+
+## tsan: TSan tree build + ctest in the tools container (opt-in leg; see
+## the runner diagnosis in tools/ci.sh step_tsan)
+tsan:
+	./tools/make.sh tsan
 
 ## codegen: codegen regen-diff check in the tools container
 codegen:

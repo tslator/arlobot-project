@@ -1011,7 +1011,8 @@ void test_odom_inband_huge_dtheta_integrates(void) {
     arlo_odom_update(&o, -33554432, 100663296); /* -2^25, +3*2^25 */
     TEST_ASSERT_FALSE_MESSAGE(isnan(o.x) || isinf(o.x), "in-band huge dtheta: x finite");
     TEST_ASSERT_FALSE_MESSAGE(isnan(o.y) || isinf(o.y), "in-band huge dtheta: y finite");
-    TEST_ASSERT_FALSE_MESSAGE(isnan(o.theta) || isinf(o.theta), "in-band huge dtheta: theta finite");
+    TEST_ASSERT_FALSE_MESSAGE(isnan(o.theta) || isinf(o.theta),
+                              "in-band huge dtheta: theta finite");
     /* No guard means no rejection: the pose actually moved (frozen-model
      * integration, not a dropped tick). */
     TEST_ASSERT_TRUE_MESSAGE(o.x != 0.0f || o.y != 0.0f, "in-band huge dtheta: pose integrated");

@@ -18,6 +18,9 @@
 #   valgrind            build + memcheck leg over the Unity test binaries
 #   plt-scan            build + PLT over-read scan (T15 pattern) over the tests
 #   sanitize            ASan+UBSan tree configure/build + ctest
+#   tsan                TSan tree configure/build + ctest (opt-in leg;
+#                       hard-fails on runners whose kernel blocks TSan —
+#                       see the runner diagnosis in tools/ci.sh step_tsan)
 #   codegen             codegen regen-diff check only
 #   sim                 sim smoke (needs the build step's artifacts)
 #   cal                 cal-capture headless acceptance
@@ -53,7 +56,7 @@ if [ -z "$cli" ]; then
 fi
 
 usage() {
-  printf 'usage: tools/make.sh [ci|build|test|valgrind|plt-scan|sanitize|codegen|sim|cal|format|docs|build-clean|toolchain-manifest|image|bridge|shell]\n'
+  printf 'usage: tools/make.sh [ci|build|test|valgrind|plt-scan|sanitize|tsan|codegen|sim|cal|format|docs|build-clean|toolchain-manifest|image|bridge|shell]\n'
   printf 'All gate commands run inside the tools container via tools/run.sh.\n'
 }
 
@@ -115,14 +118,17 @@ cmd=${1:-ci}
 [ $# -gt 0 ] && shift || :
 
 # Guard every command that builds or tests against a CMake tree, before any
-# step runs. The sanitize leg uses its own tree (ci.sh derives
-# "${ARLBOT_BUILD_DIR}-sanitize"; tools/run.sh does not forward
-# ARLBOT_SANITIZE_BUILD_DIR into the container).
+# step runs. The sanitize and tsan legs use their own trees (ci.sh derives
+# "${ARLBOT_BUILD_DIR}-sanitize" / "${ARLBOT_BUILD_DIR}-tsan"; tools/run.sh
+# does not forward ARLBOT_SANITIZE_BUILD_DIR / ARLBOT_TSAN_BUILD_DIR into the
+# container).
 case "$cmd" in
   ci|container-ci|build|test|valgrind|plt-scan|sim|cal)
     guard_stale_cache "$ARLBOT_BUILD_DIR" ;;
   sanitize)
     guard_stale_cache "${ARLBOT_BUILD_DIR}-sanitize" ;;
+  tsan)
+    guard_stale_cache "${ARLBOT_BUILD_DIR}-tsan" ;;
 esac
 
 case "$cmd" in
@@ -132,6 +138,7 @@ case "$cmd" in
   valgrind)            gate build valgrind ;;
   plt-scan)            gate build plt-scan ;;
   sanitize)            gate sanitize ;;
+  tsan)                gate tsan ;;
   codegen)             gate codegen ;;
   sim)                 gate sim ;;
   cal)                 gate cal ;;
