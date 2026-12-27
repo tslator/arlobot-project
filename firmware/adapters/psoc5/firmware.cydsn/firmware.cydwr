@@ -28,29 +28,6 @@
         <Data key="sync_with_bus_clk" value="True" />
         <Data key="user_set_domain" value="False" />
       </Group>
-      <Group key="b0162966-0060-4af5-82d1-fcb491ad7619/be0a0e37-ad17-42ca-b5a1-1a654d736358">
-        <Data key="check_tolerance" value="True" />
-        <Data key="clock_version" value="v1" />
-        <Data key="derive_type" value="AUTO" />
-        <Data key="desired_freq" value="921.6" />
-        <Data key="desired_unit" value="3" />
-        <Data key="divider" value="26" />
-        <Data key="domain" value="DIGITAL" />
-        <Data key="enabled" value="True" />
-        <Data key="minus_accuracy" value="0.25" />
-        <Data key="minus_tolerance" value="3.9373684210526316" />
-        <Data key="name" value="UART_IntClock" />
-        <Data key="netlist_name" value="\UART:IntClock\" />
-        <Data key="placement" value="AUTO" />
-        <Data key="plus_accuracy" value="0.25" />
-        <Data key="plus_tolerance" value="3.9373684210526316" />
-        <Data key="scope" value="LOCAL" />
-        <Data key="src_clk_id" value="61737EF6-3B74-48f9-8B91-F7473A442AE7" />
-        <Data key="src_clk_name" value="MASTER_CLK" />
-        <Data key="start_on_reset" value="True" />
-        <Data key="sync_with_bus_clk" value="True" />
-        <Data key="user_set_domain" value="False" />
-      </Group>
       <Group key="fcfe1954-f751-4d6e-b575-f69db78266f1">
         <Data key="check_tolerance" value="True" />
         <Data key="clock_version" value="v1" />
@@ -324,7 +301,6 @@
   <Group key="DWRInstGuidMapping">
     <Group key="Clock">
       <Data key="4c6929cb-8146-47ba-998f-949dba7ae6df" value="PWM_Clock" />
-      <Data key="b0162966-0060-4af5-82d1-fcb491ad7619/be0a0e37-ad17-42ca-b5a1-1a654d736358" value="UART_IntClock" />
       <Data key="fcfe1954-f751-4d6e-b575-f69db78266f1" value="Encoder_Clock" />
     </Group>
   </Group>
