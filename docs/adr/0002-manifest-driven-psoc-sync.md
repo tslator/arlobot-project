@@ -1,6 +1,6 @@
 # ADR-0002 — PSoC source sync via manifest-driven copy script
 
-**Status:** Accepted (2026-12-19)
+**Status:** Superseded by [ADR-0043](0043-psoc-source-roots.md) (2026-12-27)
 **Source:** [repo-plan-v0 §1 D2, §3.2](../specs/repo-plan-v0.md)
 
 ## Context

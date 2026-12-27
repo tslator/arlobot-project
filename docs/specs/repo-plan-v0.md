@@ -67,6 +67,24 @@ CI evidence alone. Recurring gates that keyed off tag cuts (the §9 design-doc
 review) now fire at natural gates instead: F3/F4 session reports landing, the
 ADR-0025 A-vs-B adjudication, and M5 promotion decisions. Additive; no build,
 gate, or firmware-behavior change.
+**Amendment C20 (2026-12-27):** semantic correction — **D2 replaced** and §3.2
+rewritten. The original D2 premise (PSoC Creator requires all sources inside the
+`.cydsn` neighborhood) was found **false**: evidence from the imported
+`firmware.cydsn` project shows the `.cyprj` stores relative per-file references
+(`..\..\..\core\*.c`-style `persistent=` paths) and relative include dirs
+(`..\..\..\core;..\..\..\gen;..\..\..\ports`); absolute per-machine paths appear
+only in the gitignored generated `elab_dependencies.txt` build cache. The Creator
+project now references the canonical `firmware/core`, `firmware/ports`,
+`firmware/gen`, and adapter trees **in place** via those per-file relative
+references and include paths — there is **no vendored `src/` tree** and no sync
+tooling (the `src/` and `sync-manifest.json`/`sync_psoc_sources.py` entries in §2
+and the §3.3 step-2 sync check are superseded by this amendment; step 2 was
+already retired in the §3.3 hosted-CI amendment). Creator 4.4 performs **no
+source-root auto-scan** (owner-confirmed on the Windows dev machine, 2026-12-27,
+record on bead arlobot-9r6.1), so each new source file requires one explicit
+*Add Existing Item* action; missed additions are caught by the replacement CI
+gate: `.cyprj` path-policy check + source-set parity with `arlobot_core`. See
+[ADR-0043](../adr/0043-psoc-source-roots.md), which supersedes ADR-0002.
 **Scope:** repository layout, build topology, codegen pipeline, Python packaging,
 versioning/branching, CI gate, and the beads-ready milestone→issue breakdown for the
 clean-slate ArloBot core reimplementation in `/workspace`.
@@ -84,7 +102,7 @@ explicit user go-ahead.
 | # | Decision | Choice |
 |---|---|---|
 | D1 | Repo root | Top-level dirs directly in `/workspace` (no wrapper subdir) |
-| D2 | PSoC source sync | Manifest-driven copy script (`tools/sync_psoc_sources.py`), `--check` mode in CI; no symlinks/submodules |
+| D2 | PSoC source sync | *(replaced by C20, ADR-0043)* Creator project references `firmware/core`, `firmware/ports`, `firmware/gen` + adapters in place via per-file relative `.cyprj` references and include paths; no sync tooling, no vendored `src/` tree |
 | D3 | Codegen YAML parser | PyYAML as a declared codegen dependency |
 | D4 | Protocol amendment timing | Protocol doc amended to v0.2 (STATUS bit9, 0x50/0x51, err 11, FAULT policy) **before** M1 — first bead P0 |
 | D5 | Python naming | Dist `arlobot`, import `arlobot`, console `arlo`, bridge `arlo-bridge` |
@@ -236,12 +254,29 @@ firmware/CMakeLists.txt
 
 ### 3.2 PSoC build (not CMake)
 
+*(Rewritten by amendment C20, 2026-12-27 — [ADR-0043](../adr/0043-psoc-source-roots.md)
+supersedes ADR-0002; the original D2 premise that Creator requires sources inside
+the `.cydsn` neighborhood was found false.)*
+
 - `firmware/adapters/psoc5/firmware.cydsn` is a PSoC Creator 4.x project (Windows).
-- `tools/sync_psoc_sources.py` copies, per `sync-manifest.json`:
-  `core/`, `ports/`, `gen/`, and `adapters/psoc5/adapters/` → `adapters/psoc5/src/`.
-  Idempotent; `--check` exits nonzero on any drift and is a CI step.
-- Creator project files reference only the synced `src/` tree, so Creator never
-  reaches outside the `.cydsn` neighborhood.
+- The Creator project references the canonical firmware trees **in place**: the
+  `.cyprj` stores per-file relative references (`persistent="..\..\..\core\*.c"`-
+  style paths into `firmware/core`, `firmware/gen`, and the hand-written adapters)
+  plus relative include directories `..\..\..\core;..\..\..\gen;..\..\..\ports`.
+  Absolute per-machine paths appear only in the gitignored generated
+  `elab_dependencies.txt` build cache, never in project configuration.
+- **No vendored `src/` tree and no sync tooling.** The manifest copy script and
+  `sync-manifest.json` of the original D2 design were never needed; the synced
+  tree and tooling were removed (bead arlobot-9r6.3).
+- **No source-root auto-scan.** Creator 4.4 performs no per-build rescan of
+  source folders (owner-confirmed on Windows, 2026-12-27, record on bead
+  arlobot-9r6.1): every new source file requires one explicit *Add Existing
+  Item* action in Creator (or an equivalent `.cyprj` edit).
+- **CI gate:** a `.cyprj` path-policy check (every source/include path must be
+  relative and resolve inside `firmware/core`, `firmware/ports`, `firmware/gen`,
+  or the psoc5 adapter directory) plus **source-set parity** — the `.cyprj`
+  source set must match the `arlobot_core` source set, so a missed *Add Existing
+  Item* is a CI failure rather than a silent Creator-only build divergence.
 
 ### 3.3 CI gate — `tools/ci.sh` (D6)
 
@@ -514,7 +549,7 @@ M2–M4 are strictly sequential per milestone except N2∥N3 and B2→B3.
 ---
 
 *Frozen decisions of record: D1–D12 (§1); directory tree (§2); CMake graph +
-manifest-sync + ci.sh seven-step gate (§3); committed-generated codegen with
-vector parity gate (§4); arlobot/arlo packaging with lazy rclpy (§5); trunk +
-conventional commits + design stamps + P0-first amendment (§6); 34-bead
-breakdown with doc-cited acceptance and critical path (§7).*
+in-place PSoC source references (C20) + ci.sh gate (§3); committed-generated
+codegen with vector parity gate (§4); arlobot/arlo packaging with lazy rclpy
+(§5); trunk + conventional commits + design stamps + P0-first amendment (§6);
+34-bead breakdown with doc-cited acceptance and critical path (§7).*
