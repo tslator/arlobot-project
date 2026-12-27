@@ -145,7 +145,9 @@ Each item states what to investigate, why it matters, and where the answer lands
   `LVI_D_SEL = 0101b`, ADR-0024); `dieTemperature` init dependency. *Lands in:
   F2 adapter + adapter unit tests against mocked Creator APIs.* Recorded: §9
   (write_rows contract checklist + three-layer verification plan; hardware
-  deferred per owner directive 2026-12-23).
+  deferred per owner directive 2026-12-23). Shape decided + both C4/C8
+  assumptions resolved 2026-12-27: §9.5 (raw `CySpc*` adapter, verified
+  generated-code facts; bead arlobot-v1o.2.3).
 - **Q2 — Missing port headers.** `link.h`, `motor.h`, `encoder.h`, `time.h`,
   `fault.h` exist only as the §4.1 design table; the sim implements those roles
   ad hoc in `adapters/sim/main.c`. Extract them so sim and PSoC bindings are
@@ -296,9 +298,9 @@ Each item states the port/spec basis and what discharges it.
   feeding tests; the timing itself is L3.
 - **C4 — dieTemperature init before writes.** Die temperature must be
   initialized before the first row write (the legacy component did it in
-  `EEPROM_Start`; a direct-`CySpc*` adapter must reproduce that dependency —
-  exact init call **[assumed]** until the generated headers are available).
-  Basis: §2 generated-code facts. Discharged by: L2 ordering test.
+  `EEPROM_Start`; a direct-`CySpc*` adapter must reproduce that dependency).
+  Basis: §2 generated-code facts. **Resolved 2026-12-27:** the init call is
+  `CySetTemp()` (verified — §9.5.1/§9.5.3). Discharged by: L2 ordering test.
 - **C5 — Error propagation.** Any SPC failure (lock, load, write, erase) → stop
   at the first failed row, release the SPC lock, return `false`. The port's
   bool contract has no partial success: `true` means every row in the range
@@ -320,9 +322,10 @@ Each item states the port/spec basis and what discharges it.
   erase leaving `0x00`, with the same bounds checks (C2), per-row iteration and
   inter-row feeding (C3), error propagation (C5), and bool contract. Note: the
   legacy component wrapper exposed only `EEPROM_EraseSector` (sector-granular)
-  while the port is row-granular — the adapter likely needs the raw row-erase
-  SPC call **[assumed — verify against the generated headers when the Creator
-  project is folded in]**.
+  while the port is row-granular. **Resolved 2026-12-27:** the raw SPC exposes
+  row-granular `CySpcEraseRow(array, address, tempPolarity, tempMagnitude)`
+  (verified in the folded-in generated headers — §9.5.1); the adapter uses it
+  directly.
 
 ### 9.4 Deferred to F4 on-target (L3)
 
@@ -332,6 +335,120 @@ effect and golden-blob parity (V1), the reset-during-write guard under POR/WDT/
 20 ms max and the measured WDT timeout (V4), endurance, and WDT/LVD behavior
 mid-row-write. All deferred per owner directive 2026-12-23; fold into F4 scope
 when hardware work resumes.
+
+### 9.5 Adapter design resolved — `nvm_eeprom.c` (datasheet + generated code verified)
+
+Design groundwork for the NVRAM half of F2 (bead arlobot-v1o.2.3), recorded
+2026-12-27; no implementation yet. All hardware facts were verified against the
+synced `.cydsn` generated code
+(`firmware/adapters/psoc5/firmware.cydsn/Generated_Source/PSoC5/`) and the
+EEPROM_v3_0 component datasheet (Doc 001-96734 Rev. *A, markdown conversion at
+`firmware/adapters/psoc5/docs/EEPROM_v3_0.md`). This section is the normative
+answer to the §6 Q1 shape decision and discharges the **[assumed]** markers of
+§9.3 C4/C8.
+
+#### 9.5.1 Verified generated-code facts
+
+| Item | Fact | Evidence |
+|---|---|---|
+| Geometry | `CYDEV_EE_SIZE = 0x800` (2048 B), `CYDEV_EEPROM_ROW_SIZE = 0x10` — exact match with `NVM_SIZE`/`NVM_ROW_SIZE` | `cydevice_trm.h:3047-3048,5337`; aliases `CY_EEPROM_SIZE`/`CY_EEPROM_SIZEOF_ROW` in `CyFlash.h:49-51` |
+| EEPROM array id | `CY_SPC_FIRST_EE_ARRAYID = 0x40` | `CySpc.h:68` |
+| Row write flow | `CySpcStart` → `CySpcLock` → `CySpcLoadRow(0x40, row, 16)` → busy-wait `CY_SPC_BUSY` + status check → `CySpcWriteRow(0x40, row, dieTemperature[0], dieTemperature[1])` → busy-wait + status check → `CySpcUnlock` — erase+program in one command | `EEPROM.c:345-405` (`EEPROM_Write`) |
+| Row erase exists | `CySpcEraseRow(array, address, tempPolarity, tempMagnitude)` — row-granular erase at the raw SPC layer (the component wrapper only exposes sector-granular `EEPROM_EraseSector`) | `CySpc.h:45`; contrast `EEPROM.c:273` |
+| Die temperature | global `uint8 dieTemperature[2]`, filled by `CySetTemp()` (SPC get-temp algorithm + readback); `EEPROM_Enable()` = `CySetTemp()` + `CyEEPROM_Start()` | `CyFlash.h:26-28,70`, `CyFlash.c:318,661`, `EEPROM.c:35-40` |
+| Temperature refresh API | `EEPROM_UpdateTemperature()` is exactly `CySetTemp()` | `EEPROM.c` (`EEPROM_UpdateTemperature`) |
+| SPC lock | `CySpcLock`/`CySpcUnlock` = critical-section-guarded software lock (`SpcLockState`) + PSoC 5 CPU-waitpipe handling; `CYRET_LOCKED` if held | `CySpc.c` |
+| Read path | EEPROM is memory-mapped and byte-readable at `CYDEV_EE_BASE` once the block is started; datasheet: "contents will not be available until the block was started" | datasheet p.2–3; `cydevice_trm.h:3047` |
+| Start settle | after `EEPROM_Start`/`EEPROM_Enable` the block needs 5 µs before write requests | datasheet p.4–5 |
+| Write hazard | during a row write (~10 ms typ / 20 ms max) no reset source may fire (XRES, software reset, WDT); LVD must interrupt, not reset | datasheet p.3; safety §2 (C18, ADR-0024) |
+
+#### 9.5.2 Shape decision — raw `CySpc*`, not the component wrapper
+
+The adapter calls `CySpc*`/`CyFlash` directly and does **not** route row ops
+through the generated `EEPROM_Write`/`EEPROM_EraseSector` wrapper:
+
+- The wrapper busy-waits the full row inside the API with no inter-row hook, so
+  a multi-row commit through it is exactly risk R1 (no WDT feed between rows at
+  the layer the safety §2 budget needs).
+- The wrapper's erase is sector-granular (64 rows); the port is row-granular.
+  The raw SPC `CySpcEraseRow` is row-granular — this resolves the §9.3 **C8
+  [assumed]** marker.
+- The wrapper is still the reference for the correct command sequence (§9.5.1
+  row-write flow) — the adapter mirrors that sequence per row.
+- `cy_em_eeprom` (cached RAM-shadow library) stays banned (R1), unchanged.
+
+The component may remain in the schematic solely for `EEPROM_Enable()`
+(`CySetTemp()` + `CyEEPROM_Start()`); the adapter may also call those two
+directly — either satisfies init as long as §9.5.3 ordering holds.
+
+#### 9.5.3 Init (`nvm_eeprom_init`, boot-table position)
+
+1. `CySetTemp()` — initializes `dieTemperature[2]` before any row op. Resolves
+   the §9.3 **C4 [assumed]** marker: the exact init call is `CySetTemp()`
+   (what `EEPROM_Enable` performs).
+2. `CyEEPROM_Start()` — powers the EEPROM block (reads are unavailable before
+   this; 5 µs settle before the first write, trivially met because init runs in
+   the boot table long before any commit).
+3. Ordering in the frozen safety §3 boot table: **after WDT enable, before
+   `arlo_nvm_boot`** — boot reads the medium, and any erase/commit loop needs
+   the watchdog already live.
+
+#### 9.5.4 Ops implementation
+
+- **`nvm_read`**: bounds-check per `ports/nvm.h`, then `memcpy` from
+  `(const volatile uint8_t *)CYDEV_EE_BASE + off`. No SPC involvement; fastest
+  path; datasheet-sanctioned direct addressing.
+- **`nvm_write_rows`**: validate bounds/alignment first (C2 — zero SPC calls on
+  reject); refresh die temperature once per batch via `CySetTemp()` (see below);
+  then per row `i`: `CySpcLock` → `CySpcLoadRow(0x40, buf + i·16, 16)` →
+  busy-wait + `CY_SPC_STATUS_SUCCESS` check → `CySpcWriteRow(0x40, off/16 + i,
+  dieTemperature[0], dieTemperature[1])` → busy-wait + status check →
+  `CySpcUnlock`. Any failure: unlock, stop at the first failed row, return
+  `false` (C5 — no partial success). `true` only after every row's busy-wait
+  completed successfully — durable by construction (C6). Row address =
+  `off / NVM_ROW_SIZE + i` (C2).
+- **`nvm_erase_rows`**: same skeleton, but the per-row command is
+  `CySpcEraseRow(0x40, off/16 + i, dieTemperature[0], dieTemperature[1])`
+  (no row-buffer load). Same bounds checks, error propagation, bool contract;
+  erased state is `0x00` (C8, resolved).
+- **Die-temperature refresh policy**: the datasheet requires a refresh whenever
+  the die may have moved > 10 °C since the last read. `CySetTemp()` is a fast
+  SPC transaction and must run with the SPC unlocked, so the adapter refreshes
+  **once per `write_rows`/`erase_rows` batch before the row loop**. This is
+  always-conforming, removes any staleness policy from callers, and costs
+  microseconds per batch.
+- **Watchdog feeding**: when driven through `core/nvmcore.c`, the core owns the
+  row loops and feeds via `arlo_nvm_ops_t.feed` after each completed row
+  (ADR-0031) — the adapter does not need its own feed for the commit path. The
+  adapter additionally accepts an optional feed callback invoked between rows
+  (belt-and-braces for direct `ports/nvm.h` global use; double-feeding is
+  harmless). Never feed inside a row busy-wait (C3); the in-row gap ≤ 20 ms
+  ≪ 200 ms.
+- **Compile-time geometry lock**: `_Static_assert(CYDEV_EE_SIZE == NVM_SIZE &&
+  CYDEV_EEPROM_ROW_SIZE == NVM_ROW_SIZE)` — a device swap fails the build, not
+  the robot.
+- **SPC exclusivity**: `CySpcLock` is a software lock; nothing else in the v0
+  design touches the SPC/flash at runtime. Documented assumption in the
+  adapter header; revisit if any runtime firmware-update path is ever added.
+
+#### 9.5.5 Composition-root wiring (`psoc_main.c`)
+
+Mirror the sim (`adapters/sim/main.c:143-187`) exactly: a static
+`arlo_nvm_ops_t` binding `psoc_nvm_read/write_rows/erase_rows` plus
+`psoc_nvm_feed` → the WDT reload entry owned by the Q3 fault adapter, passed to
+`arlo_nvm_init`. The `ports/nvm.h` globals are implemented in `nvm_eeprom.c`
+delegating to the activated instance, same shape as `nvm_file.c:174-204`.
+
+#### 9.5.6 Host-test landing (L2)
+
+`nvm_eeprom.c` includes only Creator-shaped headers, so it compiles on the host
+against new mocks in `firmware/test/mocks/` (`CySpc.h`/`CyFlash.h` stubs that
+record the ordered call sequence — lock / load / write-row / erase-row / unlock,
+`CySetTemp` position, feed calls — and inject an SPC error at any call site).
+The §9.2 matrix discharges C1–C6 and C8 unchanged; the dieTemperature-ordering
+row now asserts the concrete `CySetTemp()` call. Landing tasks: the adapter
+file + mocks + `test_nvm_eeprom.c` + CMake host-test target, plus the one-time
+Creator *Add Existing Item* action for the new `.c` (README rule).
 
 ## 10. Q4 landing record — F2 `encoder_hw.c` read design (Creator config + QuadDec datasheet verified)
 
