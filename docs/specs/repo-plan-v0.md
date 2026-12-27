@@ -260,6 +260,33 @@ Runs identically on a dev machine and in Docker; steps in order, fail-fast:
 
 `make ci` is the only entry point anyone needs.
 
+**Hosted CI amendment (bead arlobot-d8a, 2026-12-26):** D6's "no GHA yaml
+until a git host is chosen" is superseded — `.github/workflows/ci.yml` now
+runs the gate on every PR and every push to `main`, making the steps above a
+merge requirement instead of honor-system. The hosted job builds
+`tools/Dockerfile` on the runner and invokes the same container entry point
+as `tools/make.sh` (`tools/run.sh sh -c 'sh tools/bootstrap.sh &&
+./tools/ci.sh …'`), so the ADR-0028 toolchain check is enforced on the
+runner with no version drift and no escape hatch.
+
+- **Enforced hosted** (`tools/ci.sh codegen build test sim cal format`):
+  step 1 codegen audit + regen-diff, step 3 cmake configure + build,
+  step 3/4 ctest + `pytest host/` + vector-corpus self-check, step 5 sim
+  smoke, step 6 cal-capture headless acceptance, step 7 format
+  (ruff + black + clang-format). Any of these fails the merge gate.
+- **Step 2 (`sync_psoc_sources.py --check`) is retired**, not skipped: the
+  vendored `adapters/psoc5/src/` tree and the sync tooling were removed in
+  bead arlobot-9r6.3, so the enforced generated-tree drift gate is now the
+  step-1 regen-diff (a hand-edited `firmware/gen/**` or `protocol/vectors/`
+  file fails it exactly as a desynced `src/` copy used to).
+- **Local/full-gate only** (unchanged, run `make ci`): valgrind memcheck,
+  ASan+UBSan tree, opt-in plt-scan, the bridge image build (needs a Docker
+  daemon reachable *from inside* the tools container, which the runner job
+  does not mount), and the beads-lint step (no `bd` on the runner). These
+  are deliberately kept out of the PR gate for speed; the residual gap is
+  that a PR can merge with a valgrind/sanitize-only regression until the
+  next local `make ci` catches it.
+
 ---
 
 ## 4. Codegen pipeline
@@ -476,7 +503,9 @@ M2–M4 are strictly sequential per milestone except N2∥N3 and B2→B3.
 
 ## 8. Explicitly out of scope for repo-plan-v0
 
-- GitHub Actions or any hosted CI config (D6: revisit when a git remote is chosen).
+- ~~GitHub Actions or any hosted CI config (D6: revisit when a git remote is
+  chosen).~~ **Done post-freeze:** `.github/workflows/ci.yml` (bead
+  arlobot-d8a) — see §3.3 hosted CI amendment.
 - Firmware-update tooling (protocol §10: programmer only).
 - On-hardware acceptance as a gating item (D11; isolated in F4).
 - Publishing `arlobot` to PyPI.

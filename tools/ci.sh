@@ -38,6 +38,14 @@
 #                                                   open beads, bead
 #                                                   arlobot-aw3; skips
 #                                                   without bd)
+#  12. TSan build + ctest                        [OPT-IN] (bead arlobot-pry.4;
+#                                                   dedicated tree, cannot share
+#                                                   the ASan tree; hard-FAILS —
+#                                                   never skips — on runners
+#                                                   whose kernel blocks the
+#                                                   TSan runtime, see the
+#                                                   runner diagnosis in
+#                                                   step_tsan)
 #
 # Toolchain policy:
 #   * cmake/ctest and clang-format: prefer the system binaries (real machines,
@@ -61,9 +69,10 @@
 # Usage (from anywhere):
 #   tools/ci.sh                 # all steps
 #   tools/ci.sh build test      # only the named steps (canonical order kept)
-# Step names: codegen build test sim cal format docker valgrind sanitize beads-lint (default) + plt-scan (opt-in)
+# Step names: codegen build test sim cal format docker valgrind sanitize beads-lint (default) + plt-scan tsan (opt-in)
 # Environment: ARLBOT_BUILD_DIR, ARLBOT_TOOL_PREFERENCE (see policy above),
-#   ARLBOT_SANITIZE_BUILD_DIR (default "${ARLBOT_BUILD_DIR}-sanitize").
+#   ARLBOT_SANITIZE_BUILD_DIR (default "${ARLBOT_BUILD_DIR}-sanitize"),
+#   ARLBOT_TSAN_BUILD_DIR (default "${ARLBOT_BUILD_DIR}-tsan").
 set -eu
 (set -o pipefail) 2>/dev/null && set -o pipefail  # bash/zsh/new dash only
 
@@ -82,8 +91,10 @@ esac
 
 ALL_STEPS="codegen build test sim cal format docker valgrind sanitize beads-lint"
 # Opt-in steps: valid when named explicitly (tools/ci.sh build plt-scan),
-# but not part of the default ci run.
-EXTRA_STEPS="plt-scan"
+# but not part of the default ci run. tsan is opt-in because it hard-fails
+# (by design, never false-passes) on runners whose kernel blocks the TSan
+# runtime — see the runner diagnosis in step_tsan.
+EXTRA_STEPS="plt-scan tsan"
 current_step="startup"
 on_exit() {
   status=$?
@@ -403,6 +414,140 @@ step_sanitize() {
     "$ctest_bin" --test-dir "$san_dir" --output-on-failure
 }
 
+step_tsan() {
+  # Step 12 — ThreadSanitizer leg (bead arlobot-pry.4). TSan cannot share
+  # the ASan+UBSan tree (step 10): -fsanitize=thread is mutually exclusive
+  # with -fsanitize=address, so this leg configures its own dedicated build
+  # tree, mirroring step_sanitize's flag-driven recipe (no CMake option —
+  # sanitizer selection stays in the gate scripts, ADR-0027 decision 2).
+  # It gates the sim WDT mutex/condvar fix (bead arlobot-pry: test_wdt and
+  # test_wdt_seam must be race-clean).
+  #
+  # Runner diagnosis (measured 2026-12-27 in the pilot sandbox):
+  #   TSan maps a fixed shadow-memory layout at startup and aborts on
+  #   kernels with high ASLR entropy (vm.mmap_rnd_bits > 30; Ubuntu
+  #   LP #2056762, google/sanitizers #1716). Observed here:
+  #     * host zig-cc: "FATAL: ThreadSanitizer: encountered an incompatible
+  #       memory layout but was unable to disable ASLR" (runtime abort);
+  #     * tools-container gcc 13.3: "FATAL: ThreadSanitizer: unexpected
+  #       memory mapping", exit 66;
+  #     * tools-container clang 18.1 ships without the TSan runtime
+  #       (libclang_rt.tsan-x86_64.a missing; apt install libclang-rt-18-dev
+  #       provides it) and then CHECK-fails at
+  #       tsan_platform_linux.cpp:282 personality(ADDR_NO_RANDOMIZE) -> SIGSEGV.
+  #   Documented remedies, each tested here:
+  #     1. sysctl vm.mmap_rnd_bits<=30 (plus mmap_rnd_bits_compat): needs
+  #        root; /proc/sys/vm/mmap_rnd_bits is Permission denied in the
+  #        sandbox. Works on ordinary machines.
+  #     2. `setarch -R <cmd>` (disable ASLR via personality): the sandbox
+  #        seccomp blocks personality() — "setarch: failed to set
+  #        personality to (null): Function not implemented".
+  #     3. TSan's own ASLR-off re-exec (LLVM >= 18.1 / GCC >= 15 re-exec
+  #        with ADDR_NO_RANDOMIZE): personality-based, so it fails exactly
+  #        like remedy 2 inside the sandbox (clang evidence above).
+  #   Conclusion: no remedy works inside this sandbox; on a normal dev
+  #   machine remedy 1 or 2 suffices. The preflight below detects the abort
+  #   and fails the leg loudly — a TSan leg that cannot run must never
+  #   report PASS.
+  cmake_bin=$(prefer_system cmake)
+  ctest_bin=$(prefer_system ctest)
+  tsan_dir=${ARLBOT_TSAN_BUILD_DIR:-${build_dir}-tsan}
+  tsan_flags="-fsanitize=thread -fno-omit-frame-pointer -g"
+  cmake_recipe
+
+  # Resolve the C compiler cmake_recipe will hand to CMake (zig-cc under the
+  # .venv fallback, the system default cc inside the tools container).
+  cc_probe=cc
+  for tok in $cmake_comp; do
+    case "$tok" in
+      -DCMAKE_C_COMPILER=*) cc_probe=${tok#-DCMAKE_C_COMPILER=} ;;
+    esac
+  done
+
+  # Preflight: compile and run a race-free two-thread program under TSan.
+  # pthread_join establishes happens-before for the write, so a healthy
+  # runtime exits 0 with no ThreadSanitizer output. Anything else (FATAL
+  # abort, CHECK failure, signal) means this runner cannot execute TSan.
+  # The abort is probabilistic under high ASLR entropy (measured 2026-12-27:
+  # zig-cc TSan started cleanly 2/8 runs here before every later process
+  # died at runtime), so the probe runs repeatedly — one lucky layout must
+  # not let the leg proceed to a build that cannot run.
+  probe_dir="${TMPDIR:-/tmp}/arlobot-tsan-preflight-$$"
+  mkdir -p "$probe_dir"
+  cat > "$probe_dir/preflight.c" <<'EOF'
+#include <pthread.h>
+static int shared;
+static void *worker(void *arg) { (void)arg; shared = 42; return 0; }
+int main(void) {
+    pthread_t t;
+    if (pthread_create(&t, 0, worker, 0) != 0) return 2;
+    if (pthread_join(t, 0) != 0) return 2;
+    return shared == 42 ? 0 : 1;
+}
+EOF
+  echo "  preflight: TSan runtime smoke with $cc_probe"
+  if ! "$cc_probe" -fsanitize=thread -g -O1 "$probe_dir/preflight.c" \
+      -o "$probe_dir/preflight" -pthread 2>"$probe_dir/compile.log"; then
+    cat "$probe_dir/compile.log" >&2
+    printf 'ERROR: TSan preflight COMPILE failed with %s — the TSan runtime library is missing for this compiler (Debian/Ubuntu clang: apt install libclang-rt-<ver>-dev; gcc ships libtsan with the compiler). See the runner diagnosis in step_tsan.\n' "$cc_probe" >&2
+    rm -rf "$probe_dir"
+    exit 1
+  fi
+  rc=0
+  probe_out=""
+  probe_run=0
+  while [ "$probe_run" -lt 5 ]; do
+    probe_run=$((probe_run + 1))
+    probe_out=$("$probe_dir/preflight" 2>&1) || rc=$?
+    case "$probe_out" in
+      *ThreadSanitizer*) [ "$rc" -eq 0 ] && rc=66 ;;
+    esac
+    [ "$rc" -eq 0 ] || break
+  done
+  if [ "$rc" -ne 0 ]; then
+    printf 'ERROR: TSan preflight FAILED (exit %s) — the ThreadSanitizer runtime cannot run on this host.\n' "$rc" >&2
+    if [ -n "$probe_out" ]; then
+      printf '%s\n' "$probe_out" >&2
+    fi
+    cat >&2 <<'EOF'
+Known cause: kernels with vm.mmap_rnd_bits > 30 (Ubuntu LP #2056762,
+google/sanitizers #1716). Remedies, in order of preference:
+  1. sysctl -w vm.mmap_rnd_bits=30 vm.mmap_rnd_bits_compat=30 (needs root;
+     not permitted inside restricted sandboxes)
+  2. run the leg under `setarch -R` (needs personality(), which sandbox
+     seccomp profiles often block)
+  3. LLVM >= 18.1 / GCC >= 15 re-exec with ASLR off automatically — same
+     personality() requirement as remedy 2
+This leg fails loudly by design: a TSan step that cannot run must never
+report PASS. See step_tsan in tools/ci.sh for this sandbox's evidence.
+EOF
+    rm -rf "$probe_dir"
+    exit 1
+  fi
+  rm -rf "$probe_dir"
+
+  echo "  cmake: $("$cmake_bin" --version | head -1) ($cmake_bin); build dir: $tsan_dir"
+  echo "  flags: $tsan_flags"
+  if [ ! -f "$tsan_dir/CMakeCache.txt" ]; then
+    PATH="$repo_root/.venv/bin:$PATH" "$cmake_bin" -B "$tsan_dir" $cmake_gen -S firmware $cmake_comp $cmake_launcher \
+      -DCMAKE_C_FLAGS="$tsan_flags" -DCMAKE_EXE_LINKER_FLAGS="$tsan_flags"
+  fi
+  "$cmake_bin" --build "$tsan_dir"
+  TSAN_OPTIONS=halt_on_error=1 \
+    "$ctest_bin" --test-dir "$tsan_dir" --output-on-failure
+  # pry.6: sanitizer-aware smoke runner. ctest above still discards the
+  # sim's stdout/stderr (sim_smoke uses DEVNULL), so this re-runs S5 with
+  # captured output and asserts HELLO_ACK startup/completion, the full
+  # S5 scenario, a clean SIGTERM exit 0, and no ThreadSanitizer WARNING/
+  # FATAL lines — plus explicit exit-code checks for the WDT unit suites.
+  # It runs only after the preflight above, so a host that cannot execute
+  # TSan still fails loudly before this point and never reaches it.
+  "$repo_root/.venv/bin/python" "$repo_root/firmware/test/tsan_smoke.py" \
+      "${tsan_dir}/arlobot_sim" \
+      --test "${tsan_dir}/test_wdt" \
+      --test "${tsan_dir}/test_wdt_seam"
+}
+
 # ---- runner ------------------------------------------------------------------
 
 requested="$ALL_STEPS"
@@ -443,6 +588,7 @@ for name in $ALL_STEPS $EXTRA_STEPS; do
     sanitize)   step_sanitize ;;
     beads-lint) step_beads_lint ;;
     plt-scan)   step_plt_scan ;;
+    tsan)       step_tsan ;;
   esac
 done
 

@@ -1,0 +1,71 @@
+# .github/workflows/ci.yml — hosted merge gate (bead arlobot-d8a)
+#
+# Why this exists: every quality gate lives in tools/ci.sh, but until now it
+# ran only when a developer chose `make ci` — a push that broke the build,
+# desynced a generated tree, or failed tests could merge silently. This
+# workflow makes the same gate a merge requirement. It supersedes the D6
+# deferral in docs/specs/repo-plan-v0.md §1/§8; the enforced-subset record
+# is §3.3 "Hosted CI amendment".
+#
+# Design: the hosted job runs the SAME tools container as `make ci`
+# (ADR-0027/0028 — the container is the only sanctioned toolchain), so the
+# ADR-0028 toolchain check is enforced on the runner too (no
+# ARLBOT_SKIP_TOOLCHAIN_CHECK escape hatch, no host-tool version drift).
+# The gate command below is exactly tools/make.sh's container invocation
+# with a documented step subset — no logic is duplicated here.
+#
+# Enforced here (fast PR gate): codegen (spec audit + regen-diff), build,
+# test (ctest + pytest + vector-corpus self-check), sim smoke, cal-capture
+# acceptance, format (ruff + black + clang-format).
+# Local/full-gate only (see §3.3 amendment): valgrind, sanitize, plt-scan,
+# docker (bridge image), beads-lint — run `make ci` for those.
+
+name: CI
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  gate:
+    name: §3.3 gate — hosted subset (tools container)
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+
+      # BuildKit + gha layer cache: the apt layer (build-essential, clang,
+      # valgrind, ...) is the bulk of the image and only changes when
+      # tools/Dockerfile changes.
+      - name: Set up buildx
+        uses: docker/setup-buildx-action@v3
+
+      - name: Build tools container image
+        uses: docker/build-push-action@v6
+        with:
+          context: tools/
+          file: tools/Dockerfile
+          tags: arlobot-tools:dev
+          load: true
+          cache-from: type=gha
+          cache-to: type=gha,mode=max
+
+      # Same entry point as tools/make.sh gate(): bootstrap is idempotent,
+      # then the ci.sh step subset above. ci.sh is fail-fast and prints
+      # "FAILED: step N (name)" with a nonzero exit on any gate failure.
+      # The runner is a plain rootful docker host with uid 1000, so
+      # tools/run.sh's uid/volume contract applies unchanged.
+      - name: Run hosted gate subset
+        run: >
+          ./tools/run.sh sh -c
+          'sh tools/bootstrap.sh &&
+           ./tools/ci.sh codegen build test sim cal format'
