@@ -182,20 +182,28 @@ typedef struct {
 static reply_t g_replies[MAX_REPLIES];
 static size_t g_nreplies;
 
-static void parse_replies(void) {
+static bool collect_replies(void) {
     size_t start = 0;
     g_nreplies = 0;
     for (size_t i = 0; i < g_out_len; i++) {
         if (g_out[i] != 0x00U) {
             continue;
         }
-        reply_t *r = &g_replies[g_nreplies];
-        if (arlo_frame_decode(&g_out[start], i - start + 1U, &r->id, &r->seq, r->body, REPLY_BODY,
-                              &r->blen) == ARLO_OK) {
-            g_nreplies++;
+        reply_t r = {0};
+        if (arlo_frame_decode(&g_out[start], i - start + 1U, &r.id, &r.seq, r.body, REPLY_BODY,
+                              &r.blen) == ARLO_OK) {
+            if (g_nreplies >= MAX_REPLIES) {
+                return false;
+            }
+            g_replies[g_nreplies++] = r;
         }
         start = i + 1U;
     }
+    return true;
+}
+
+static void parse_replies(void) {
+    TEST_ASSERT_TRUE_MESSAGE(collect_replies(), "reply capture exceeds MAX_REPLIES");
 }
 
 static int step(void) {
@@ -241,6 +249,33 @@ void setUp(void) {
 void tearDown(void) {}
 
 /* ---- tests ---------------------------------------------------------------- */
+
+static void append_reply(uint8_t seq) {
+    size_t n = 0;
+    int rc = arlo_frame_encode(&g_out[g_out_len], sizeof g_out - g_out_len, &n, ARLO_MSG_PONG, seq,
+                               NULL, 0U);
+    TEST_ASSERT_EQUAL_INT(ARLO_OK, rc);
+    g_out_len += n;
+}
+
+static void test_reply_capture_capacity(void) {
+    parse_replies();
+    TEST_ASSERT_EQUAL_UINT(0U, g_nreplies);
+    for (size_t i = 0; i < MAX_REPLIES; i++) {
+        append_reply((uint8_t)i);
+    }
+    g_out[g_out_len++] = 0U; /* An invalid segment does not consume a reply slot. */
+    parse_replies();
+    TEST_ASSERT_EQUAL_UINT(MAX_REPLIES, g_nreplies);
+    for (size_t i = 0; i < MAX_REPLIES; i++) {
+        TEST_ASSERT_EQUAL_UINT(ARLO_MSG_PONG, g_replies[i].id);
+        TEST_ASSERT_EQUAL_UINT(i, g_replies[i].seq);
+    }
+
+    append_reply(0U);
+    TEST_ASSERT_FALSE(collect_replies());
+    TEST_ASSERT_EQUAL_UINT(MAX_REPLIES, g_nreplies);
+}
 
 /* HELLO completes the handshake and the loop is READY; the boot ran the
  * encoder-clear pair (the plant standstill seam) exactly once per side. */
@@ -492,6 +527,7 @@ static void test_timeout_clamp(void) {
 
 int main(void) {
     UNITY_BEGIN();
+    RUN_TEST(test_reply_capture_capacity);
     RUN_TEST(test_hello_ready);
     RUN_TEST(test_rejected_hello_preserves_active_pid_command);
     RUN_TEST(test_reply_order_within_drain);
