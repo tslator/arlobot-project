@@ -399,6 +399,23 @@ def written_msgs(transport, msg_id: int) -> list[codec.Frame]:
     return out
 
 
+def first_written_index(transport, msg_id: int) -> int:
+    """Write-order index of the first frame with ``msg_id``.
+
+    Helper instead of a bare ``next(gen)``: a missing frame must surface as
+    a descriptive assertion, never as a bare ``StopIteration`` — inside a
+    coroutine PEP 479 turns that into an opaque
+    ``RuntimeError: coroutine raised StopIteration`` (arlobot-991).
+    """
+    for i, raw in enumerate(transport.written):
+        if codec.frame_decode(raw).msg_id == msg_id:
+            return i
+    raise AssertionError(
+        f"no frame with msg_id 0x{msg_id:02x} among "
+        f"{len(transport.written)} written frames"
+    )
+
+
 def transcript(app) -> list[str]:
     return app.query_one(ReplPane).lines
 
@@ -433,6 +450,11 @@ async def _estop_binding_fires_while_queue_busy():
     slot preempts the FIFO the moment the reader is free."""
     import threading
 
+    # Generous event budgets: this test must survive a fully loaded suite
+    # (arlobot-991), so every wait is on an event or a wire-truth
+    # predicate, never a fixed sleep.
+    gate_timeout_s = 30.0
+
     class GateQuietTransport(QuietTransport):
         """QuietTransport that parks the read after the gated write."""
 
@@ -455,7 +477,7 @@ async def _estop_binding_fires_while_queue_busy():
             if self.gate_armed:
                 self.gate_armed = False
                 self.entered.set()
-                assert self.release.wait(5.0), "test never released the gate"
+                assert self.release.wait(gate_timeout_s), "test never released the gate"
             return super().read(timeout)
 
     clock = FakeClock()
@@ -472,27 +494,33 @@ async def _estop_binding_fires_while_queue_busy():
         await wait_for(lambda: session.connected, "connect")
         # Park the reader inside a FIFO SET_MODE's await-ACK.
         session.submit(int(codec.MsgId.SET_MODE), b"\x01")
-        assert transports[0].entered.wait(5.0), "reader never parked"
+        # The gate must be *entered* (reader parked) before ESTOP is
+        # pressed, otherwise "ESTOP while the queue is busy" is not what
+        # this test exercises.
+        assert transports[0].entered.wait(gate_timeout_s), "reader never parked"
         # Queue a second FIFO command behind the parked one.
         session.submit(int(codec.MsgId.ODOM_CLEAR))
         # ESTOP while everything is busy: the action returns immediately.
         await pilot.press("ctrl+e")
         assert app._estop_optimistic
         transports[0].release.set()
+        # Wait for *both* frames before comparing write order. ESTOP is
+        # structurally first (the priority slot is checked before the
+        # FIFO), but under full-suite load the reader thread may write
+        # ODOM_CLEAR an event-loop turn later; comparing indices before
+        # it lands raced (arlobot-991).
         await wait_for(
             lambda: written_msgs(transports[0], int(codec.MsgId.ESTOP)),
             "ESTOP on the wire after release",
+            timeout=10.0,
         )
-        estop_at = next(
-            i
-            for i, raw in enumerate(transports[0].written)
-            if codec.frame_decode(raw).msg_id == int(codec.MsgId.ESTOP)
+        await wait_for(
+            lambda: written_msgs(transports[0], int(codec.MsgId.ODOM_CLEAR)),
+            "ODOM_CLEAR on the wire after release",
+            timeout=10.0,
         )
-        odom_at = next(
-            i
-            for i, raw in enumerate(transports[0].written)
-            if codec.frame_decode(raw).msg_id == int(codec.MsgId.ODOM_CLEAR)
-        )
+        estop_at = first_written_index(transports[0], int(codec.MsgId.ESTOP))
+        odom_at = first_written_index(transports[0], int(codec.MsgId.ODOM_CLEAR))
         assert estop_at < odom_at  # priority slot beat the queued FIFO
 
 
