@@ -15,6 +15,10 @@
 .venv
 build
 build-*
+# Colcon artifacts under ros/ (root build/build-* above do not cover ros/**)
+ros/**/build/
+ros/**/install/
+ros/**/log/
 **/__pycache__
 *.pyc
 AGENTS.md

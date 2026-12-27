@@ -10,7 +10,9 @@ in the image, and the `arlobot` Python dist stays ROS-free (plan D5/D11).
 |---|---|
 | `Dockerfile.bridge` | `ros:humble`-based image: builds `arlobot_sim` (CMake), pip-installs the `arlobot` dist on Humble's Python 3.10 (A7), and colcon-builds `ros/arlobot_msgs` into the `/opt/arlobot/install` overlay (§7.1, C14). Build context is the **repo root**. |
 | `Dockerfile.gui` | Throwaway **overlay** on `arlobot-bridge:dev` adding `ros-humble-rviz2` + `xauth` for manual evaluation. Never shipped; the bridge image stays headless (D11). See the GUI section below. |
-| `compose.dev.yaml` | `sim` (the committed `arlobot_sim` over TCP) + `bridge` (the ROS 2 node) + profile-gated `smoke` and `gui` services. |
+| `Dockerfile.dev` | Throwaway **overlay** on `arlobot-bridge:dev` adding the interactive dev tooling (colcon test verbs, rosdep, gdb, less, vim-tiny) and swapping in `dev-entrypoint.sh`. Own tag `arlobot-bridge:dev-img` so it never clobbers the shared bridge tag. Never shipped. See the ROS 2 dev section below. |
+| `dev-entrypoint.sh` | `dev` container entrypoint: colcon-builds the *bind-mounted* `ros/` tree at container start, fully out-of-tree (all artifacts under `/opt/arlobot/ros2_ws`, never in the host checkout). |
+| `compose.dev.yaml` | `sim` (the committed `arlobot_sim` over TCP) + `bridge` (the ROS 2 node) + profile-gated `smoke`, `gui` and `dev` services. |
 | `smoke_compose.py` | B3 acceptance smoke: ROS `cmd_vel` → sim `odom` moves, across the two containers. |
 
 ## Dev loop
@@ -97,6 +99,71 @@ its OpenGL version normally). For direct rendering instead, add
 and run with a matching `--user` so render-group permissions apply.
 `QStandardPaths: XDG_RUNTIME_DIR not set` is likewise harmless for a
 single-user root container.
+
+## Developing ROS 2 components
+
+ROS 2 packages live under `ros/` in the repo (currently `ros/arlobot_msgs`).
+Add a new package as `ros/<pkg>/` with a standard `package.xml` and build
+file, then work in the profile-gated `dev` container (bead [arlobot-6vn]):
+a shell with the repo bind-mounted at `/workspace` and the dev tooling
+layered on the bridge image (`Dockerfile.dev`):
+
+```bash
+docker compose -f docker/compose.dev.yaml --profile dev run --rm dev
+```
+
+At container start, `dev-entrypoint.sh` colcon-builds the *mounted* `ros/`
+tree and sources the resulting overlay before dropping you into bash. Every
+colcon artifact (`build/`, `install/`, `log/`) stays **out of tree** under
+`/opt/arlobot/ros2_ws`, so the host checkout stays clean even though the
+mounts are read-write.
+
+The `dev` build layers on the bridge build result via a named build context
+(same pattern as `gui`), so it likewise requires **Compose >= 2.24**; on
+older versions build the base first:
+`docker compose -f docker/compose.dev.yaml build bridge`.
+
+### Iterate loop
+
+Edit on the host (the bind mount is live), then rebuild only the package you
+touched, inside the shell, with the same out-of-tree flags the entrypoint
+uses:
+
+```bash
+colcon --log-base /opt/arlobot/ros2_ws/log build \
+  --base-paths /workspace/ros \
+  --build-base /opt/arlobot/ros2_ws/build \
+  --install-base /opt/arlobot/ros2_ws/install \
+  --packages-select <pkg>
+. /opt/arlobot/ros2_ws/install/setup.bash
+```
+
+(`--log-base` is a colcon *general* option, so it must precede the `build`
+verb.) Alternatively, exit and re-run the `run --rm dev` command — the
+entrypoint rebuilds the whole tree on every start.
+
+Entrypoint flags, passed with `-e`:
+
+```bash
+docker compose -f docker/compose.dev.yaml --profile dev run --rm \
+  -e ARLBOT_SKIP_BUILD=1 -e ARLBOT_EDITABLE_HOST=1 dev
+```
+
+- `ARLBOT_SKIP_BUILD=1` — skip the start-up colcon build for a quick shell
+  (e.g. editing Python only, with no new or changed msgs packages).
+- `ARLBOT_EDITABLE_HOST=1` — `pip install -e /workspace/host`, so edits
+  under `host/` take effect without rebuilding the image.
+
+### DDS
+
+The `dev` container joins the compose network, so FastDDS discovery finds
+the bridge node: with `sim` + `bridge` up, `ros2 topic list` inside `dev`
+shows the bridge's topics. For runs **outside** the compose network (a
+plain `docker run`, like the example in `dev-entrypoint.sh`'s header), pin
+`ROS_DOMAIN_ID` to keep the session on the domain you intend to talk to —
+the compose file sets no domain id, so the stack runs on Humble's default
+`0`. This is documented guidance only; domain-id pinning for out-of-compose
+runs is not built into the compose file.
 
 ## Live bridge contract tests (T1–T10) in-image
 

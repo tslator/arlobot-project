@@ -35,3 +35,9 @@ nvm.bin
 
 # Textual snapshot-test byproduct written at repo root (bead arlobot-zsq)
 snapshot_report.html
+
+# Colcon artifact safety net under ros/ (out-of-tree builds should not create
+# these, but guard against in-tree colcon defaults anyway)
+ros/**/build/
+ros/**/install/
+ros/**/log/
