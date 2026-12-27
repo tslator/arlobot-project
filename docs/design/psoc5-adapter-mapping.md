@@ -102,7 +102,7 @@ is hardware-independent (and several modules are dead weight per the
 | `usbif.c` + `serial.c` (USBUART CDC) | `link.h` port → PSoC USB CDC adapter (F2) | port header missing; core framing/session done |
 | `i2cif.c` EZI2C register map | **dropped** — replaced by the COBS+CRC framed protocol (`framing.c`/`session.c`), one host at a time (protocol §1–§2) | nothing to port; confirm no consumer still needs I²C |
 | `canif.c` CAN mailbox + ISR callbacks | out of v0 scope | nothing to port |
-| `encoder.c` QuadDec tables | `encoder.h` port: raw counter read; quadrature decode stays adapter-side → keep hardware QuadDec counters | header pending; delta semantics differ (Q4) |
+| `encoder.c` QuadDec tables | `encoder.h` port: raw counter read; quadrature decode stays adapter-side → keep hardware QuadDec counters | header landed (`ports/encoder.h`); read design recorded in §10 (F2 `encoder_hw.c` pending) |
 | `motor.c` PWM/enable tables | `motor.h` port: PWM µs (1500 µs center) + relay enable | header pending; init/relay policy is safety §3, not `motor.c`'s old policy |
 | `nvstore.c` row-split writes | `ports/nvm.h` + `core/nvmcore.c`; PSoC binding `nvm_eeprom.c` (F2) | port defined; PSoC binding pending (Q1) |
 | `time.c` SysTick ms counter | `time.h` port: monotonic ms `t_ms` | header pending; 1 kHz tick vs 20 ms control tick (Q8) |
@@ -163,7 +163,9 @@ Each item states what to investigate, why it matters, and where the answer lands
   16-bit QuadDec counter between ticks (wrap-carry handling) rather than rely
   on the app zeroing counters. Also confirm `Encoder_Clock` divider vs. the
   frozen 2000 counts/rev constant. *Lands in: F2 encoder adapter + odom parity
-  check at F4 V5.*
+  check at F4 V5.* Recorded: §10 (component 32-bit extension kept — no
+  adapter-side wrap-carry; `GetEvents()` polling forbidden; `INVALID_IN`
+  diagnostic via ISR user-code marker; `Encoder_Clock` divider verified at 1 MHz).
 - **Q5 — USB CDC link adapter.** Legacy polls `USBUART_GetChar/GetAll/PutString`
   and handles `IsConfigurationChanged` inline. New adapter must: ring-buffer RX
   bytes (ISR → superloop), honor the §1.3 byte-gap flush timing via the
@@ -330,3 +332,123 @@ effect and golden-blob parity (V1), the reset-during-write guard under POR/WDT/
 20 ms max and the measured WDT timeout (V4), endurance, and WDT/LVD behavior
 mid-row-write. All deferred per owner directive 2026-12-23; fold into F4 scope
 when hardware work resumes.
+
+## 10. Q4 landing record — F2 `encoder_hw.c` read design (Creator config + QuadDec datasheet verified)
+
+Design groundwork for the encoder half of F2 (bead arlobot-v1o.2.2), recorded
+2026-12-27; no implementation yet. All hardware facts were verified against the
+synced `.cydsn` generated code
+(`firmware/adapters/psoc5/firmware.cydsn/Generated_Source/PSoC5/`), the Creator
+customizer screenshots (`firmware/adapters/psoc5/docs/Screenshot 2026-12-27
+1045*.png`), and the QuadDec_v3_0 component datasheet (Doc 001-96233 Rev. *B,
+markdown conversion at `firmware/adapters/psoc5/docs/QuadDec_v3_0.md`). This
+section is the normative answer to §6 Q4 and the §4 encoder row.
+
+### 10.1 Verified component configuration
+
+| Item | Value | Evidence |
+|---|---|---|
+| Components | `Left_QuadDec` / `Right_QuadDec`, QuadDec v3.0, UDB implementation | generated file set (`…_Cnt16.*`, `…_INT.c`, `…_isr.*`, `…_PM.c`) |
+| Counter size | 32-bit (`Left_QuadDec_COUNTER_SIZE == 32u`) | `Left_QuadDec.h:32`, screenshot 104507 |
+| Resolution | 4× (`COUNTER_RESOLUTION == 4u`) — matches the frozen ×4 decode of `ports/encoder.h` / protocol §4.1 | `Left_QuadDec.h:53`, screenshot 104535 |
+| Glitch filtering | enabled (3 successive equal samples) | screenshot 104612 |
+| Index input | **not used** — no Index pin in any QuadDec generated file | grep of `Generated_Source/PSoC5/` |
+| Sample clock | `Encoder_Clock` = MASTER_CLK ÷ 24 = **1 MHz** (MASTER_CLK = IMO 24 MHz, divider 1) | `firmware.cydwr` clock groups |
+| Inputs | dedicated pins `Left/Right_Encoder_A/B` | pin alias files |
+| Decode ISR | enabled; mandatory and unmaskable for the 32-bit config (datasheet p.8) | `…_INT.c`, datasheet §SetInterruptMask |
+
+Owner confirmed 2026-12-27: Left and Right are configured identically (the
+screenshots show only `Left_QuadDec`); F3 re-verifies in Creator after any
+regeneration.
+
+### 10.2 How the 32-bit count is maintained (and its one quirk)
+
+The UDB holds only a 16-bit up/down counter (raw center `0x8000` = logical 0,
+range −32768…+32767). The top 16 bits live in software (`…_count32SoftPart`):
+
+- On overflow/underflow the hardware sets a sticky status bit and fires the
+  component ISR, which adjusts the software high word by `+0x7FFF` / `−0x8000`
+  (`Left_QuadDec_INT.c:61-68`).
+- `GetCounter()` disables the component ISR, captures the 16-bit counter (the
+  UDB read is capture/FIFO-based — `…_Cnt16_ReadCounter` forces a software
+  capture first — so the snapshot is consistent), adds the software part, and
+  re-enables. `SetCounter()` is the mirror image. Both are atomic against the
+  decode path, which is exactly the `ports/encoder.h` snapshot contract.
+- **Quirk (datasheet p.12):** overflow represents 32767 counts and the ±limit
+  values are unreadable (folded into the events), so each overflow/underflow
+  wrap leaves a permanent ∓1 count error: worst case ≈ 1 count per 32767
+  counts ≈ 1 count per 16.4 wheel revolutions at `kin.cpr = 2000`
+  (~0.003 %/rev). Far below odometry tolerance; record in the adapter header
+  and confirm against the F4 V5 odom-parity budget rather than rediscover.
+
+### 10.3 Timing budget (huge margin)
+
+- Glitch filter = 3 samples = 3 µs debounce at 1 MHz.
+- Datasheet rule `fCLOCK ≥ 10 × fAB` → max A/B edge rate 100 kHz → 25 kHz
+  square wave → 100 k counts/s at 4× → **50 wheel rev/s** (3000 rpm at the
+  wheel), orders of magnitude above the robot's capability.
+- Even at a wildly generous 50 rev/s the counter moves ≤ ~2000 counts per
+  20 ms tick — the 16-bit hardware counter never wraps between reads at any
+  real speed. The overflow ISR is insurance (towed wheel, hand-spin) and fires
+  at most once every several seconds at trivial cost.
+- Consequence for Q4: the suggested "adapter computes wrap-carry deltas from
+  the 16-bit counter between ticks" is **not needed** — the component's own
+  32-bit extension already provides the free-running i32 the port wants, and
+  it is built and placed in `firmware.cydsn`. Keep the 32-bit config.
+
+### 10.4 Adapter design (`encoder_hw.c`, binding `ports/encoder.h`)
+
+- `encoder_hw_boot(void)`: `Encoder_Clock_Start()`, then
+  `Left_QuadDec_Start()` / `Right_QuadDec_Start()` (each resets the counter to
+  0 and enables the decode ISR). Called from the `psoc_main.c` boot table at
+  the safety §3 position (after `motor_hw_boot`, before the 1 kHz tick and
+  WDT enable).
+- `encoder_get_counts(which)`: return `sign × …_GetCounter()` with per-wheel
+  sign constants (§10.6). Nonblocking; atomicity guaranteed by the component
+  (§10.2).
+- `encoder_clear(which)`: `…_SetCounter(0)`; race-free against the decode ISR
+  by construction (ISR-guarded inside the component API).
+- The core owns everything else: `app.c` reads the seam every 20 ms tick and
+  computes wrap-safe `(int32_t)(now − last)` deltas (`app.c:708`, `:854`);
+  the adapter never needs to know about the tick.
+- `QuadDec_Sleep()/Wakeup()`: out of v0 scope (no low-power mode planned).
+
+### 10.5 Concurrency rules (both decided 2026-12-27)
+
+1. **Never call `QuadDec_GetEvents()` from the superloop.** The status
+   register is clear-on-read, and in the 32-bit config the ISR *depends* on
+   reading it to decide the software-high correction. A superloop
+   `GetEvents()` that steals a pending overflow bit immediately before the ISR
+   runs silently loses 32767 counts. The ISR owns the status register, full
+   stop.
+2. **`INVALID_IN` diagnostics go through the ISR, not polling.** Invalid A/B
+   transitions (missed edges = encoder too fast / bad signal) are the one
+   event worth surfacing. Enable the `INVALID_IN` interrupt bit via
+   `…_SetInterruptMask()` and add user code at the
+   `#START …_ISR_START` marker in `…_INT.c` (Creator preserves marker content
+   across codegen): the generated ISR reads the status into its local
+   `swStatus` *before* the marker, so user code there can test
+   `swStatus & …_INVALID_IN` and increment a `volatile uint32_t` counter with
+   no race. In v0 the STATUS codec is frozen and carries no bit for this, so
+   it lands as an F4 diagnostic counter (same bucket as the Q9 diag-pin
+   question).
+
+### 10.6 Direction convention
+
+The datasheet defines positive = "B before A"; whether that is "forward" per
+wheel is pure wiring/mirroring. The port contract (protocol §4.1) requires
+forward motion of either wheel = increasing count. Resolution: per-wheel sign
+constants in `encoder_hw.c`, determined at F4 by hand-turning each wheel
+forward and confirming counts rise; prefer fixing polarity by swapping A/B in
+the `.cysch` if the check fails, keeping the sign constants as the documented
+fallback.
+
+### 10.7 Verification items (F3 / F4)
+
+- **F3:** confirm Right config symmetry in Creator after any regeneration
+  (owner-confirmed today; regeneration can silently revert customizer edits);
+  confirm `Encoder_Clock` actually runs at 1 MHz in the STA/timing report —
+  the §10.3 margin argument rides on it.
+- **F4:** hand-spin direction check per wheel (§10.6); odom-parity V5 with the
+  ±1-per-wrap quirk accounted for; optionally inject contact-bounce noise to
+  demonstrate the 3-sample filter and confirm `INVALID_IN` stays quiet.
