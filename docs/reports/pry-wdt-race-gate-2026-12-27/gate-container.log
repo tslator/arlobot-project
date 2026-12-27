@@ -1,0 +1,1012 @@
+===== LEG: test =====
+Resolved 33 packages in 1ms
+Checked 31 packages in 4ms
+ok   cmake    cmake version 4.5.1
+ok   ninja    1.13.2.git.kitware.jobserver-pipe-1
+ok   pytest   pytest 9.2.0
+ok   ruff     ruff 0.17.8
+ok   black    black, 26.12.0 (compiled: yes)
+ok   zig cc   clang version 22.1.8
+toolchain check OK: python 3.12.3, manifest toolchain.json (image arlobot-tools:dev)
+bootstrap complete: toolchain ready in /work/.venv
+toolchain check OK: python 3.12.3, manifest toolchain.json (image arlobot-tools:dev)
+==> step 2/12: build
+  cmake: cmake version 3.28.3 (cmake); build dir: build-pry7
+  compiler: system cc (cc (Ubuntu 13.3.0-6ubuntu2~24.04.2) 13.3.0)
+  ccache launcher: -DCMAKE_C_COMPILER_LAUNCHER=ccache (CCACHE_DIR=/ccache)
+-- The C compiler identification is GNU 13.3.0
+-- Detecting C compiler ABI info
+-- Detecting C compiler ABI info - done
+-- Check for working C compiler: /usr/bin/cc - skipped
+-- Detecting C compile features
+-- Detecting C compile features - done
+-- Configuring done (0.1s)
+-- Generating done (0.0s)
+-- Build files have been written to: /work/build-pry7
+[  1%] Building C object CMakeFiles/arlobot_core.dir/core/framing.c.o
+[  2%] Building C object CMakeFiles/arlobot_core.dir/core/session.c.o
+[  3%] Building C object CMakeFiles/arlobot_core.dir/core/modectl.c.o
+[  5%] Building C object CMakeFiles/arlobot_core.dir/core/caltab.c.o
+[  6%] Building C object CMakeFiles/arlobot_core.dir/core/odom.c.o
+[  7%] Building C object CMakeFiles/arlobot_core.dir/core/pid.c.o
+[  9%] Building C object CMakeFiles/arlobot_core.dir/core/config.c.o
+[ 10%] Building C object CMakeFiles/arlobot_core.dir/core/nvmcore.c.o
+[ 11%] Building C object CMakeFiles/arlobot_core.dir/core/safety.c.o
+[ 13%] Building C object CMakeFiles/arlobot_core.dir/core/app.c.o
+[ 14%] Building C object CMakeFiles/arlobot_core.dir/gen/arlobot_codec.c.o
+[ 15%] Linking C static library libarlobot_core.a
+[ 15%] Built target arlobot_core
+[ 17%] Building C object CMakeFiles/arlobot_sim.dir/adapters/sim/main.c.o
+[ 18%] Building C object CMakeFiles/arlobot_sim.dir/adapters/sim/link_tcp.c.o
+[ 19%] Building C object CMakeFiles/arlobot_sim.dir/adapters/sim/nvm_file.c.o
+[ 21%] Building C object CMakeFiles/arlobot_sim.dir/adapters/sim/wdt.c.o
+[ 22%] Building C object CMakeFiles/arlobot_sim.dir/adapters/sim/plant.c.o
+[ 23%] Building C object CMakeFiles/arlobot_sim.dir/adapters/sim/sim_ports.c.o
+[ 25%] Building C object CMakeFiles/arlobot_sim.dir/adapters/sim/dbc_sim.c.o
+[ 26%] Linking C executable arlobot_sim
+[ 26%] Built target arlobot_sim
+[ 27%] Building C object CMakeFiles/arlobot_sim_fi.dir/adapters/sim/main.c.o
+[ 28%] Building C object CMakeFiles/arlobot_sim_fi.dir/adapters/sim/link_tcp.c.o
+[ 30%] Building C object CMakeFiles/arlobot_sim_fi.dir/adapters/sim/nvm_file.c.o
+[ 31%] Building C object CMakeFiles/arlobot_sim_fi.dir/adapters/sim/wdt.c.o
+[ 32%] Building C object CMakeFiles/arlobot_sim_fi.dir/adapters/sim/plant.c.o
+[ 34%] Building C object CMakeFiles/arlobot_sim_fi.dir/adapters/sim/sim_ports.c.o
+[ 35%] Building C object CMakeFiles/arlobot_sim_fi.dir/adapters/sim/faultinj.c.o
+[ 36%] Building C object CMakeFiles/arlobot_sim_fi.dir/adapters/sim/dbc_sim.c.o
+[ 38%] Linking C executable arlobot_sim_fi
+[ 38%] Built target arlobot_sim_fi
+[ 39%] Building C object vendor/CMakeFiles/unity.dir/unity/src/unity.c.o
+[ 40%] Linking C static library libunity.a
+[ 40%] Built target unity
+[ 42%] Building C object CMakeFiles/test_nvm_file.dir/test/test_nvm_file.c.o
+[ 43%] Building C object CMakeFiles/test_nvm_file.dir/adapters/sim/nvm_file.c.o
+[ 44%] Linking C executable test_nvm_file
+[ 44%] Built target test_nvm_file
+[ 46%] Building C object CMakeFiles/test_wdt.dir/test/test_wdt.c.o
+[ 47%] Building C object CMakeFiles/test_wdt.dir/adapters/sim/wdt.c.o
+[ 48%] Linking C executable test_wdt
+[ 48%] Built target test_wdt
+[ 50%] Building C object CMakeFiles/test_wdt_seam.dir/test/test_wdt.c.o
+[ 51%] Building C object CMakeFiles/test_wdt_seam.dir/adapters/sim/wdt.c.o
+[ 52%] Linking C executable test_wdt_seam
+[ 52%] Built target test_wdt_seam
+[ 53%] Building C object CMakeFiles/test_dbc.dir/test/test_dbc.c.o
+[ 55%] Linking C executable test_dbc
+[ 55%] Built target test_dbc
+[ 56%] Building C object CMakeFiles/test_dbc_disabled.dir/test/test_dbc_disabled.c.o
+[ 57%] Linking C executable test_dbc_disabled
+[ 57%] Built target test_dbc_disabled
+[ 59%] Building C object CMakeFiles/test_plant.dir/test/test_plant.c.o
+[ 60%] Building C object CMakeFiles/test_plant.dir/adapters/sim/plant.c.o
+[ 61%] Linking C executable test_plant
+[ 61%] Built target test_plant
+[ 63%] Building C object CMakeFiles/test_faultinj.dir/test/test_faultinj.c.o
+[ 64%] Building C object CMakeFiles/test_faultinj.dir/adapters/sim/faultinj.c.o
+[ 65%] Building C object CMakeFiles/test_faultinj.dir/adapters/sim/plant.c.o
+[ 67%] Linking C executable test_faultinj
+[ 67%] Built target test_faultinj
+[ 68%] Building C object CMakeFiles/test_vectors.dir/test/test_vectors.c.o
+[ 69%] Linking C executable test_vectors
+[ 69%] Built target test_vectors
+[ 71%] Building C object CMakeFiles/test_framing.dir/test/test_framing.c.o
+[ 72%] Linking C executable test_framing
+[ 72%] Built target test_framing
+[ 73%] Building C object CMakeFiles/test_session.dir/test/test_session.c.o
+[ 75%] Linking C executable test_session
+[ 75%] Built target test_session
+[ 76%] Building C object CMakeFiles/test_modectl.dir/test/test_modectl.c.o
+[ 77%] Linking C executable test_modectl
+[ 77%] Built target test_modectl
+[ 78%] Building C object CMakeFiles/test_caltab.dir/test/test_caltab.c.o
+[ 80%] Linking C executable test_caltab
+[ 80%] Built target test_caltab
+[ 81%] Building C object CMakeFiles/test_odom.dir/test/test_odom.c.o
+[ 82%] Linking C executable test_odom
+[ 82%] Built target test_odom
+[ 84%] Building C object CMakeFiles/test_pid.dir/test/test_pid.c.o
+[ 85%] Linking C executable test_pid
+[ 85%] Built target test_pid
+[ 86%] Building C object CMakeFiles/test_config.dir/test/test_config.c.o
+[ 88%] Linking C executable test_config
+[ 88%] Built target test_config
+[ 89%] Building C object CMakeFiles/test_safety.dir/test/test_safety.c.o
+[ 90%] Linking C executable test_safety
+[ 90%] Built target test_safety
+[ 92%] Building C object CMakeFiles/test_app.dir/test/test_app.c.o
+[ 93%] Linking C executable test_app
+[ 93%] Built target test_app
+[ 94%] Building C object CMakeFiles/test_nvram.dir/test/test_nvram.c.o
+[ 96%] Building C object CMakeFiles/test_nvram.dir/adapters/sim/nvm_file.c.o
+[ 97%] Linking C executable test_nvram
+[ 97%] Built target test_nvram
+[ 98%] Building C object CMakeFiles/test_nvm_boot.dir/test/test_nvm_boot.c.o
+[100%] Linking C executable test_nvm_boot
+[100%] Built target test_nvm_boot
+==> step 3/12: test
+Internal ctest changing into directory: /work/build-pry7
+Test project /work/build-pry7
+      Start  1: sim_smoke
+ 1/22 Test  #1: sim_smoke ........................   Passed   36.11 sec
+      Start  2: fi_stall_pin
+ 2/22 Test  #2: fi_stall_pin .....................   Passed    5.61 sec
+      Start  3: test_nvm_file
+ 3/22 Test  #3: test_nvm_file ....................   Passed    0.00 sec
+      Start  4: test_wdt
+ 4/22 Test  #4: test_wdt .........................   Passed    1.10 sec
+      Start  5: test_wdt_seam
+ 5/22 Test  #5: test_wdt_seam ....................   Passed    0.00 sec
+      Start  6: test_dbc
+ 6/22 Test  #6: test_dbc .........................   Passed    0.00 sec
+      Start  7: test_dbc_disabled
+ 7/22 Test  #7: test_dbc_disabled ................   Passed    0.00 sec
+      Start  8: test_plant
+ 8/22 Test  #8: test_plant .......................   Passed    0.00 sec
+      Start  9: test_faultinj
+ 9/22 Test  #9: test_faultinj ....................   Passed    0.00 sec
+      Start 10: faultinj_symbol_check
+10/22 Test #10: faultinj_symbol_check ............   Passed    0.03 sec
+      Start 11: test_vectors
+11/22 Test #11: test_vectors .....................   Passed    0.00 sec
+      Start 12: test_framing
+12/22 Test #12: test_framing .....................   Passed    0.00 sec
+      Start 13: test_session
+13/22 Test #13: test_session .....................   Passed    0.00 sec
+      Start 14: test_modectl
+14/22 Test #14: test_modectl .....................   Passed    0.00 sec
+      Start 15: test_caltab
+15/22 Test #15: test_caltab ......................   Passed    0.00 sec
+      Start 16: test_odom
+16/22 Test #16: test_odom ........................   Passed    0.06 sec
+      Start 17: test_pid
+17/22 Test #17: test_pid .........................   Passed    0.00 sec
+      Start 18: test_config
+18/22 Test #18: test_config ......................   Passed    0.00 sec
+      Start 19: test_safety
+19/22 Test #19: test_safety ......................   Passed    0.00 sec
+      Start 20: test_app
+20/22 Test #20: test_app .........................   Passed    0.00 sec
+      Start 21: test_nvram
+21/22 Test #21: test_nvram .......................   Passed    0.02 sec
+      Start 22: test_nvm_boot
+22/22 Test #22: test_nvm_boot ....................   Passed    0.00 sec
+
+100% tests passed, 0 tests failed out of 22
+
+Total Test time (real) =  42.95 sec
+============================= test session starts ==============================
+platform linux -- Python 3.12.3, pytest-9.2.0, pluggy-1.7.0
+rootdir: /work/host
+configfile: pyproject.toml
+plugins: syrupy-7.0.4, textual-snapshot-1.1.0, platformdirs-4.16.0
+collected 484 items
+
+host/tests/test_bridge_failsafe.py ...............                       [  3%]
+host/tests/test_bridge_flock.py ....                                     [  3%]
+host/tests/test_bridge_reconnect.py .......                              [  5%]
+host/tests/test_bridge_relay.py .........                                [  7%]
+host/tests/test_bridge_ros_contract.py ..............................    [ 13%]
+host/tests/test_bridge_ros_docker.py ssssssssss                          [ 15%]
+host/tests/test_bridge_sim.py .....                                      [ 16%]
+host/tests/test_cal_assembly.py ...................                      [ 20%]
+host/tests/test_cal_e2e_sim.py ...                                       [ 21%]
+host/tests/test_cal_ladder.py ...........                                [ 23%]
+host/tests/test_cal_run.py ................                              [ 26%]
+host/tests/test_cli.py .........                                         [ 28%]
+host/tests/test_cli_e2e.py ....                                          [ 29%]
+host/tests/test_console_pose.py .........                                [ 31%]
+host/tests/test_console_session.py ..................                    [ 34%]
+host/tests/test_console_verbs.py ..............                          [ 37%]
+host/tests/test_link_framing.py ..................                       [ 41%]
+host/tests/test_link_serial.py .................                         [ 45%]
+host/tests/test_link_session.py ......................                   [ 49%]
+host/tests/test_link_tcp.py .......                                      [ 51%]
+host/tests/test_link_vectors.py ........................................ [ 59%]
+................                                                         [ 62%]
+host/tests/test_make_sh_stale_cache.py .....                             [ 63%]
+host/tests/test_packaging_tui_extra.py ....                              [ 64%]
+host/tests/test_session_conformance_sim.py .....                         [ 65%]
+host/tests/test_smoke.py ..                                              [ 65%]
+host/tests/test_tui_app.py ...................                           [ 69%]
+host/tests/test_tui_keys.py .......                                      [ 71%]
+host/tests/test_tui_repl.py ...........                                  [ 73%]
+host/tests/test_tui_teleop.py ............................               [ 79%]
+host/tests/test_tui_topdown.py ...........                               [ 81%]
+host/tests/test_tune_capture_fake.py ..............                      [ 84%]
+host/tests/test_tune_e2e_sim.py ...                                      [ 85%]
+host/tests/test_tune_fit.py ..............                               [ 88%]
+host/tests/test_vectors.py ............................................. [ 97%]
+.............                                                            [100%]
+
+--------------------------- snapshot report summary ----------------------------
+8 snapshots passed.
+================= 474 passed, 10 skipped in 755.28s (0:12:35) ==================
+============================= test session starts ==============================
+platform linux -- Python 3.12.3, pytest-9.2.0, pluggy-1.7.0
+rootdir: /work/protocol/codegen
+configfile: pyproject.toml
+plugins: syrupy-7.0.4, textual-snapshot-1.1.0, platformdirs-4.16.0
+collected 110 items
+
+protocol/codegen/tests/test_render_codec_c.py ..                         [  1%]
+protocol/codegen/tests/test_vectors_selfcheck.py ....................... [ 22%]
+........................................................................ [ 88%]
+.............                                                            [100%]
+
+============================= 110 passed in 0.11s ==============================
+PASS: ci gate completed (requested steps: build test)
+LEG_test_EXIT=0
+===== LEG: sanitize =====
+Resolved 33 packages in 1ms
+Checked 31 packages in 0.23ms
+ok   cmake    cmake version 4.5.1
+ok   ninja    1.13.2.git.kitware.jobserver-pipe-1
+ok   pytest   pytest 9.2.0
+ok   ruff     ruff 0.17.8
+ok   black    black, 26.12.0 (compiled: yes)
+ok   zig cc   clang version 22.1.8
+toolchain check OK: python 3.12.3, manifest toolchain.json (image arlobot-tools:dev)
+bootstrap complete: toolchain ready in /work/.venv
+toolchain check OK: python 3.12.3, manifest toolchain.json (image arlobot-tools:dev)
+==> step 9/12: sanitize
+  cmake: cmake version 3.28.3 (cmake); build dir: build-pry7-sanitize
+  compiler: system cc (cc (Ubuntu 13.3.0-6ubuntu2~24.04.2) 13.3.0)
+  ccache launcher: -DCMAKE_C_COMPILER_LAUNCHER=ccache (CCACHE_DIR=/ccache)
+-- The C compiler identification is GNU 13.3.0
+-- Detecting C compiler ABI info
+-- Detecting C compiler ABI info - done
+-- Check for working C compiler: /usr/bin/cc - skipped
+-- Detecting C compile features
+-- Detecting C compile features - done
+-- Configuring done (0.1s)
+-- Generating done (0.0s)
+-- Build files have been written to: /work/build-pry7-sanitize
+[  1%] Building C object CMakeFiles/arlobot_core.dir/core/framing.c.o
+[  2%] Building C object CMakeFiles/arlobot_core.dir/core/session.c.o
+[  3%] Building C object CMakeFiles/arlobot_core.dir/core/modectl.c.o
+[  5%] Building C object CMakeFiles/arlobot_core.dir/core/caltab.c.o
+[  6%] Building C object CMakeFiles/arlobot_core.dir/core/odom.c.o
+[  7%] Building C object CMakeFiles/arlobot_core.dir/core/pid.c.o
+[  9%] Building C object CMakeFiles/arlobot_core.dir/core/config.c.o
+[ 10%] Building C object CMakeFiles/arlobot_core.dir/core/nvmcore.c.o
+[ 11%] Building C object CMakeFiles/arlobot_core.dir/core/safety.c.o
+[ 13%] Building C object CMakeFiles/arlobot_core.dir/core/app.c.o
+[ 14%] Building C object CMakeFiles/arlobot_core.dir/gen/arlobot_codec.c.o
+[ 15%] Linking C static library libarlobot_core.a
+[ 15%] Built target arlobot_core
+[ 17%] Building C object CMakeFiles/arlobot_sim.dir/adapters/sim/main.c.o
+[ 18%] Building C object CMakeFiles/arlobot_sim.dir/adapters/sim/link_tcp.c.o
+[ 19%] Building C object CMakeFiles/arlobot_sim.dir/adapters/sim/nvm_file.c.o
+[ 21%] Building C object CMakeFiles/arlobot_sim.dir/adapters/sim/wdt.c.o
+[ 22%] Building C object CMakeFiles/arlobot_sim.dir/adapters/sim/plant.c.o
+[ 23%] Building C object CMakeFiles/arlobot_sim.dir/adapters/sim/sim_ports.c.o
+[ 25%] Building C object CMakeFiles/arlobot_sim.dir/adapters/sim/dbc_sim.c.o
+[ 26%] Linking C executable arlobot_sim
+[ 26%] Built target arlobot_sim
+[ 27%] Building C object CMakeFiles/arlobot_sim_fi.dir/adapters/sim/main.c.o
+[ 28%] Building C object CMakeFiles/arlobot_sim_fi.dir/adapters/sim/link_tcp.c.o
+[ 30%] Building C object CMakeFiles/arlobot_sim_fi.dir/adapters/sim/nvm_file.c.o
+[ 31%] Building C object CMakeFiles/arlobot_sim_fi.dir/adapters/sim/wdt.c.o
+[ 32%] Building C object CMakeFiles/arlobot_sim_fi.dir/adapters/sim/plant.c.o
+[ 34%] Building C object CMakeFiles/arlobot_sim_fi.dir/adapters/sim/sim_ports.c.o
+[ 35%] Building C object CMakeFiles/arlobot_sim_fi.dir/adapters/sim/faultinj.c.o
+[ 36%] Building C object CMakeFiles/arlobot_sim_fi.dir/adapters/sim/dbc_sim.c.o
+[ 38%] Linking C executable arlobot_sim_fi
+[ 38%] Built target arlobot_sim_fi
+[ 39%] Building C object vendor/CMakeFiles/unity.dir/unity/src/unity.c.o
+[ 40%] Linking C static library libunity.a
+[ 40%] Built target unity
+[ 42%] Building C object CMakeFiles/test_nvm_file.dir/test/test_nvm_file.c.o
+[ 43%] Building C object CMakeFiles/test_nvm_file.dir/adapters/sim/nvm_file.c.o
+[ 44%] Linking C executable test_nvm_file
+[ 44%] Built target test_nvm_file
+[ 46%] Building C object CMakeFiles/test_wdt.dir/test/test_wdt.c.o
+[ 47%] Building C object CMakeFiles/test_wdt.dir/adapters/sim/wdt.c.o
+[ 48%] Linking C executable test_wdt
+[ 48%] Built target test_wdt
+[ 50%] Building C object CMakeFiles/test_wdt_seam.dir/test/test_wdt.c.o
+[ 51%] Building C object CMakeFiles/test_wdt_seam.dir/adapters/sim/wdt.c.o
+[ 52%] Linking C executable test_wdt_seam
+[ 52%] Built target test_wdt_seam
+[ 53%] Building C object CMakeFiles/test_dbc.dir/test/test_dbc.c.o
+[ 55%] Linking C executable test_dbc
+[ 55%] Built target test_dbc
+[ 56%] Building C object CMakeFiles/test_dbc_disabled.dir/test/test_dbc_disabled.c.o
+[ 57%] Linking C executable test_dbc_disabled
+[ 57%] Built target test_dbc_disabled
+[ 59%] Building C object CMakeFiles/test_plant.dir/test/test_plant.c.o
+[ 60%] Building C object CMakeFiles/test_plant.dir/adapters/sim/plant.c.o
+[ 61%] Linking C executable test_plant
+[ 61%] Built target test_plant
+[ 63%] Building C object CMakeFiles/test_faultinj.dir/test/test_faultinj.c.o
+[ 64%] Building C object CMakeFiles/test_faultinj.dir/adapters/sim/faultinj.c.o
+[ 65%] Building C object CMakeFiles/test_faultinj.dir/adapters/sim/plant.c.o
+[ 67%] Linking C executable test_faultinj
+[ 67%] Built target test_faultinj
+[ 68%] Building C object CMakeFiles/test_vectors.dir/test/test_vectors.c.o
+[ 69%] Linking C executable test_vectors
+[ 69%] Built target test_vectors
+[ 71%] Building C object CMakeFiles/test_framing.dir/test/test_framing.c.o
+[ 72%] Linking C executable test_framing
+[ 72%] Built target test_framing
+[ 73%] Building C object CMakeFiles/test_session.dir/test/test_session.c.o
+[ 75%] Linking C executable test_session
+[ 75%] Built target test_session
+[ 76%] Building C object CMakeFiles/test_modectl.dir/test/test_modectl.c.o
+[ 77%] Linking C executable test_modectl
+[ 77%] Built target test_modectl
+[ 78%] Building C object CMakeFiles/test_caltab.dir/test/test_caltab.c.o
+[ 80%] Linking C executable test_caltab
+[ 80%] Built target test_caltab
+[ 81%] Building C object CMakeFiles/test_odom.dir/test/test_odom.c.o
+[ 82%] Linking C executable test_odom
+[ 82%] Built target test_odom
+[ 84%] Building C object CMakeFiles/test_pid.dir/test/test_pid.c.o
+[ 85%] Linking C executable test_pid
+[ 85%] Built target test_pid
+[ 86%] Building C object CMakeFiles/test_config.dir/test/test_config.c.o
+[ 88%] Linking C executable test_config
+[ 88%] Built target test_config
+[ 89%] Building C object CMakeFiles/test_safety.dir/test/test_safety.c.o
+[ 90%] Linking C executable test_safety
+[ 90%] Built target test_safety
+[ 92%] Building C object CMakeFiles/test_app.dir/test/test_app.c.o
+[ 93%] Linking C executable test_app
+[ 93%] Built target test_app
+[ 94%] Building C object CMakeFiles/test_nvram.dir/test/test_nvram.c.o
+[ 96%] Building C object CMakeFiles/test_nvram.dir/adapters/sim/nvm_file.c.o
+[ 97%] Linking C executable test_nvram
+[ 97%] Built target test_nvram
+[ 98%] Building C object CMakeFiles/test_nvm_boot.dir/test/test_nvm_boot.c.o
+[100%] Linking C executable test_nvm_boot
+[100%] Built target test_nvm_boot
+Internal ctest changing into directory: /work/build-pry7-sanitize
+Test project /work/build-pry7-sanitize
+      Start  1: sim_smoke
+ 1/22 Test  #1: sim_smoke ........................   Passed   35.79 sec
+      Start  2: fi_stall_pin
+ 2/22 Test  #2: fi_stall_pin .....................   Passed    5.61 sec
+      Start  3: test_nvm_file
+ 3/22 Test  #3: test_nvm_file ....................   Passed    0.00 sec
+      Start  4: test_wdt
+ 4/22 Test  #4: test_wdt .........................   Passed    1.11 sec
+      Start  5: test_wdt_seam
+ 5/22 Test  #5: test_wdt_seam ....................   Passed    0.01 sec
+      Start  6: test_dbc
+ 6/22 Test  #6: test_dbc .........................   Passed    0.00 sec
+      Start  7: test_dbc_disabled
+ 7/22 Test  #7: test_dbc_disabled ................   Passed    0.00 sec
+      Start  8: test_plant
+ 8/22 Test  #8: test_plant .......................   Passed    0.00 sec
+      Start  9: test_faultinj
+ 9/22 Test  #9: test_faultinj ....................   Passed    0.00 sec
+      Start 10: faultinj_symbol_check
+10/22 Test #10: faultinj_symbol_check ............   Passed    0.03 sec
+      Start 11: test_vectors
+11/22 Test #11: test_vectors .....................   Passed    0.01 sec
+      Start 12: test_framing
+12/22 Test #12: test_framing .....................   Passed    0.00 sec
+      Start 13: test_session
+13/22 Test #13: test_session .....................   Passed    0.00 sec
+      Start 14: test_modectl
+14/22 Test #14: test_modectl .....................   Passed    0.00 sec
+      Start 15: test_caltab
+15/22 Test #15: test_caltab ......................   Passed    0.00 sec
+      Start 16: test_odom
+16/22 Test #16: test_odom ........................   Passed    0.07 sec
+      Start 17: test_pid
+17/22 Test #17: test_pid .........................   Passed    0.00 sec
+      Start 18: test_config
+18/22 Test #18: test_config ......................   Passed    0.00 sec
+      Start 19: test_safety
+19/22 Test #19: test_safety ......................   Passed    0.00 sec
+      Start 20: test_app
+20/22 Test #20: test_app .........................   Passed    0.00 sec
+      Start 21: test_nvram
+21/22 Test #21: test_nvram .......................   Passed    0.02 sec
+      Start 22: test_nvm_boot
+22/22 Test #22: test_nvm_boot ....................   Passed    0.00 sec
+
+100% tests passed, 0 tests failed out of 22
+
+Total Test time (real) =  42.69 sec
+PASS: ci gate completed (requested steps: sanitize)
+LEG_sanitize_EXIT=0
+===== LEG: valgrind =====
+Resolved 33 packages in 1ms
+Checked 31 packages in 0.23ms
+ok   cmake    cmake version 4.5.1
+ok   ninja    1.13.2.git.kitware.jobserver-pipe-1
+ok   pytest   pytest 9.2.0
+ok   ruff     ruff 0.17.8
+ok   black    black, 26.12.0 (compiled: yes)
+ok   zig cc   clang version 22.1.8
+toolchain check OK: python 3.12.3, manifest toolchain.json (image arlobot-tools:dev)
+bootstrap complete: toolchain ready in /work/.venv
+toolchain check OK: python 3.12.3, manifest toolchain.json (image arlobot-tools:dev)
+==> step 2/12: build
+  cmake: cmake version 3.28.3 (cmake); build dir: build-pry7
+  compiler: system cc (cc (Ubuntu 13.3.0-6ubuntu2~24.04.2) 13.3.0)
+  ccache launcher: -DCMAKE_C_COMPILER_LAUNCHER=ccache (CCACHE_DIR=/ccache)
+-- Configuring done (0.0s)
+-- Generating done (0.0s)
+-- Build files have been written to: /work/build-pry7
+[ 15%] Built target arlobot_core
+[ 26%] Built target arlobot_sim
+[ 38%] Built target arlobot_sim_fi
+[ 40%] Built target unity
+[ 44%] Built target test_nvm_file
+[ 48%] Built target test_wdt
+[ 52%] Built target test_wdt_seam
+[ 55%] Built target test_dbc
+[ 57%] Built target test_dbc_disabled
+[ 61%] Built target test_plant
+[ 67%] Built target test_faultinj
+[ 69%] Built target test_vectors
+[ 72%] Built target test_framing
+[ 73%] Building C object CMakeFiles/test_session.dir/test/test_session.c.o
+[ 75%] Linking C executable test_session
+[ 75%] Built target test_session
+[ 77%] Built target test_modectl
+[ 80%] Built target test_caltab
+[ 82%] Built target test_odom
+[ 85%] Built target test_pid
+[ 88%] Built target test_config
+[ 90%] Built target test_safety
+[ 93%] Built target test_app
+[ 97%] Built target test_nvram
+[100%] Built target test_nvm_boot
+==> step 8/12: valgrind
+  memcheck: test_app
+/work/firmware/test/test_app.c:443:test_hello_ready:PASS
+/work/firmware/test/test_app.c:444:test_reply_order_within_drain:PASS
+/work/firmware/test/test_app.c:445:test_blocking_commit_skips_missed_ticks:PASS
+/work/firmware/test/test_app.c:446:test_suspend_resets_on_ok_commit:PASS
+/work/firmware/test/test_app.c:447:test_suspend_resets_on_bad_payload:PASS
+/work/firmware/test/test_app.c:448:test_suspend_resets_on_nvm_error:PASS
+/work/firmware/test/test_app.c:449:test_reboot_handshake_and_boot_fault_report:PASS
+/work/firmware/test/test_app.c:450:test_boot_fault_without_link_is_silent:PASS
+/work/firmware/test/test_app.c:451:test_tx_error_is_sticky_and_consumed:PASS
+/work/firmware/test/test_app.c:452:test_timeout_clamp:PASS
+
+-----------------------
+10 Tests 0 Failures 0 Ignored 
+OK
+  memcheck: test_caltab
+/work/firmware/test/test_caltab.c:541:test_mirror_symmetry_zero_and_extremes:PASS
+/work/firmware/test/test_caltab.c:542:test_mirror_zero_is_anchor:PASS
+/work/firmware/test/test_caltab.c:543:test_mirror_extremes_and_clamp:PASS
+/work/firmware/test/test_caltab.c:544:test_mirror_interpolation:PASS
+/work/firmware/test/test_caltab.c:545:test_mirror_monotonic_sweep:PASS
+/work/firmware/test/test_caltab.c:546:test_mirror_single_point:PASS
+/work/firmware/test/test_caltab.c:547:test_identity_fallback:PASS
+/work/firmware/test/test_caltab.c:548:test_load_guards:PASS
+/work/firmware/test/test_caltab.c:549:test_validator_accepts_valid_tables:PASS
+/work/firmware/test/test_caltab.c:550:test_validator_accepts_identity_payload:PASS
+/work/firmware/test/test_caltab.c:551:test_validator_rejects_sub_1500:PASS
+/work/firmware/test/test_caltab.c:552:test_validator_rejects_out_of_domain_high:PASS
+/work/firmware/test/test_caltab.c:553:test_validator_rejects_non_monotonic:PASS
+/work/firmware/test/test_caltab.c:554:test_validator_rejects_non_monotonic_cps:PASS
+/work/firmware/test/test_caltab.c:555:test_validator_rejects_cps_range:PASS
+/work/firmware/test/test_caltab.c:556:test_validator_rejects_bad_crc:PASS
+/work/firmware/test/test_caltab.c:557:test_validator_rejects_bad_n_and_null:PASS
+/work/firmware/test/test_caltab.c:558:test_validator_rejects_golden_pre_b4_table:PASS
+/work/firmware/test/test_caltab.c:559:test_session_valid_table_dispatched:PASS
+/work/firmware/test/test_caltab.c:560:test_session_rejects_invalid_table:PASS
+/work/firmware/test/test_caltab.c:561:test_session_rejects_bad_crc_table:PASS
+/work/firmware/test/test_caltab.c:562:test_session_undecodable_body_passthrough:PASS
+/work/firmware/test/test_caltab.c:563:test_session_pre_hello_gate_first:PASS
+
+-----------------------
+23 Tests 0 Failures 0 Ignored 
+OK
+  memcheck: test_config
+/work/firmware/test/test_config.c:205:test_defaults_match_generated_table:PASS
+/work/firmware/test/test_config.c:206:test_bound_edges_in_out_per_key:PASS
+/work/firmware/test/test_config.c:207:test_unknown_key_bad_payload:PASS
+/work/firmware/test/test_config.c:208:test_telem_over_cap_rate_limit:PASS
+/work/firmware/test/test_config.c:209:test_rejected_set_leaves_store_untouched:PASS
+/work/firmware/test/test_config.c:210:test_reset_restores_defaults:PASS
+/work/firmware/test/test_config.c:211:test_null_safety:PASS
+
+-----------------------
+7 Tests 0 Failures 0 Ignored 
+OK
+  memcheck: test_dbc
+/work/firmware/test/test_dbc.c:154:test_true_predicate_no_fault:PASS
+/work/firmware/test/test_dbc.c:155:test_assert_failure_reports_kind_and_label:PASS
+/work/firmware/test/test_dbc.c:156:test_require_failure_reports_kind:PASS
+/work/firmware/test/test_dbc.c:157:test_ensure_failure_reports_kind:PASS
+/work/firmware/test/test_dbc.c:158:test_invariant_failure_reports_kind:PASS
+/work/firmware/test/test_dbc.c:159:test_unreachable_reports_kind:PASS
+/work/firmware/test/test_dbc.c:160:test_expression_evaluated_exactly_once:PASS
+/work/firmware/test/test_dbc.c:161:test_allege_enabled_behaves_like_assert:PASS
+
+-----------------------
+8 Tests 0 Failures 0 Ignored 
+OK
+  memcheck: test_dbc_disabled
+/work/firmware/test/test_dbc_disabled.c:56:test_contracts_compile_out:PASS
+/work/firmware/test/test_dbc_disabled.c:57:test_allege_still_evaluates:PASS
+
+-----------------------
+2 Tests 0 Failures 0 Ignored 
+OK
+  memcheck: test_faultinj
+/work/firmware/test/test_faultinj.c:348:test_same_seed_same_schedule:PASS
+arlobot_sim: fault injection — right wheel stalled at 1335 ms for 714 ms
+arlobot_sim: fault injection — right wheel stalled at 1335 ms for 714 ms
+/work/firmware/test/test_faultinj.c:349:test_same_seed_bit_identical_replay:PASS
+arlobot_sim: fault injection — left wheel stalled at 100 ms for 918 ms
+/work/firmware/test/test_faultinj.c:350:test_stall_window_freezes_wheel:PASS
+arlobot_sim: fault injection — left wheel stalled at 100 ms for 918 ms
+/work/firmware/test/test_faultinj.c:351:test_stall_releases_after_window:PASS
+/work/firmware/test/test_faultinj.c:352:test_disarmed_hook_is_noop:PASS
+arlobot_sim: fault injection armed — seed 7: left wheel stalls at 3000 ms for 1500 ms
+/work/firmware/test/test_faultinj.c:353:test_env_pins_override_seed_envelope:PASS
+arlobot_sim: fault injection armed — seed 7: left wheel stalls at 100 ms for 100 ms
+arlobot_sim: fault injection — left wheel stalled at 100 ms for 100 ms
+/work/firmware/test/test_faultinj.c:354:test_env_pin_window_freezes_plant:PASS
+arlobot_sim: fault injection armed — seed 7: left wheel stalls at 0 ms for 200 ms
+/work/firmware/test/test_faultinj.c:355:test_env_pin_start_zero_is_a_real_pin:PASS
+arlobot_sim: fault injection armed — seed 7: left wheel stalls at 10000 ms for 5000 ms
+/work/firmware/test/test_faultinj.c:356:test_env_pin_range_bounds:PASS
+arlobot_sim: fault injection armed — seed 7: left wheel stalls at 300 ms for 918 ms
+/work/firmware/test/test_faultinj.c:357:test_env_pin_beats_stall_after_ms_start:PASS
+arlobot_sim: fault injection armed — seed 7: left wheel stalls at 1661 ms for 918 ms
+arlobot_sim: fault injection armed — seed 7: left wheel stalls at 1661 ms for 918 ms
+/work/firmware/test/test_faultinj.c:358:test_env_pins_unset_keep_seed_envelope:PASS
+arlobot_sim: fault injection: ignoring ARLO_SIM_STALL_START_MS='abc' (want 0..10000)
+arlobot_sim: fault injection: ignoring ARLO_SIM_STALL_START_MS='abc' (want 0..10000)
+arlobot_sim: fault injection: ignoring ARLO_SIM_STALL_START_MS='-1' (want 0..10000)
+arlobot_sim: fault injection: ignoring ARLO_SIM_STALL_START_MS='-1' (want 0..10000)
+arlobot_sim: fault injection: ignoring ARLO_SIM_STALL_START_MS='1.5' (want 0..10000)
+arlobot_sim: fault injection: ignoring ARLO_SIM_STALL_START_MS='1.5' (want 0..10000)
+arlobot_sim: fault injection: ignoring ARLO_SIM_STALL_START_MS='12x' (want 0..10000)
+arlobot_sim: fault injection: ignoring ARLO_SIM_STALL_START_MS='12x' (want 0..10000)
+arlobot_sim: fault injection: ignoring ARLO_SIM_STALL_START_MS=' ' (want 0..10000)
+arlobot_sim: fault injection: ignoring ARLO_SIM_STALL_START_MS=' ' (want 0..10000)
+arlobot_sim: fault injection: ignoring ARLO_SIM_STALL_START_MS='10001' (want 0..10000)
+arlobot_sim: fault injection: ignoring ARLO_SIM_STALL_START_MS='10001' (want 0..10000)
+arlobot_sim: fault injection: ignoring ARLO_SIM_STALL_START_MS='99999999999999999999' (want 0..10000)
+arlobot_sim: fault injection: ignoring ARLO_SIM_STALL_START_MS='99999999999999999999' (want 0..10000)
+arlobot_sim: fault injection: ignoring ARLO_SIM_STALL_DURATION_MS='abc' (want 0..5000)
+arlobot_sim: fault injection: ignoring ARLO_SIM_STALL_DURATION_MS='abc' (want 0..5000)
+arlobot_sim: fault injection: ignoring ARLO_SIM_STALL_DURATION_MS='-1' (want 0..5000)
+arlobot_sim: fault injection: ignoring ARLO_SIM_STALL_DURATION_MS='-1' (want 0..5000)
+arlobot_sim: fault injection: ignoring ARLO_SIM_STALL_DURATION_MS='1.5' (want 0..5000)
+arlobot_sim: fault injection: ignoring ARLO_SIM_STALL_DURATION_MS='1.5' (want 0..5000)
+arlobot_sim: fault injection: ignoring ARLO_SIM_STALL_DURATION_MS='12x' (want 0..5000)
+arlobot_sim: fault injection: ignoring ARLO_SIM_STALL_DURATION_MS='12x' (want 0..5000)
+arlobot_sim: fault injection: ignoring ARLO_SIM_STALL_DURATION_MS=' ' (want 0..5000)
+arlobot_sim: fault injection: ignoring ARLO_SIM_STALL_DURATION_MS=' ' (want 0..5000)
+arlobot_sim: fault injection: ignoring ARLO_SIM_STALL_DURATION_MS='5001' (want 0..5000)
+arlobot_sim: fault injection: ignoring ARLO_SIM_STALL_DURATION_MS='5001' (want 0..5000)
+arlobot_sim: fault injection: ignoring ARLO_SIM_STALL_DURATION_MS='99999999999999999999' (want 0..5000)
+arlobot_sim: fault injection: ignoring ARLO_SIM_STALL_DURATION_MS='99999999999999999999' (want 0..5000)
+/work/firmware/test/test_faultinj.c:359:test_invalid_pin_values_rejected:PASS
+
+-----------------------
+12 Tests 0 Failures 0 Ignored 
+OK
+  memcheck: test_framing
+/work/firmware/test/test_framing.c:459:test_valid_frame:PASS
+/work/firmware/test/test_framing.c:460:test_empty_body_frame:PASS
+/work/firmware/test/test_framing.c:461:test_two_frames_one_feed:PASS
+/work/firmware/test/test_framing.c:462:test_bad_crc:PASS
+/work/firmware/test/test_framing.c:463:test_garbage_before_frame:PASS
+/work/firmware/test/test_framing.c:464:test_garbage_decodes_but_bad_crc:PASS
+/work/firmware/test/test_framing.c:465:test_split_across_feeds:PASS
+/work/firmware/test/test_framing.c:466:test_split_midframe_between_two_frames:PASS
+/work/firmware/test/test_framing.c:467:test_max_payload_accepted:PASS
+/work/firmware/test/test_framing.c:468:test_over_max_payload_resyncs:PASS
+/work/firmware/test/test_framing.c:469:test_runaway_segment_without_delimiter:PASS
+/work/firmware/test/test_framing.c:470:test_delimiter_flood:PASS
+/work/firmware/test/test_framing.c:471:test_flush_discards_partial_without_resync:PASS
+/work/firmware/test/test_framing.c:472:test_now_ms_recorded:PASS
+/work/firmware/test/test_framing.c:473:test_flood_then_valid_frame:PASS
+/work/firmware/test/test_framing.c:474:test_flood_across_feeds_counts_once:PASS
+/work/firmware/test/test_framing.c:475:test_gap_midframe_discards_and_recovers:PASS
+/work/firmware/test/test_framing.c:476:test_gap_exactly_50ms_no_resync:PASS
+/work/firmware/test/test_framing.c:477:test_gap_counts_exactly_once_per_event:PASS
+/work/firmware/test/test_framing.c:478:test_gap_wraparound:PASS
+/work/firmware/test/test_framing.c:479:test_gap_idle_link_no_resync_then_flood_recovers:PASS
+
+-----------------------
+21 Tests 0 Failures 0 Ignored 
+OK
+  memcheck: test_modectl
+/work/firmware/test/test_modectl.c:1962:test_init_state:PASS
+/work/firmware/test/test_modectl.c:1963:test_idle_to_pid:PASS
+/work/firmware/test/test_modectl.c:1964:test_idle_to_raw:PASS
+/work/firmware/test/test_modectl.c:1965:test_active_to_idle:PASS
+/work/firmware/test/test_modectl.c:1966:test_set_mode_same_noop:PASS
+/work/firmware/test/test_modectl.c:1967:test_active_swap_rejected:PASS
+/work/firmware/test/test_modectl.c:1968:test_set_mode_bad_payload:PASS
+/work/firmware/test/test_modectl.c:1969:test_control_in_idle_wrong_mode:PASS
+/work/firmware/test/test_modectl.c:1970:test_latch_blocks_entry:PASS
+/work/firmware/test/test_modectl.c:1971:test_latch_priority:PASS
+/work/firmware/test/test_modectl.c:1972:test_estop_from_active_modes:PASS
+/work/firmware/test/test_modectl.c:1973:test_estop_in_idle_latches:PASS
+/work/firmware/test/test_modectl.c:1974:test_estop_bad_payload:PASS
+/work/firmware/test/test_modectl.c:1975:test_estop_clear_magic:PASS
+/work/firmware/test/test_modectl.c:1976:test_estop_clear_in_active_mode:PASS
+/work/firmware/test/test_modectl.c:1977:test_cmd_vel_gating:PASS
+/work/firmware/test/test_modectl.c:1978:test_odom_enc_clear_in_active:PASS
+/work/firmware/test/test_modectl.c:1979:test_not_control_classes:PASS
+/work/firmware/test/test_modectl.c:1980:test_force_idle:PASS
+/work/firmware/test/test_modectl.c:1981:test_tick_records_clock:PASS
+/work/firmware/test/test_modectl.c:1982:test_s2_raw_arm_then_energize:PASS
+/work/firmware/test/test_modectl.c:1983:test_s2_raw_watchdog_expiry:PASS
+/work/firmware/test/test_modectl.c:1984:test_s2_raw_watchdog_refresh:PASS
+/work/firmware/test/test_modectl.c:1985:test_s2_raw_ping_malformed_no_refresh:PASS
+/work/firmware/test/test_modectl.c:1986:test_s2_raw_late_motor_rejected:PASS
+/work/firmware/test/test_modectl.c:1987:test_s13_settle_hold_blocks_then_releases:PASS
+/work/firmware/test/test_modectl.c:1988:test_s12_estop_raw_pre_arm:PASS
+/work/firmware/test/test_modectl.c:1989:test_raw_malformed_dropped:PASS
+/work/firmware/test/test_modectl.c:1990:test_raw_pwm_clamp_at_ingest:PASS
+/work/firmware/test/test_modectl.c:1991:test_raw_pwm_clamp_boundaries_and_mixed:PASS
+/work/firmware/test/test_modectl.c:1992:test_raw_pwm_clamp_settle_pending_replace:PASS
+/work/firmware/test/test_modectl.c:1993:test_raw_clamp_persistence_after_apply:PASS
+/work/firmware/test/test_modectl.c:1994:test_raw_clamp_persistence_pending_replace:PASS
+/work/firmware/test/test_modectl.c:1995:test_raw_clamp_energize_from_armed:PASS
+/work/firmware/test/test_modectl.c:1996:test_e3c_pid_timeout_ramp_then_idle:PASS
+/work/firmware/test/test_modectl.c:1997:test_e3c_cmd_vel_refreshes_timeout:PASS
+/work/firmware/test/test_modectl.c:1998:test_e3c_no_timeout_outside_pid:PASS
+/work/firmware/test/test_modectl.c:1999:test_e3c_expiry_without_callback_exits:PASS
+/work/firmware/test/test_modectl.c:2000:test_e3c_cmd_vel_during_ramp_cancels:PASS
+/work/firmware/test/test_modectl.c:2001:test_e3c_timeout_state_cleared_on_exit:PASS
+/work/firmware/test/test_modectl.c:2002:test_c22_nonfinite_rejected_in_every_mode:PASS
+/work/firmware/test/test_modectl.c:2003:test_c22_undecodable_outside_pid_stays_wrong_mode:PASS
+/work/firmware/test/test_modectl.c:2004:test_c22_finite_edges_accepted:PASS
+/work/firmware/test/test_modectl.c:2005:test_c22_malformed_in_pid_not_nonfinite:PASS
+/work/firmware/test/test_modectl.c:2006:test_c22_deadline_preserved_ramp_held_open:PASS
+/work/firmware/test/test_modectl.c:2007:test_c22_deadline_preserved_null_callback:PASS
+/work/firmware/test/test_modectl.c:2008:test_c22_flood_never_refreshes_or_cancels:PASS
+/work/firmware/test/test_modectl.c:2009:test_null_safety:PASS
+
+-----------------------
+48 Tests 0 Failures 0 Ignored 
+OK
+  memcheck: test_nvm_boot
+test/test_nvm_boot.c:278:test_boot_header_read_fail_sibling_valid_faults:PASS
+test/test_nvm_boot.c:279:test_boot_payload_read_fail_sibling_valid_faults:PASS
+test/test_nvm_boot.c:280:test_boot_read_fail_sibling_erased_invalid:PASS
+test/test_nvm_boot.c:281:test_boot_read_fail_scoped_to_one_blob:PASS
+test/test_nvm_boot.c:282:test_boot_two_valid_no_fault:PASS
+test/test_nvm_boot.c:283:test_boot_factory_no_fault:PASS
+test/test_nvm_boot.c:284:test_fault_cleared_by_good_commit:PASS
+
+-----------------------
+7 Tests 0 Failures 0 Ignored 
+OK
+  memcheck: test_nvm_file
+/work/firmware/test/test_nvm_file.c:255:test_missing_file_created_zero_filled:PASS
+/work/firmware/test/test_nvm_file.c:256:test_wrong_size_refuses_start:PASS
+/work/firmware/test/test_nvm_file.c:257:test_existing_file_used_as_is:PASS
+/work/firmware/test/test_nvm_file.c:258:test_row_write_read_roundtrip:PASS
+/work/firmware/test/test_nvm_file.c:259:test_bounds_and_alignment_rejected:PASS
+/work/firmware/test/test_nvm_file.c:260:test_erase_rows_zero_fills:PASS
+/work/firmware/test/test_nvm_file.c:261:test_globals_delegate_to_activated:PASS
+
+-----------------------
+7 Tests 0 Failures 0 Ignored 
+OK
+  memcheck: test_nvram
+test/test_nvram.c:1810:test_t1_factory_boot:PASS
+test/test_nvram.c:1811:test_t2_save_reboot_seq:PASS
+test/test_nvram.c:1812:test_t3_one_slot_corrupt_other_wins:PASS
+test/test_nvram.c:1813:test_t4_both_corrupt_defaults_fault_nack:PASS
+test/test_nvram.c:1814:test_t5_header_tampering_invalid:PASS
+test/test_nvram.c:1815:test_t6_seq_tiebreak:PASS
+test/test_nvram.c:1816:test_t7_torn_config_writes:PASS
+test/test_nvram.c:1817:test_t7_torn_cal_writes:PASS
+test/test_nvram.c:1818:test_t9_verify_window_corruption:PASS
+test/test_nvram.c:1819:test_t10_reentrant_commit_busy:PASS
+test/test_nvram.c:1820:test_t11_cal_fault_and_clear:PASS
+test/test_nvram.c:1821:test_t11_pid_gate_opens_on_good_save:PASS
+test/test_nvram.c:1822:test_t12_cfg_load_matrix:PASS
+test/test_nvram.c:1823:test_t10_cfg_save_busy_on_wire:PASS
+test/test_nvram.c:1824:test_cfg_save_load_magic_gate:PASS
+test/test_nvram.c:1825:test_t12_cfg_load_matrix_on_wire:PASS
+test/test_nvram.c:1826:test_t13_erase_all:PASS
+test/test_nvram.c:1827:test_feed_hook_erase_all_rows:PASS
+test/test_nvram.c:1828:test_feed_hook_commit_rows:PASS
+test/test_nvram.c:1829:test_feed_hook_failed_row_no_feed:PASS
+test/test_nvram.c:1830:test_feed_hook_null_ops_ok:PASS
+test/test_nvram.c:1831:test_t15_file_policy:PASS
+test/test_nvram.c:1832:test_t17_out_of_bounds_values_invalid:PASS
+test/test_nvram.c:1833:test_a_noop_write_stale_valid_rejected:PASS
+test/test_nvram.c:1834:test_b_selfconsistent_slot_rejected_by_header_compare:PASS
+test/test_nvram.c:1835:test_c_crc_collision_payload_substitution:PASS
+test/test_nvram.c:1836:test_d1_header_read_failure_aborts_commit:PASS
+test/test_nvram.c:1837:test_d2_payload_read_failure_aborts_commit:PASS
+test/test_nvram.c:1838:test_t20_seq_exhaustion_positive_boundary_config:PASS
+test/test_nvram.c:1839:test_t20_seq_exhaustion_positive_boundary_cal:PASS
+test/test_nvram.c:1840:test_t20_seq_exhaustion_rejects_before_write_config:PASS
+test/test_nvram.c:1841:test_t20_seq_exhaustion_rejects_before_write_cal:PASS
+test/test_nvram.c:1842:test_t20_seq_exhaustion_single_valid_slot_config:PASS
+test/test_nvram.c:1843:test_t20_seq_exhaustion_single_valid_slot_cal:PASS
+test/test_nvram.c:1844:test_erase_aware_flash_contract:PASS
+
+-----------------------
+35 Tests 0 Failures 0 Ignored 
+OK
+  memcheck: test_odom
+  sweep [-pi,pi] @0.0005: worst |sin|=1.672e-07 |cos|=1.603e-07
+/work/firmware/test/test_odom.c:1029:test_sweep_neg_pi_to_pi:PASS
+  seeded random [-2pi,2pi]: worst |sin|=2.125e-07 |cos|=1.737e-07
+/work/firmware/test/test_odom.c:1030:test_seeded_random_angles:PASS
+/work/firmware/test/test_odom.c:1031:test_edge_exact_values:PASS
+/work/firmware/test/test_odom.c:1032:test_wrap_just_past_pi:PASS
+/work/firmware/test/test_odom.c:1033:test_quadrant_monotonicity:PASS
+/work/firmware/test/test_odom.c:1034:test_odd_even_symmetry:PASS
+/work/firmware/test/test_odom.c:1035:test_null_output_guards:PASS
+/work/firmware/test/test_odom.c:1036:test_nonfinite_inputs:PASS
+/work/firmware/test/test_odom.c:1037:test_large_finite_angle:PASS
+/work/firmware/test/test_odom.c:1038:test_huge_finite_angle_returns_nan:PASS
+  band finiteness sweep (50000 angles): max |component|-1 = 1.192e-07 (tol 1e-06)
+/work/firmware/test/test_odom.c:1039:test_no_bound_band_finiteness_sweep:PASS
+  band degradation envelope (max |err| vs libm, per octave):
+    2^2 : max |err| = 2.376e-07  (envelope 9.537e-07)
+    2^3 : max |err| = 4.368e-07  (envelope 1.907e-06)
+    2^4 : max |err| = 1.351e-06  (envelope 3.815e-06)
+    2^5 : max |err| = 2.739e-06  (envelope 7.629e-06)
+    2^6 : max |err| = 5.396e-06  (envelope 1.526e-05)
+    2^7 : max |err| = 1.236e-05  (envelope 3.052e-05)
+    2^8 : max |err| = 2.656e-05  (envelope 6.104e-05)
+    2^9 : max |err| = 4.854e-05  (envelope 1.221e-04)
+    2^10: max |err| = 1.032e-04  (envelope 2.441e-04)
+    2^11: max |err| = 2.234e-04  (envelope 4.883e-04)
+    2^12: max |err| = 4.042e-04  (envelope 9.766e-04)
+    2^13: max |err| = 8.384e-04  (envelope 1.953e-03)
+    2^14: max |err| = 1.575e-03  (envelope 3.906e-03)
+    2^15: max |err| = 3.471e-03  (envelope 7.812e-03)
+    2^16: max |err| = 6.811e-03  (envelope 1.562e-02)
+    2^17: max |err| = 1.420e-02  (envelope 3.125e-02)
+    2^18: max |err| = 2.670e-02  (envelope 6.250e-02)
+    2^19: max |err| = 5.461e-02  (envelope 1.250e-01)
+    2^20: max |err| = 1.165e-01  (envelope 2.500e-01)
+    2^21: max |err| = 2.205e-01  (envelope 5.000e-01)
+    2^22: max |err| = 4.392e-01  (envelope 1.000e+00)
+    2^23: max |err| = 8.202e-01  (envelope 2.000e+00)
+    2^24: max |err| = 1.464e+00  (envelope 2.000e+00)
+    2^25: max |err| = 2.000e+00  (envelope 2.000e+00)
+    2^26: max |err| = 1.999e+00  (envelope 2.000e+00)
+/work/firmware/test/test_odom.c:1040:test_no_bound_band_degradation_envelope:PASS
+  band stall guard: 20000 sincos calls in 0.037793 s CPU (budget 5 s)
+/work/firmware/test/test_odom.c:1041:test_no_bound_band_terminates_bounded_time:PASS
+/work/firmware/test/test_odom.c:1042:test_odom_straight_line:PASS
+/work/firmware/test/test_odom.c:1043:test_odom_pure_rotation:PASS
+/work/firmware/test/test_odom.c:1044:test_odom_arc:PASS
+/work/firmware/test/test_odom.c:1045:test_odom_theta_wrap_at_pi:PASS
+/work/firmware/test/test_odom.c:1046:test_odom_negative_counts:PASS
+/work/firmware/test/test_odom.c:1047:test_odom_i32_counter_rollover:PASS
+  circular 1200 ticks: worst pose err=2.709e-05 (bound 1e-03)
+/work/firmware/test/test_odom.c:1048:test_odom_circular_vs_libm:PASS
+/work/firmware/test/test_odom.c:1049:test_odom_forward_conversion:PASS
+/work/firmware/test/test_odom.c:1050:test_odom_skipped_ticks:PASS
+/work/firmware/test/test_odom.c:1051:test_odom_clears_independent:PASS
+/work/firmware/test/test_odom.c:1052:test_odom_huge_dtheta_nan_pose_recovers:PASS
+/work/firmware/test/test_odom.c:1053:test_odom_inband_huge_dtheta_integrates:PASS
+
+-----------------------
+25 Tests 0 Failures 0 Ignored 
+OK
+  memcheck: test_pid
+/work/firmware/test/test_pid.c:555:test_init_state:PASS
+/work/firmware/test/test_pid.c:556:test_target_clamp:PASS
+/work/firmware/test/test_pid.c:557:test_gains_applied_live:PASS
+/work/firmware/test/test_pid.c:558:test_ramp_rate_bounds:PASS
+/work/firmware/test/test_pid.c:559:test_anti_windup:PASS
+/work/firmware/test/test_pid.c:560:test_ramp_to_zero_bounds:PASS
+/work/firmware/test/test_pid.c:561:test_modectl_seam_timeout_ramps_real_limiter:PASS
+/work/firmware/test/test_pid.c:562:test_stall_cfg_save_no_jump:PASS
+/work/firmware/test/test_pid.c:563:test_limits_applied_live:PASS
+/work/firmware/test/test_pid.c:564:test_null_safety:PASS
+
+-----------------------
+10 Tests 0 Failures 0 Ignored 
+OK
+  memcheck: test_plant
+/work/firmware/test/test_plant.c:113:test_zero_input_stays_still:PASS
+/work/firmware/test/test_plant.c:114:test_step_response_converges:PASS
+/work/firmware/test/test_plant.c:115:test_quantization_floor_blocks_counts:PASS
+/work/firmware/test/test_plant.c:116:test_counts_advance_above_floor:PASS
+/work/firmware/test/test_plant.c:117:test_negative_pwm_runs_backward:PASS
+/work/firmware/test/test_plant.c:118:test_deterministic_replay:PASS
+
+-----------------------
+6 Tests 0 Failures 0 Ignored 
+OK
+  memcheck: test_safety
+/work/firmware/test/test_safety.c:793:test_init_clean:PASS
+/work/firmware/test/test_safety.c:794:test_latch_reset_only_recovery:PASS
+/work/firmware/test/test_safety.c:795:test_loop_overrun_five_ticks:PASS
+/work/firmware/test/test_safety.c:796:test_near_miss_counters:PASS
+/work/firmware/test/test_safety.c:797:test_suspend_behavior:PASS
+/work/firmware/test/test_safety.c:798:test_suspend_resume_gap_absorbed:PASS
+/work/firmware/test/test_safety.c:799:test_commit_window_cal_success:PASS
+/work/firmware/test/test_safety.c:800:test_commit_window_config_success:PASS
+/work/firmware/test/test_safety.c:801:test_commit_window_write_failure_resumes:PASS
+/work/firmware/test/test_safety.c:802:test_commit_window_reject_resumes:PASS
+/work/firmware/test/test_safety.c:803:test_commit_window_busy_reentry_resumes:PASS
+/work/firmware/test/test_safety.c:804:test_erase_window_resume_guaranteed:PASS
+/work/firmware/test/test_safety.c:805:test_commit_window_partial_streak_breaks:PASS
+/work/firmware/test/test_safety.c:806:test_encoder_substitute_and_spikes:PASS
+/work/firmware/test/test_safety.c:807:test_encoder_five_consecutive_fault:PASS
+/work/firmware/test/test_safety.c:808:test_cmd_reject_bookkeeping:PASS
+/work/firmware/test/test_safety.c:809:test_counters_accumulate_since_boot:PASS
+
+-----------------------
+17 Tests 0 Failures 0 Ignored 
+OK
+  memcheck: test_session
+/work/firmware/test/test_session.c:1204:test_hello_happy_path:PASS
+/work/firmware/test/test_session.c:1205:test_major_mismatch_stays_unsync:PASS
+/work/firmware/test/test_session.c:1206:test_minor_high_accepted:PASS
+/work/firmware/test/test_session.c:1207:test_hello_ack_field_values:PASS
+/work/firmware/test/test_session.c:1208:test_ping_pre_hello_pong:PASS
+/work/firmware/test/test_session.c:1209:test_ping_after_ready:PASS
+/work/firmware/test/test_session.c:1210:test_not_ready_pre_hello:PASS
+/work/firmware/test/test_session.c:1211:test_pre_hello_gate_all_classes:PASS
+/work/firmware/test/test_session.c:1212:test_ready_commands_unhandled:PASS
+/work/firmware/test/test_session.c:1213:test_unknown_msg_nack_unsync:PASS
+/work/firmware/test/test_session.c:1214:test_unknown_msg_nack_ready:PASS
+/work/firmware/test/test_session.c:1215:test_known_command_unhandled_when_ready:PASS
+/work/firmware/test/test_session.c:1216:test_bad_hello_payload:PASS
+/work/firmware/test/test_session.c:1217:test_repeat_hello_reacks:PASS
+/work/firmware/test/test_session.c:1218:test_ack_scope_table:PASS
+/work/firmware/test/test_session.c:1219:test_ack_scope_unknown_ids:PASS
+/work/firmware/test/test_session.c:1220:test_ack_scope_behavior_consistency:PASS
+/work/firmware/test/test_session.c:1221:test_acked_pairing_session_owned:PASS
+/work/firmware/test/test_session.c:1222:test_acked_pairing_dispatcher:PASS
+/work/firmware/test/test_session.c:1223:test_back_to_back_in_order:PASS
+/work/firmware/test/test_session.c:1224:test_hello_frees_pending:PASS
+/work/firmware/test/test_session.c:1225:test_raw_motor_fire_and_forget:PASS
+/work/firmware/test/test_session.c:1226:test_raw_motor_liveness_counter:PASS
+/work/firmware/test/test_session.c:1227:test_raw_motor_liveness_decode_gated:PASS
+/work/firmware/test/test_session.c:1228:test_never_acked_emit_nothing:PASS
+/work/firmware/test/test_session.c:1229:test_nack_single_response_err_codes:PASS
+/work/firmware/test/test_session.c:1230:test_handover_ack_then_act:PASS
+/work/firmware/test/test_session.c:1231:test_failed_hello_is_complete_noop:PASS
+/work/firmware/test/test_session.c:1232:test_handover_leaves_live_config_untouched:PASS
+/work/firmware/test/test_session.c:1233:test_handover_queues_behind_inflight_cfg_save:PASS
+/work/firmware/test/test_session.c:1234:test_non_controlling_client_busy:PASS
+/work/firmware/test/test_session.c:1235:test_rehello_transfers_control:PASS
+/work/firmware/test/test_session.c:1236:test_ping_client_blind_watchdog_feed:PASS
+/work/firmware/test/test_session.c:1237:test_end_to_end_via_framing:PASS
+
+-----------------------
+34 Tests 0 Failures 0 Ignored 
+OK
+  memcheck: test_vectors
+/work/firmware/test/test_vectors.c:0:hello.json #0:PASS
+/work/firmware/test/test_vectors.c:0:hello.json #1:PASS
+/work/firmware/test/test_vectors.c:0:hello_ack.json #0:PASS
+/work/firmware/test/test_vectors.c:0:ping.json #0:PASS
+/work/firmware/test/test_vectors.c:0:ping.json #1:PASS
+/work/firmware/test/test_vectors.c:0:pong.json #0:PASS
+/work/firmware/test/test_vectors.c:0:ack.json #0:PASS
+/work/firmware/test/test_vectors.c:0:nack.json #0:PASS
+/work/firmware/test/test_vectors.c:0:reset.json #0:PASS
+/work/firmware/test/test_vectors.c:0:nvm_erase.json #0:PASS
+/work/firmware/test/test_vectors.c:0:cmd_vel.json #0:PASS
+/work/firmware/test/test_vectors.c:0:cmd_vel.json #1:PASS
+/work/firmware/test/test_vectors.c:0:set_mode.json #0:PASS
+/work/firmware/test/test_vectors.c:0:set_mode.json #1:PASS
+/work/firmware/test/test_vectors.c:0:estop.json #0:PASS
+/work/firmware/test/test_vectors.c:0:estop_clear.json #0:PASS
+/work/firmware/test/test_vectors.c:0:odom_clear.json #0:PASS
+/work/firmware/test/test_vectors.c:0:enc_clear.json #0:PASS
+/work/firmware/test/test_vectors.c:0:status.json #0:PASS
+/work/firmware/test/test_vectors.c:0:status.json #1:PASS
+/work/firmware/test/test_vectors.c:0:odom.json #0:PASS
+/work/firmware/test/test_vectors.c:0:odom.json #1:PASS
+/work/firmware/test/test_vectors.c:0:encoders.json #0:PASS
+/work/firmware/test/test_vectors.c:0:sample.json #0:PASS
+/work/firmware/test/test_vectors.c:0:sample.json #1:PASS
+/work/firmware/test/test_vectors.c:0:cal_get_table.json #0:PASS
+/work/firmware/test/test_vectors.c:0:cal_table.json #0:PASS
+/work/firmware/test/test_vectors.c:0:cal_table.json #1:PASS
+/work/firmware/test/test_vectors.c:0:cal_write_table.json #0:PASS
+/work/firmware/test/test_vectors.c:0:cal_clear.json #0:PASS
+/work/firmware/test/test_vectors.c:0:raw_motor.json #0:PASS
+/work/firmware/test/test_vectors.c:0:raw_motor.json #1:PASS
+/work/firmware/test/test_vectors.c:0:cfg_get.json #0:PASS
+/work/firmware/test/test_vectors.c:0:cfg_get.json #1:PASS
+/work/firmware/test/test_vectors.c:0:cfg_snapshot.json #0:PASS
+/work/firmware/test/test_vectors.c:0:cfg_snapshot.json #1:PASS
+/work/firmware/test/test_vectors.c:0:cfg_set.json #0:PASS
+/work/firmware/test/test_vectors.c:0:cfg_save.json #0:PASS
+/work/firmware/test/test_vectors.c:0:cfg_load.json #0:PASS
+/work/firmware/test/test_vectors.c:0:cfg_clear.json #0:PASS
+/work/firmware/test/test_vectors.c:0:fault.json #0:PASS
+/work/firmware/test/test_vectors.c:0:fault.json #1:PASS
+/work/firmware/test/test_vectors.c:0:fault_get.json #0:PASS
+/work/firmware/test/test_vectors.c:0:envelope_edge.json: seq_wrap #0:PASS
+/work/firmware/test/test_vectors.c:0:envelope_edge.json: seq_wrap #1:PASS
+/work/firmware/test/test_vectors.c:0:envelope_edge.json: crc_body_byte_pair #0:PASS
+/work/firmware/test/test_vectors.c:0:envelope_edge.json: crc_body_byte_pair #1:PASS
+/work/firmware/test/test_vectors.c:0:envelope_edge.json: crc_seq_pair #0:PASS
+/work/firmware/test/test_vectors.c:0:envelope_edge.json: crc_seq_pair #1:PASS
+/work/firmware/test/test_vectors.c:0:negatives.json: bad_crc #0:PASS
+/work/firmware/test/test_vectors.c:0:negatives.json: bad_crc #1:PASS
+/work/firmware/test/test_vectors.c:0:negatives.json: truncated_frame #0:PASS
+/work/firmware/test/test_vectors.c:0:negatives.json: truncated_frame #1:PASS
+/work/firmware/test/test_vectors.c:0:negatives.json: unknown_msg_id #0:PASS
+/work/firmware/test/test_vectors.c:0:negatives.json: unknown_msg_id #1:PASS
+/work/firmware/test/test_vectors.c:0:negatives.json: oversized_payload #0:PASS
+/work/firmware/test/test_vectors.c:0:negatives.json: oversized_payload #1:PASS
+
+-----------------------
+57 Tests 0 Failures 0 Ignored 
+OK
+  memcheck: test_wdt
+/work/firmware/test/test_wdt.c:361:test_feeding_prevents_expiry:PASS
+/work/firmware/test/test_wdt.c:362:test_expiry_without_feed:PASS
+/work/firmware/test/test_wdt.c:363:test_restart_clears_latch:PASS
+
+-----------------------
+3 Tests 0 Failures 0 Ignored 
+OK
+  memcheck: test_wdt_seam
+/work/firmware/test/test_wdt.c:302:test_seam_no_feed_expires_at_exact_timeout:PASS
+/work/firmware/test/test_wdt.c:303:test_seam_feed_at_deadline_minus_1_defeats:PASS
+/work/firmware/test/test_wdt.c:304:test_seam_feed_at_deadline_plus_1_does_not_defeat:PASS
+/work/firmware/test/test_wdt.c:305:test_seam_stop_before_wake_is_clean:PASS
+/work/firmware/test/test_wdt.c:306:test_seam_stop_after_expiry_waits_callback:PASS
+/work/firmware/test/test_wdt.c:307:test_seam_callback_lifetime_join_waits:PASS
+
+-----------------------
+6 Tests 0 Failures 0 Ignored 
+OK
+PASS: ci gate completed (requested steps: build valgrind)
+LEG_valgrind_EXIT=0
+===== LEG: sim =====
+Resolved 33 packages in 1ms
+Checked 31 packages in 0.18ms
+ok   cmake    cmake version 4.5.1
+ok   ninja    1.13.2.git.kitware.jobserver-pipe-1
+ok   pytest   pytest 9.2.0
+ok   ruff     ruff 0.17.8
+ok   black    black, 26.12.0 (compiled: yes)
+ok   zig cc   clang version 22.1.8
+toolchain check OK: python 3.12.3, manifest toolchain.json (image arlobot-tools:dev)
+bootstrap complete: toolchain ready in /work/.venv
+toolchain check OK: python 3.12.3, manifest toolchain.json (image arlobot-tools:dev)
+==> step 4/12: sim
+sim_smoke: PASS (CLI contract + HELLO/PING round trip + config/persist + plant + fault cases + Z1 M1 slice over wire and `arlo` CLI)
+PASS: ci gate completed (requested steps: sim)
+LEG_sim_EXIT=0
+===== LEG: tsan (expected kernel-blocked) =====
+Resolved 33 packages in 1ms
+Checked 31 packages in 0.24ms
+ok   cmake    cmake version 4.5.1
+ok   ninja    1.13.2.git.kitware.jobserver-pipe-1
+ok   pytest   pytest 9.2.0
+ok   ruff     ruff 0.17.8
+ok   black    black, 26.12.0 (compiled: yes)
+ok   zig cc   clang version 22.1.8
+toolchain check OK: python 3.12.3, manifest toolchain.json (image arlobot-tools:dev)
+bootstrap complete: toolchain ready in /work/.venv
+toolchain check OK: python 3.12.3, manifest toolchain.json (image arlobot-tools:dev)
+==> step 12/12: tsan
+  compiler: system cc (cc (Ubuntu 13.3.0-6ubuntu2~24.04.2) 13.3.0)
+  ccache launcher: -DCMAKE_C_COMPILER_LAUNCHER=ccache (CCACHE_DIR=/ccache)
+  preflight: TSan runtime smoke with cc
+ERROR: TSan preflight FAILED (exit 66) — the ThreadSanitizer runtime cannot run on this host.
+FATAL: ThreadSanitizer: unexpected memory mapping 0x742260672000-0x742260b00000
+Known cause: kernels with vm.mmap_rnd_bits > 30 (Ubuntu LP #2056762,
+google/sanitizers #1716). Remedies, in order of preference:
+  1. sysctl -w vm.mmap_rnd_bits=30 vm.mmap_rnd_bits_compat=30 (needs root;
+     not permitted inside restricted sandboxes)
+  2. run the leg under `setarch -R` (needs personality(), which sandbox
+     seccomp profiles often block)
+  3. LLVM >= 18.1 / GCC >= 15 re-exec with ASLR off automatically — same
+     personality() requirement as remedy 2
+This leg fails loudly by design: a TSan step that cannot run must never
+report PASS. See step_tsan in tools/ci.sh for this sandbox's evidence.
+FAILED: step 12/12 (tsan) (exit 1)
+LEG_tsan_EXIT=1
+GATE SCRIPT DONE
+SCRIPT_EXIT=0

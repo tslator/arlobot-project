@@ -1,0 +1,71 @@
+==22== Helgrind, a thread error detector
+==22== Copyright (C) 2007-2017, and GNU GPL'd, by OpenWorks LLP et al.
+==22== Using Valgrind-3.22.0 and LibVEX; rerun with -h for copyright info
+==22== Command: /work/build-pry7/arlobot_sim --tcp 127.0.0.1:52721 --nvm-file /tmp/tsan-s5-nqbplgyy/nvm.bin
+==22== Parent PID: 21
+==22== 
+==22== ---Thread-Announcement------------------------------------------
+==22== 
+==22== Thread #3 was created
+==22==    at 0x49908F3: clone (clone.S:76)
+==22==    by 0x4990A72: __clone_internal_fallback (clone-internal.c:64)
+==22==    by 0x4990A72: __clone_internal (clone-internal.c:109)
+==22==    by 0x490331F: create_thread (pthread_create.c:297)
+==22==    by 0x4903F74: pthread_create@@GLIBC_2.34 (pthread_create.c:836)
+==22==    by 0x4854975: ??? (in /usr/libexec/valgrind/vgpreload_helgrind-amd64-linux.so)
+==22==    by 0x10C6A7: wdt_start (in /work/build-pry7/arlobot_sim)
+==22==    by 0x10AC1A: sim_reboot (in /work/build-pry7/arlobot_sim)
+==22==    by 0x10B558: main (in /work/build-pry7/arlobot_sim)
+==22== 
+==22== ---Thread-Announcement------------------------------------------
+==22== 
+==22== Thread #1 is the program's root thread
+==22== 
+==22== ----------------------------------------------------------------
+==22== 
+==22== Possible data race during write of size 4 at 0x11F660 by thread #3
+==22== Locks held: none
+==22==    at 0x10A754: on_shutdown_signal (in /work/build-pry7/arlobot_sim)
+==22==    by 0x48AC32F: ??? (in /usr/lib/x86_64-linux-gnu/libc.so.6)
+==22==    by 0x48FFB40: __futex_abstimed_wait_common64 (futex-internal.c:57)
+==22==    by 0x48FFB40: __futex_abstimed_wait_common (futex-internal.c:87)
+==22==    by 0x48FFB40: __futex_abstimed_wait_cancelable64 (futex-internal.c:139)
+==22==    by 0x4902A5D: __pthread_cond_wait_common (pthread_cond_wait.c:503)
+==22==    by 0x4902A5D: pthread_cond_timedwait@@GLIBC_2.3.2 (pthread_cond_wait.c:652)
+==22==    by 0x4855C72: ??? (in /usr/libexec/valgrind/vgpreload_helgrind-amd64-linux.so)
+==22==    by 0x10C57B: wdt_thread (in /work/build-pry7/arlobot_sim)
+==22==    by 0x4854B7A: ??? (in /usr/libexec/valgrind/vgpreload_helgrind-amd64-linux.so)
+==22==    by 0x4903873: start_thread (pthread_create.c:447)
+==22==    by 0x4990903: clone (clone.S:100)
+==22== 
+==22== This conflicts with a previous read of size 4 by thread #1
+==22== Locks held: none
+==22==    at 0x10B50A: main (in /work/build-pry7/arlobot_sim)
+==22==  Address 0x11f660 is 0 bytes inside data symbol "g_shutdown_requested"
+==22== 
+==22== ----------------------------------------------------------------
+==22== 
+==22== Possible data race during read of size 4 at 0x11F660 by thread #1
+==22== Locks held: none
+==22==    at 0x10B50A: main (in /work/build-pry7/arlobot_sim)
+==22== 
+==22== This conflicts with a previous write of size 4 by thread #3
+==22== Locks held: none
+==22==    at 0x10A754: on_shutdown_signal (in /work/build-pry7/arlobot_sim)
+==22==    by 0x48AC32F: ??? (in /usr/lib/x86_64-linux-gnu/libc.so.6)
+==22==    by 0x48FFB40: __futex_abstimed_wait_common64 (futex-internal.c:57)
+==22==    by 0x48FFB40: __futex_abstimed_wait_common (futex-internal.c:87)
+==22==    by 0x48FFB40: __futex_abstimed_wait_cancelable64 (futex-internal.c:139)
+==22==    by 0x4902A5D: __pthread_cond_wait_common (pthread_cond_wait.c:503)
+==22==    by 0x4902A5D: pthread_cond_timedwait@@GLIBC_2.3.2 (pthread_cond_wait.c:652)
+==22==    by 0x4855C72: ??? (in /usr/libexec/valgrind/vgpreload_helgrind-amd64-linux.so)
+==22==    by 0x10C57B: wdt_thread (in /work/build-pry7/arlobot_sim)
+==22==    by 0x4854B7A: ??? (in /usr/libexec/valgrind/vgpreload_helgrind-amd64-linux.so)
+==22==    by 0x4903873: start_thread (pthread_create.c:447)
+==22==  Address 0x11f660 is 0 bytes inside data symbol "g_shutdown_requested"
+==22== 
+==22== 
+==22== Use --history-level=approx or =none to gain increased speed, at
+==22== the cost of reduced accuracy of conflicting-access information
+==22== For lists of detected and suppressed errors, rerun with: -s
+==22== ERROR SUMMARY: 2 errors from 2 contexts (suppressed: 379 from 26)

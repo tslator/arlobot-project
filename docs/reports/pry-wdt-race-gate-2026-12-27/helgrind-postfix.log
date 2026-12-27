@@ -1,0 +1,44 @@
++ cd /work/build-pry7
++ V=valgrind --tool=helgrind
++ valgrind --tool=helgrind --log-file=logs/helgrind-test_wdt.log ./test_wdt
+/work/firmware/test/test_wdt.c:361:test_feeding_prevents_expiry:PASS
+/work/firmware/test/test_wdt.c:362:test_expiry_without_feed:PASS
+/work/firmware/test/test_wdt.c:363:test_restart_clears_latch:PASS
+
+-----------------------
+3 Tests 0 Failures 0 Ignored 
+OK
++ echo HELGRIND_test_wdt_EXIT=0
++ valgrind --tool=helgrind --log-file=logs/helgrind-test_wdt_seam.log ./test_wdt_seam
+HELGRIND_test_wdt_EXIT=0
+/work/firmware/test/test_wdt.c:302:test_seam_no_feed_expires_at_exact_timeout:PASS
+/work/firmware/test/test_wdt.c:303:test_seam_feed_at_deadline_minus_1_defeats:PASS
+/work/firmware/test/test_wdt.c:304:test_seam_feed_at_deadline_plus_1_does_not_defeat:PASS
+/work/firmware/test/test_wdt.c:305:test_seam_stop_before_wake_is_clean:PASS
+/work/firmware/test/test_wdt.c:306:test_seam_stop_after_expiry_waits_callback:PASS
+/work/firmware/test/test_wdt.c:307:test_seam_callback_lifetime_join_waits:PASS
+
+-----------------------
+6 Tests 0 Failures 0 Ignored 
+OK
++ echo HELGRIND_test_wdt_seam_EXIT=0
+HELGRIND_test_wdt_seam_EXIT=0
++ cat
++ chmod +x helgrind-sim.sh
++ /work/.venv/bin/python /work/firmware/test/tsan_smoke.py /work/build-pry7/helgrind-sim.sh
+tsan_smoke: PASS — S5 (captured output, HELLO_ACK gates, FAULT wdt_reset, link severed, reboot HELLO/IDLE, SIGTERM exit 0, no TSan lines)
+HELGRIND_S5_SMOKE_EXIT=0
++ echo HELGRIND_S5_SMOKE_EXIT=0
++ grep -c Possible data race logs/helgrind-postfix.log
+== logs/helgrind-postfix.log: 1 data-race reports
++ echo == logs/helgrind-postfix.log: 1 data-race reports
++ grep -c Possible data race logs/helgrind-sim-s5.log
+== logs/helgrind-sim-s5.log: 2 data-race reports
++ echo == logs/helgrind-sim-s5.log: 2 data-race reports
++ grep -c Possible data race logs/helgrind-test_wdt.log
+== logs/helgrind-test_wdt.log: 0 data-race reports
++ echo == logs/helgrind-test_wdt.log: 0 data-race reports
++ grep -c Possible data race logs/helgrind-test_wdt_seam.log
+== logs/helgrind-test_wdt_seam.log: 0 data-race reports
++ echo == logs/helgrind-test_wdt_seam.log: 0 data-race reports
+EXIT=0

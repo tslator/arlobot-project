@@ -1,0 +1,23 @@
++ cd /work/build-pry7
++ rm -rf baseline-src baseline-build
++ mkdir -p baseline-src
++ cd /work
++ git archive cf665b4
++ tar -x -C /work/build-pry7/baseline-src
++ cd /work/build-pry7
++ cmake -G Ninja -S baseline-src/firmware -B baseline-build
++ cmake --build baseline-build --target test_wdt
++ cd baseline-build
++ valgrind --tool=helgrind --log-file=/work/build-pry7/logs/helgrind-baseline-test_wdt.log ./test_wdt
+/work/build-pry7/baseline-src/firmware/test/test_wdt.c:80:test_feeding_prevents_expiry:PASS
+/work/build-pry7/baseline-src/firmware/test/test_wdt.c:81:test_expiry_without_feed:PASS
+/work/build-pry7/baseline-src/firmware/test/test_wdt.c:82:test_restart_clears_latch:PASS
+
+-----------------------
+3 Tests 0 Failures 0 Ignored 
+OK
++ echo HELGRIND_BASELINE_EXIT=0
++ grep -c Possible data race /work/build-pry7/logs/helgrind-baseline-test_wdt.log
+HELGRIND_BASELINE_EXIT=0
+10
+EXIT=0
