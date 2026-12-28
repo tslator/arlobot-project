@@ -35,10 +35,13 @@ uint32_t time_ms(void) {
 
 void time_boot(void) {
     arlo_ms_counter = 0u;
-    /* Slot 0 is ours; CySysTickStart() is idempotent about init and
-     * starts the 1 ms interrupt that dispatches registered callbacks. */
-    (void)CySysTickSetCallback(0u, &time_tick_callback);
+    /* Order matters: CySysTickStart() runs CySysTickInit() on first call,
+     * and Init ZEROES the whole callback table — a callback registered
+     * before Start is silently wiped (this was the frozen-clock bug:
+     * SysTick fired every 1 ms but dispatched nothing). So start first,
+     * then claim slot 0 on the initialized table. */
     CySysTickStart();
+    (void)CySysTickSetCallback(0u, &time_tick_callback);
 }
 
 /* [] END OF FILE */

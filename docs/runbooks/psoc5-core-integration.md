@@ -335,3 +335,14 @@ observation, deviations.
   config edge never seen), `s_app.session.state` (1 = READY ⇒ HELLO
   worked, problem is TX-side), `s_rx_tail - s_rx_head` (RX ring
   occupancy).
+- 2026-12-28, cycle 9 `arlobot-a5s0` CLOSED approved (probe received
+  HELLO_ACK + PONG). Frozen LED split to `arlobot-rw30` and fixed:
+  `time_boot()` registered the SysTick slot-0 callback BEFORE
+  `CySysTickStart()`, and `CySysTickStart()`→`CySysTickInit()` zeroes
+  the whole callback table on first call — the counter increment was
+  silently wiped, so `time_ms()` never advanced (SysTick itself fired
+  fine; the dispatcher found all-NULL callbacks). Fix: start first,
+  then claim slot 0 on the initialized table. Unblocks the 1 Hz LED
+  blink and the 20 ms telemetry tick. Gate: LED blinks 1 Hz;
+  `uv run tools\psoc_probe.py COM<n> listen 5` streams telemetry after
+  a HELLO.
