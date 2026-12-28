@@ -405,3 +405,30 @@ observation, deviations.
   until RESET. Gate: build;
   LED blinks; HELLO/PING answer; telemetry streams; STATUS flags stay
   0x0000 (no self-raised fault).
+  **Approved 2026-12-28** — bench `gate` run ALL PASS: HELLO_ACK
+  CRC-OK, PONG, 250 ODOM + 25 STATUS in 5 s, median ODOM gap 20 ms,
+  497/497 frames CRC-OK, flags OR=0x0000, resync_max=0 — neither
+  self-raising detector tripped on the stationary bench robot.
+- 2026-12-28, `arlobot-28m2` landed (cycle 13, final stub cycle):
+  `core/modectl.c` added to the project (one whole
+  `CyPrjMgmtFileSerialize` block after `safety.c`) and the now-empty
+  `core_stubs.c` removed from the project and deleted from the repo
+  (user sources still 18: +modectl.c, -core_stubs.c). `modectl.c`
+  includes only `modectl.h` and `<string.h>` — no calls into
+  pid/nvmcore/caltab/config — so no new link dependency; all 9
+  stub-defined symbols exist in the real file. Link audit of the
+  whole core+gen layer (compile all to objects, diff undefined vs
+  defined): the only unresolved symbols are libc (`memset`/`memcpy`/
+  `memcmp`, stack-guard, GOT) and the 12 `ports/` APIs
+  (`time_ms`, `link_read`/`link_write_all`/`link_flush`,
+  `motor_set_pwm`/`motor_set_relay`, `encoder_get_counts`/
+  `encoder_clear`, `nvm_read`/`nvm_write_rows`/`nvm_erase_rows`,
+  `fault_wdt_feed`) — all implemented by adapter
+  files already in the project. `psoc_main.c` header comment updated
+  (stub-file reference retired). Behavior change: the mode FSM is
+  live — SET_MODE/CMD_VEL/ESTOP/RESET now get real ACK/NACK, the
+  2 s CMD_TIMEOUT and PID ramp apply, and STATUS `mode`/`pid_enabled`
+  become observable. Quiescent gate (robot stationary, no commands):
+  `gate` ALL PASS with `flags OR=0x0000`, `mode=0`; optional
+  positive check: SET_MODE(PID)+CMD_VEL(0,0) → ACKs, `pid_enabled`
+  set, then ESTOP → `estop_latched`.

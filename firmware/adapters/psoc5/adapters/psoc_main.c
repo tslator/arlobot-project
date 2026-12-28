@@ -7,8 +7,9 @@
  * directory (motor PWM/relays, QuadDec encoders, SysTick time_ms, WDT
  * stub, EEPROM nvm, USBUART link) in the safety §3 order, then the loop
  * drives the app contract (arlobot-4uj / arlobot-9r6 / arlobot-6s6k);
- * core modules the project has not integrated yet are stubbed in
- * core_stubs.c until their cycle lands.
+ * every core module the app links against is now compiled from
+ * firmware/core (the temporary core_stubs.c was removed when the last
+ * module landed).
  *
  * The file lives under adapters/ — a canonical source root — so every
  * user source the Creator project compiles resolves inside
