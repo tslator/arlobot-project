@@ -88,7 +88,7 @@ Headers are not project-gated.
 
 | # | Bead | Change | Windows verification |
 |---|------|--------|----------------------|
-| 0 | `arlobot-4dts` | Strip all 10 core `.c` entries from `firmware.cyprj` (baseline = known-good experiment state) | Clean build; step enters `motor_hw_boot()` then `encoder_hw_boot()` correctly |
+| 0 | `arlobot-4dts` | Strip **all** unrelated entries from `firmware.cyprj`: the 10 core `.c` files, the 4 other user sources (`arlobot_codec.c`, `sincos_bench.c`, `nvm_eeprom.c`, `link_usbuart.c`), and every Header Files entry — user sources are only `psoc_main.c` + `motor_hw.c` + `encoder_hw.c` | Clean build; step enters `motor_hw_boot()` then `encoder_hw_boot()` correctly |
 | 1 | `arlobot-9ate` | New `adapters/time_tick.c/.h`: 1 kHz SysTick, `time_ms()` per `ports/time.h`, `time_boot()`; `psoc_main` calls `time_boot()` | Build; step; watch tick counter increment |
 | 2 | `arlobot-6toi` | New `adapters/fault_wdt.c/.h`: **link-satisfying stub only** — `wdt_enable()` no-op (hardware OFF so it never bites during single-step), `fault_wdt_feed()` no-op, `fault_reset_cause()` → power-on, static markers, `fault_lvd_event()` false; bind `nvm_eeprom_set_feed()` to the no-op | Build; step. Real WDT is follow-up `arlobot-j8og` |
 | 3 | `arlobot-6tgc` | No `.cyprj` change: `psoc_main` adds `nvm_eeprom_init()` + `link_usbuart_boot()` | USB CDC enumerates; COM port appears on Windows |
@@ -124,4 +124,22 @@ Headers are not project-gated.
 Append one entry per completed cycle: date, bead, commit, build result,
 observation, deviations.
 
-- (sequence not started — awaiting maintainer go-ahead)
+- 2026-12-28, `arlobot-4dts`, commits `4a2604b` + `6e76f4e`: cycle 0
+  first pass (strip the 10 core `.c` entries) **FAILED verification** —
+  stepping still entered `arlobot_codec.c` (`arlo_cal_write_table_encode`,
+  ~line 1004) via a fabricated call stack `motor_hw_boot →
+  arlo_cal_write_table_encode → main`; no adapter references the codec,
+  so the frame is impossible. Deleting all object files + Clean did not
+  help. Two observations for the next Windows run: (a) the call stack
+  showed parameters as `<optimized out>`, which contradicts the expected
+  unoptimized Debug build — confirm the Debug configuration's C/C++
+  optimization is `-On` and that the debugger loads the freshly built
+  `.elf`/`.cld`; (b) per owner direction the `.cyprj` is now stripped to
+  the minimal relevant set — user sources are only `psoc_main.c`,
+  `motor_hw.c`, `encoder_hw.c` (all Header Files entries and
+  `arlobot_codec.c`, `sincos_bench.c`, `nvm_eeprom.c`, `link_usbuart.c`
+  removed; `cyapicallbacks.h` stays on disk because generated sources
+  `#include` it, but it is no longer a project entry). If stepping is
+  correct with this set, the culprit is one of the four removed files
+  (bisect by re-adding in cycle 1+); if it still jumps, the cause is the
+  toolchain/debug state, not project content.
