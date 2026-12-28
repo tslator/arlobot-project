@@ -143,3 +143,17 @@ observation, deviations.
   correct with this set, the culprit is one of the four removed files
   (bisect by re-adding in cycle 1+); if it still jumps, the cause is the
   toolchain/debug state, not project content.
+- 2026-12-28, root-cause evidence from the maintainer's Windows build
+  artifacts (`docs/firmware.{elf,map,hex,a}`, build 15:55): the linked
+  ELF contains **no codec code at all** — the map places every
+  `arlobot_codec.o` `.text.*` section at address `0x00000000` (discarded
+  by linker section GC), while the ELF `.debug_str` still names
+  `arlobot_codec.c`. The debugger displayed a frame for code that was not
+  in the flashed binary, i.e. the debug session resolved addresses against
+  **stale/mismatched debug metadata**, not the fresh build. Fresh-build
+  layout: `main` at `0x84`, `motor_hw_boot` at `0x94`. Next Windows run:
+  delete the entire `CortexM3` output tree (not just Clean), rebuild,
+  verify `firmware.cld`/`firmware.elf` carry the new timestamp before
+  attaching, and confirm Debug optimization is `-On` (the screenshot's
+  `<optimized out>` contradicts it). With the minimal `.cyprj`
+  (`6e76f4e`), stepping must enter `motor_hw_boot`.
