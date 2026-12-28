@@ -20,8 +20,9 @@ this gate verifies the references themselves:
    the retired sync tree used to hide.
 3. Source-set parity: the `.c` files the `.cyprj` references under
    `core`/`gen` equal the set CMake compiles into `arlobot_core`, and the
-   `.c` files it references under the adapter directory equal the set on
-   disk there. Creator and the host build must see identical core sources.
+   production `.c` files under the adapter directory match the set on
+   disk there; explicitly optional bench sources may be omitted. Creator
+   and the host build must see identical core sources.
 4. `.cydwr` hygiene: the Creator wiring document carries no absolute or
    drive-letter paths.
 
@@ -53,6 +54,11 @@ CANONICAL_ROOTS: dict[str, str] = {
     "firmware/ports": "firmware/ports",
     "firmware/gen": "firmware/gen",
     "firmware/adapters/psoc5/adapters": "firmware/adapters/psoc5/adapters",
+}
+
+# The timing harness is added to Creator only when the bench is enabled.
+OPTIONAL_ADAPTER_SOURCES = {
+    "firmware/adapters/psoc5/adapters/sincos_bench.c",
 }
 
 # Creator-managed references, `.cydsn`-relative, that are not user sources.
@@ -193,6 +199,13 @@ def parse_cmake_core_sources(cmake_text: str) -> set[str]:
     return sources
 
 
+def adapter_source_drift(
+    cyprj_adapters: set[str], on_disk: set[str]
+) -> tuple[set[str], set[str]]:
+    """Return Creator-only and missing required adapter sources."""
+    return cyprj_adapters - on_disk, on_disk - cyprj_adapters - OPTIONAL_ADAPTER_SOURCES
+
+
 # --- real-tree tests ----------------------------------------------------------
 
 
@@ -224,7 +237,7 @@ def test_cydwr_has_no_per_machine_paths():
 
 def test_source_set_parity(cyprj_refs):
     """Creator's core/gen .c set == CMake arlobot_core's set, and Creator's
-    adapter .c set == the adapter directory on disk."""
+    required adapter .c set matches the adapter directory on disk."""
     tokens, _ = cyprj_refs
 
     def repo_set(tokens: list[str], root: str, ext: str) -> set[str]:
@@ -256,14 +269,36 @@ def test_source_set_parity(cyprj_refs):
         for p in sorted(adapters_dir.glob("*.c"))
     }
     cyprj_adapters = repo_set(tokens, "firmware/adapters/psoc5/adapters", ".c")
-    assert cyprj_adapters == on_disk, (
+    creator_only, missing = adapter_source_drift(cyprj_adapters, on_disk)
+    assert not creator_only and not missing, (
         "Creator vs adapter-directory drift: "
-        f"Creator-only={sorted(cyprj_adapters - on_disk)} "
-        f"on-disk-only={sorted(on_disk - cyprj_adapters)}"
+        f"Creator-only={sorted(creator_only)} "
+        f"on-disk-only={sorted(missing)}"
     )
 
 
 # --- negative fixtures ---------------------------------------------------------
+
+BENCH_SOURCE = "firmware/adapters/psoc5/adapters/sincos_bench.c"
+
+
+@pytest.mark.parametrize(
+    ("creator", "on_disk", "expected"),
+    [
+        ({"motor.c"}, {"motor.c", BENCH_SOURCE}, (set(), set())),
+        (
+            {"motor.c", BENCH_SOURCE},
+            {"motor.c", BENCH_SOURCE},
+            (set(), set()),
+        ),
+        (set(), {"motor.c"}, (set(), {"motor.c"})),
+        ({BENCH_SOURCE}, set(), ({BENCH_SOURCE}, set())),
+    ],
+    ids=["bench-omitted", "bench-included", "missing-adapter", "stale-bench"],
+)
+def test_adapter_source_drift(creator, on_disk, expected):
+    assert adapter_source_drift(creator, on_disk) == expected
+
 
 # (label, token) pairs that MUST be reported as violations.
 BAD_TOKENS = [
