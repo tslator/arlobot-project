@@ -14,6 +14,7 @@ bench machine with uv:
 
     uv run tools\psoc_probe.py COM5 hello   # HELLO -> expect HELLO_ACK (0x02)
     uv run tools\psoc_probe.py COM5 ping    # PING  -> expect PONG (0x04)
+    uv run tools\psoc_probe.py COM5 fault   # HELLO -> FAULT_GET -> decoded FAULT
     uv run tools\psoc_probe.py COM5 listen 5  # dump raw bytes 5 s (telemetry?)
     uv run tools\psoc_probe.py COM5 gate    # compact PASS/FAIL gate verdict
 
@@ -21,10 +22,10 @@ On Linux the same verbs take the device node:
 
     uv run tools/psoc_probe.py /dev/ttyACM0 gate
 
-`gate` runs the whole bench check quietly (HELLO -> PING -> telemetry
-window) and prints one PASS/FAIL per check (hello, ping, telemetry,
-odom cadence, crc, no faults) instead of a raw hex dump; exit code is
-0 only if every check passes.
+`gate` runs the whole bench check quietly (HELLO -> FAULT_GET -> PING ->
+telemetry window) and prints one PASS/FAIL per check (hello, fault state,
+ping, telemetry, odom cadence, crc, no faults) instead of a raw hex dump;
+exit code is 0 only if every check passes.
 
 (`uv run` builds a temporary env with pyserial — nothing is installed
 globally. Plain `python` also works if pyserial happens to be present.)
@@ -52,6 +53,7 @@ MSG_NAMES = {
     0x22: "ENCODERS", 0x23: "SAMPLE", 0x30: "CAL_GET_TABLE",
     0x31: "CAL_TABLE", 0x32: "CAL_WRITE_TABLE", 0x33: "CAL_CLEAR",
     0x34: "RAW_MOTOR", 0x40: "CFG_GET",
+    0x50: "FAULT", 0x51: "FAULT_GET",
 }
 
 STATUS_FLAGS = {
@@ -59,6 +61,12 @@ STATUS_FLAGS = {
     0x0008: "NVM_ERROR", 0x0010: "RELAY_ON", 0x0020: "PID_ENABLED",
     0x0040: "NEW_CMD_PENDING", 0x0080: "SIM_ACTIVE", 0x0100: "RESYNCED",
     0x0200: "FW_FAULT",
+}
+
+# safety-v0 §5 fault codes, as FAULT mask bits (bit = 1 << (code - 1)).
+FAULT_CODES = {
+    0x0001: "LOOP_OVERRUN(1)", 0x0002: "WDT_RESET(2)", 0x0004: "HARD_FAULT(3)",
+    0x0008: "ENC_IMPLAUSIBLE(4)", 0x0020: "NVM_ERASE_FAILED(6)",
 }
 
 # STATUS body (§5.1, 29 B): mode B, flags H, cmd_age_ms H, v_cmd f,
@@ -95,6 +103,24 @@ def describe_status(body: bytes) -> str:
         f" v_meas={st['v_meas']:+.3f} w_meas={st['w_meas']:+.3f}"
         f" up={st['uptime_ms']}ms pkt={st['packet_number']}"
         f" resync={st['resync_count']}"
+    )
+
+
+def describe_fault(body: bytes) -> str:
+    """FAULT body (§5.1 v0.2, 16 B): active/latched masks decoded to the
+    safety-v0 §5 code names plus the diagnostic counters — the frame that
+    carries the boot-latch verdict (e.g. latched 0x0002 = WDT reset)."""
+    if len(body) < 16:
+        return ""
+    active, latched, events, near, spikes, rejects, t_ms = struct.unpack("<6HI", body[:16])
+
+    def mask_names(mask):
+        return ",".join(n for bit, n in FAULT_CODES.items() if mask & bit) or "-"
+
+    return (
+        f" active=0x{active:04X}[{mask_names(active)}]"
+        f" latched=0x{latched:04X}[{mask_names(latched)}]"
+        f" ev={events} near={near} spikes={spikes} rejects={rejects} t={t_ms}ms"
     )
 
 
@@ -203,6 +229,8 @@ def collect_frames(ser, seconds: float, verbose: bool = True) -> list:
             if verbose:
                 ok = "CRC-OK" if crc_ok else f"CRC-BAD (calc {crc:04X} wire {wire:04X})"
                 extra = describe_status(raw[2:-2]) if raw[0] == 0x20 else ""
+                if raw[0] == 0x50:
+                    extra = describe_fault(raw[2:-2])
                 print(f"  frame: {name} seq={raw[1]} body={raw[2:-2].hex(' ')} {ok}{extra}")
             frames.append({"msg_id": raw[0], "seq": raw[1], "body": raw[2:-2],
                            "crc_ok": crc_ok, "t": time.monotonic()})
@@ -239,13 +267,28 @@ def gate(ser, seconds: float) -> int:
           "HELLO_ACK CRC-OK" if acks else
           (f"NACK code={nacks[0]['body'][0]}" if nacks else "no reply"))
 
-    # 2. PING -> PONG
+    # 2. FAULT_GET -> FAULT: the boot-latch verdict (WDT reset vs hard fault
+    # vs NVM erase) is only on the wire if we ask — the boot push happens
+    # before the link is up and is discarded. Decode it as its own check so
+    # a latched code names itself instead of showing as a bare FW_FAULT flag.
+    ser.write(encode_frame(0x51, 0))
+    ff = collect_frames(ser, 1.0, verbose=False)
+    frames += ff
+    fframes = [f for f in ff if f["msg_id"] == 0x50 and f["crc_ok"]]
+    if fframes:
+        active, latched = struct.unpack("<HH", fframes[0]["body"][:4])
+        check("fault state", active == 0 and latched == 0,
+              describe_fault(fframes[0]["body"]).strip())
+    else:
+        check("fault state", False, "no FAULT reply to FAULT_GET")
+
+    # 3. PING -> PONG
     ser.write(encode_frame(0x03, 0, ping_body(int(time.monotonic() * 1000) & 0xFFFFFFFF)))
     frames += collect_frames(ser, 2.0, verbose=False)
     check("ping", any(f["msg_id"] == 0x04 and f["crc_ok"] for f in frames),
           "PONG CRC-OK")
 
-    # 3. telemetry window
+    # 4. telemetry window
     win = collect_frames(ser, seconds, verbose=False)
     frames += win
     odoms = [f for f in win if f["msg_id"] == 0x21 and f["crc_ok"]]
@@ -253,7 +296,7 @@ def gate(ser, seconds: float) -> int:
     check("telemetry", bool(odoms) and bool(stats),
           f"{len(odoms)} ODOM + {len(stats)} STATUS in {seconds:.1f} s")
 
-    # 4. ODOM cadence: median t_ms gap ~20 ms (wrap-safe deltas)
+    # 5. ODOM cadence: median t_ms gap ~20 ms (wrap-safe deltas)
     ts = [t for t in (odom_t_ms(f["body"]) for f in odoms) if t is not None]
     gaps = sorted((b - a) & 0xFFFFFFFF for a, b in zip(ts, ts[1:]))
     if len(gaps) >= 3:
@@ -262,11 +305,11 @@ def gate(ser, seconds: float) -> int:
     else:
         check("odom cadence", False, f"only {len(gaps)} gaps")
 
-    # 5. CRC integrity across everything seen
+    # 6. CRC integrity across everything seen
     bad = [f for f in frames if not f["crc_ok"]]
     check("crc", not bad, f"{len(frames) - len(bad)}/{len(frames)} frames CRC-OK")
 
-    # 6. no self-raised faults / resyncs (cycle-12 gate: flags stay 0x0000)
+    # 7. no self-raised faults / resyncs (cycle-12 gate: flags stay 0x0000)
     parsed = [parse_status(f["body"]) for f in stats]
     parsed = [p for p in parsed if p]
     flag_or = 0
@@ -309,6 +352,16 @@ def main() -> int:
             ser.write(frame)
             frames = drain_frames(ser, 2.0, "ping")
             return 0 if 0x04 in frames else 1
+        if verb == "fault":
+            # HELLO (open the link) -> FAULT_GET -> decoded FAULT. Shows the
+            # boot-latch verdict (e.g. latched 0x0002 = WDT_RESET) on demand.
+            ser.write(encode_frame(0x01, 0, hello_body()))
+            drain_frames(ser, 1.0, "hello")
+            frame = encode_frame(0x51, 0)
+            print(f"tx FAULT_GET [{len(frame)}]: {frame.hex(' ')}")
+            ser.write(frame)
+            frames = drain_frames(ser, 1.5, "fault")
+            return 0 if 0x50 in frames else 1
         if verb == "listen":
             secs = float(sys.argv[3]) if len(sys.argv) > 3 else 5.0
             print(f"listening {secs}s (no tx — telemetry should stream if the ms clock runs)...")
@@ -318,7 +371,7 @@ def main() -> int:
             secs = float(sys.argv[3]) if len(sys.argv) > 3 else 5.0
             print(f"gate: HELLO -> PING -> {secs:.1f} s telemetry window (quiet)...")
             return gate(ser, secs)
-        print(f"unknown verb {verb!r} (use hello|ping|listen|gate)")
+        print(f"unknown verb {verb!r} (use hello|ping|fault|listen|gate)")
         return 2
     finally:
         ser.close()
