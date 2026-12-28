@@ -76,6 +76,17 @@ and debugger sanity.
 
 ## `.cyprj` editing mechanics
 
+**Standing policy (owner decision 2026-12-28, after cycle-0 debugging):
+the project contains only `.c` files that are actually called by code
+already in the project.** Compiled-but-uncalled objects were proven to
+corrupt the Creator debug session: the linker garbage-collects their
+code out of the ELF (map shows their `.text.*` at address `0x00000000`)
+while their debug info remains, and the debugger then resolves addresses
+against the mismatched metadata — producing fabricated call frames
+(`motor_hw_boot → arlo_cal_write_table_encode`) that cannot exist. With
+only called files present, stepping is correct. Headers are not compiled
+and are not project entries.
+
 Each source file is a `CyPrjMgmtFileSerialize` block under the *Source
 Files* folder whose inner item carries `persistent="..\..\..\core\<f>.c"`
 (core), `..\adapters\<f>.c` (adapters), or `..\..\..\gen\<f>.c`. Adding a
@@ -157,3 +168,11 @@ observation, deviations.
   attaching, and confirm Debug optimization is `-On` (the screenshot's
   `<optimized out>` contradicts it). With the minimal `.cyprj`
   (`6e76f4e`), stepping must enter `motor_hw_boot`.
+- 2026-12-28, `arlobot-4dts` **CLOSED — verified**: maintainer confirmed
+  that with the minimal `.cyprj` (only called `.c` files) the debug
+  session steps correctly. No `.cld` file was found on Windows; moot
+  given the fix. The "only called `.c` files" rule is now the standing
+  policy (see editing mechanics). Cycle 1 (`arlobot-9ate`) lands
+  `time_tick.c` + `time_tick.h` and wires `time_boot()` into
+  `psoc_main.c`, so the new file is called the moment it enters the
+  project.

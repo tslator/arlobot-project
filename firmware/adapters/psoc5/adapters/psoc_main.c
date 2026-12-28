@@ -20,6 +20,7 @@
 
 #include "encoder_hw.h"
 #include "motor_hw.h"
+#include "time_tick.h"
 
 /* arlobot-a4r: startup timing sweep of arlo_sincos (DWT cycle counter).
  * Set to 0 to restore the bare stub; see sincos_bench.h. */
@@ -42,10 +43,13 @@ int main(void) {
      * starts both HB-25 PWMs and writes the 1500 µs center compare
      * before anything else can move, then encoder_hw_boot() starts the
      * 1 MHz QuadDec sample clock and both decode counters (mapping §10).
-     * The clock/pin init rows insert ABOVE this block and the remaining
-     * rows below as their F2 slices land. */
+     * time_boot() (arlobot-9ate) then starts the 1 kHz SysTick ms clock
+     * that all later timing policy rows depend on. The clock/pin init
+     * rows insert ABOVE this block and the remaining rows below as their
+     * F2 slices land. */
     motor_hw_boot();
     encoder_hw_boot();
+    time_boot();
 
 #if ARLO_SINCOS_BENCH
     /* Readback: live-watch `arlo_bench` in the debugger; trust the fields
