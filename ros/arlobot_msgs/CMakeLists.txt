@@ -1,7 +1,7 @@
 # arlobot_msgs — minimal ament_cmake message package (plan §7.1, C14).
 # Built into the bridge Docker image only (B3 owns the image); the
 # arlobot Python dist never depends on it at import time.
-cmake_minimum_required(VERSION 3.8)
+cmake_minimum_required(VERSION 3.16)
 project(arlobot_msgs)
 
 # Humble's rosidl generator still uses FindPythonInterp/FindPythonLibs.

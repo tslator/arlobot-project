@@ -118,10 +118,11 @@ colcon artifact (`build/`, `install/`, `log/`) stays **out of tree** under
 `/opt/arlobot/ros2_ws`, so the host checkout stays clean even though the
 mounts are read-write.
 
-On CMake 3.27 and newer, `arlobot_msgs` selects CMP0148's `OLD` behavior
-because Humble's message generator still uses the deprecated Python discovery
-modules. This suppresses that policy's warnings without hiding other CMake
-warnings; the bridge image pins CMake below 4.
+`arlobot_msgs` requires CMake 3.16 or newer. On CMake 3.27 and newer, it
+selects CMP0148's `OLD` behavior because Humble's message generator still uses
+the deprecated Python discovery modules. This suppresses that policy's
+warnings without hiding other CMake warnings; the bridge image pins CMake
+below 4.
 
 The `dev` build layers on the bridge build result via a named build context
 (same pattern as `gui`), so it likewise requires **Compose >= 2.24**; on
