@@ -3,10 +3,12 @@
  * This is the composition root for the PSoC target, the twin of the sim's
  * adapters/sim/main.c: it owns only machine glue, while the whole
  * superloop policy lives in core/app.c (arlo_app_init / arlo_app_step /
- * arlo_app_boot). F2 turns the stub loop below into the real boot table:
- * bind the port adapters in this directory (motor PWM/relays, QuadDec
- * encoders, SysTick time_ms, USBUART link, EEPROM nvm ops, WDT) in the
- * safety §3 order, then drive the app contract (arlobot-4uj / arlobot-9r6).
+ * arlo_app_boot). The boot table below binds the port adapters in this
+ * directory (motor PWM/relays, QuadDec encoders, SysTick time_ms, WDT
+ * stub, EEPROM nvm, USBUART link) in the safety §3 order, then the loop
+ * drives the app contract (arlobot-4uj / arlobot-9r6 / arlobot-6s6k);
+ * core modules the project has not integrated yet are stubbed in
+ * core_stubs.c until their cycle lands.
  *
  * The file lives under adapters/ — a canonical source root — so every
  * user source the Creator project compiles resolves inside
@@ -16,8 +18,11 @@
  * `main` symbol, not a file named main.c: firmware.cydsn/main.c was
  * folded here and deleted (arlobot-4uj).
  */
+#include <string.h>
+
 #include "project.h"
 
+#include "app.h"
 #include "encoder_hw.h"
 #include "fault_wdt.h"
 #include "link_usbuart.h"
@@ -37,6 +42,32 @@
 /* Plain include: ..\adapters is on the Creator include path. */
 #include "sincos_bench.h"
 #endif
+
+/* --- App identity and boot seeds (bead arlobot-6s6k) --------------------
+ * The sim's twin values live in adapters/sim/main.c; the PSoC seeds come
+ * from the frozen ROM defaults in gen/arlobot_codec.c (protocol §7): the
+ * pid and lim initial values and the kin geometry the odometer and the
+ * cps conversions divide by (kin.cpr must never be zero — app.c has a
+ * live division by it). The live config store overrides the pid and lim
+ * keys at runtime once config.c and nvmcore.c are integrated (cycles
+ * 5/7). */
+#define PSOC_FW_MAJOR 0U
+#define PSOC_FW_MINOR 0U
+#define PSOC_FW_PATCH 0U
+/* HELLO_ACK.max_sample_hz: the protocol telemetry cap is 100 Hz (§4). */
+#define PSOC_MAX_SAMPLE_HZ 100U
+/* board_id is the CRC32 of the PSoC 96-bit unique ID (protocol §2) — that
+ * derivation lands with the real session (arlobot-a5s0); until then the
+ * value is inert (the session stub never answers a HELLO). */
+#define PSOC_BOARD_ID_PLACEHOLDER 0x50530000UL
+
+static const arlo_pid_params_t psoc_pid_params = {
+    2.95f, 2.8f, 0.525f, 2.9f, 2.72f, 0.53f, 0.3968f,
+};
+static const arlo_pid_limits_t psoc_pid_limits = {1.0f, 3.0f, 1.0f, 3.0f};
+static const arlo_odom_params_t psoc_odom_params = {0.0775f, 0.3968f, 2000.0f};
+
+static arlo_app_t s_app;
 
 int main(void) {
     CyGlobalIntEnable; /* Enable global interrupts. */
@@ -73,14 +104,65 @@ int main(void) {
     nvm_eeprom_set_feed(&fault_wdt_feed);
     link_usbuart_boot();
 
+    /* The app proper (bead arlobot-6s6k): arlo_app_init runs the whole
+     * boot sequence (modectl/pid/config/nvm/session/framing/safety) over
+     * the bound adapters — nvm_ops NULL binds the ports/nvm.h globals
+     * that nvm_eeprom.c implements, so the core reads the same emulated
+     * EEPROM the boot table initialized. */
+    {
+        arlo_app_cfg_t cfg;
+        memset(&cfg, 0, sizeof cfg);
+        cfg.board_id = PSOC_BOARD_ID_PLACEHOLDER;
+        cfg.fw_major = PSOC_FW_MAJOR;
+        cfg.fw_minor = PSOC_FW_MINOR;
+        cfg.fw_patch = PSOC_FW_PATCH;
+        cfg.git_hash = "psoc5"; /* build stamp lands with the release tooling */
+        cfg.build_date = 0U;
+        cfg.caps = 0U; /* not the sim; CAL_TABLES_PRESENT is derived at boot */
+        cfg.max_sample_hz = PSOC_MAX_SAMPLE_HZ;
+        cfg.nvm_ops = NULL;
+        cfg.pid_params = &psoc_pid_params;
+        cfg.pid_limits = &psoc_pid_limits;
+        cfg.odom_params = &psoc_odom_params;
+        arlo_app_init(&s_app, &cfg);
+    }
+
 #if ARLO_SINCOS_BENCH
     /* Readback: live-watch `arlo_bench` in the debugger; trust the fields
      * only once arlo_bench.ready == 0xA4B7C0DE. */
     arlo_sincos_bench();
 #endif
 
+    /* The superloop (app.h contract, mapping §11.3): service the USB CDC
+     * link first (config edges → link_up/link_down, then the ring pumps),
+     * then arlo_app_step(): it drains link_read into the framing reader
+     * and runs the 20 ms control tick when due. The loop spins freely —
+     * the tick is deadline-based inside step(), and the WDT stub keeps
+     * single-stepping safe.
+     *  - step() returning 1 means RESET/NVM_ERASE committed: take the
+     *    boot code, re-run the boot sequence while the link is still
+     *    open, then sever the client (arlo_app_link_down) so a newcomer
+     *    must HELLO again (the PSoC analogue of the sim closing the
+     *    socket).
+     *  - a sticky tx_error means a link_write_all failed mid-frame: the
+     *    contract is to drop the client, same sever path. */
     for (;;) {
-        /* Place your application code here. */
+        link_usbuart_event_t ev = link_usbuart_service();
+        if (ev == LINK_USBUART_UP) {
+            arlo_app_link_up(&s_app);
+        } else if (ev == LINK_USBUART_DOWN) {
+            arlo_app_link_down(&s_app);
+        }
+
+        if (arlo_app_step(&s_app) == 1) {
+            uint16_t boot_code = 0U;
+            (void)arlo_app_take_reboot(&s_app, &boot_code);
+            arlo_app_boot(&s_app, boot_code);
+            arlo_app_link_down(&s_app);
+        }
+        if (arlo_app_take_tx_error(&s_app)) {
+            arlo_app_link_down(&s_app);
+        }
     }
 }
 

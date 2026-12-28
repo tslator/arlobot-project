@@ -103,7 +103,7 @@ Headers are not project-gated.
 | 1 | `arlobot-9ate` | New `adapters/time_tick.c/.h`: 1 kHz SysTick, `time_ms()` per `ports/time.h`, `time_boot()`; `psoc_main` calls `time_boot()` | Build; step; watch tick counter increment |
 | 2 | `arlobot-6toi` | New `adapters/fault_wdt.c/.h`: **link-satisfying stub only** — `wdt_enable()` no-op (hardware OFF so it never bites during single-step), `fault_wdt_feed()` no-op, `fault_reset_cause()` → power-on, static markers, `fault_lvd_event()` false; bind `nvm_eeprom_set_feed()` to the no-op | Build; step. Real WDT is follow-up `arlobot-j8og` |
 | 3 | `arlobot-6tgc` | No `.cyprj` change: `psoc_main` adds `nvm_eeprom_init()` + `link_usbuart_boot()` | USB CDC enumerates; COM port appears on Windows |
-| 4 | `arlobot-6s6k` | Add `core/app.c` + temporary `adapters/core_stubs.c` (neutral stubs for every core function `app.c` calls — never fake success); `psoc_main` becomes the real superloop (`arlo_app_init` → `arlo_app_step` / `take_tx_error` / `link_up`) | Build; step; superloop runs; no reset |
+| 4 | `arlobot-6s6k` | Add `core/app.c` + real `gen/arlobot_codec.c` (deviation: not stubbed — `app.c` references the frozen `arlo_config_keys[]` table defined only in codec.c) + temporary `adapters/core_stubs.c` (neutral stubs for every core function `app.c` calls — never fake success); `psoc_main` becomes the real superloop (`arlo_app_init` → `arlo_app_step` / `take_tx_error` / `link_up`) | Build; step; superloop runs; no reset |
 | 5 | `arlobot-lcsj` | Add `core/config.c`, delete config stub group | Build; step; loop runs |
 | 6 | `arlobot-eprf` | Add `core/caltab.c`, delete caltab stub group | Build; step; loop runs |
 | 7 | `arlobot-vnvx` | Add `core/odom.c`, delete odom stub group | Build; step; loop runs |
@@ -211,3 +211,28 @@ observation, deviations.
   project — the bead predates the called-files policy, and both files
   are now called, so the policy requires them. Gate: USB CDC enumerates
   and a Windows COM port appears.
+- 2026-12-28, `arlobot-6s6k` landed: `core/app.c` + `adapters/core_stubs.c`
+  + `gen/arlobot_codec.c` added to the project; `psoc_main.c` is now the
+  real superloop (boot table → `arlo_app_init` → loop of
+  `link_usbuart_service` → `arlo_app_step`, with reboot / tx-error →
+  link-down handling per `app.h`). **Deviation from the bead text:** the
+  generated codec enters as the **real** file instead of being stubbed —
+  `app.c` references the frozen `arlo_config_keys[]` table (defined only
+  in `arlobot_codec.c`), and hand-copying that table into a stub is a
+  correctness hazard; the codec is pure byte-math and stays dead code at
+  runtime until framing/session land (cycle 9). Stub semantics
+  (fail-neutral, never fake success): framing never emits; session
+  swallows every frame (state stays UNSYNC → silent device); modectl
+  accepts nothing, IDLE standstill (relay off, PWM centered); safety runs
+  no detectors, only honest latch/counter bookkeeping, `enc_sample`
+  passes `delta*1000/dt` through; pid outputs stay 0 and the ramp seam
+  reports immediate completion; odom tracks baselines with zero pose
+  change; nvmcore reports both blobs INVALID/faulted (honest
+  "unverified" — the NVM_ERROR gate stays closed); config is the one
+  functional stub (pure lookup over the real `arlo_config_keys[]`, §7
+  telem.* → RATE_LIMIT mapping). `psoc_main` seeds: fw 0.0.0,
+  `git_hash="psoc5"`, caps 0, max_sample_hz 100, `nvm_ops=NULL` (binds
+  the `nvm_eeprom.c` globals), pid/lim/kin initial values from the frozen
+  ROM defaults (kin.cpr = 2000 — `app.c` divides by it); `board_id` is a
+  placeholder until the real session derives it from the 96-bit unique ID
+  (protocol §2, cycle 9). Gate: build; step; superloop runs; no reset.
