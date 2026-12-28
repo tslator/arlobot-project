@@ -1,9 +1,10 @@
 /* mock_psoc5.h — recording mock of the Creator-generated APIs the PSoC
- * adapters call (currently the motor adapter's PWM + HB-25 enable pins;
- * bead arlobot-v1o.2.1). The mock records every call in order so tests
+ * adapters call (motor adapter's PWM + HB-25 enable pins, bead
+ * arlobot-v1o.2.1; encoder adapter's QuadDec components + sample clock,
+ * bead arlobot-v1o.2.2). The mock records every call in order so tests
  * assert on sequence and values, never on timing (L2 layer,
- * docs/design/psoc5-adapter-mapping.md §12.6). Overflow of the log is a
- * test bug and trips an assertion inside the mock.
+ * docs/design/psoc5-adapter-mapping.md §10/§12.6). Overflow of the log
+ * is a test bug and trips an assertion inside the mock.
  */
 #ifndef MOCK_PSOC5_H
 #define MOCK_PSOC5_H
@@ -15,7 +16,14 @@ enum {
     MOCK_PSOC_RIGHT_PWM_START,
     MOCK_PSOC_RIGHT_PWM_WRITE_COMPARE,
     MOCK_PSOC_LEFT_ENABLE_PIN_WRITE,
-    MOCK_PSOC_RIGHT_ENABLE_PIN_WRITE
+    MOCK_PSOC_RIGHT_ENABLE_PIN_WRITE,
+    MOCK_PSOC_ENCODER_CLOCK_START,
+    MOCK_PSOC_LEFT_QUADDEC_START,
+    MOCK_PSOC_LEFT_QUADDEC_SET_COUNTER,
+    MOCK_PSOC_LEFT_QUADDEC_SET_INT_MASK,
+    MOCK_PSOC_RIGHT_QUADDEC_START,
+    MOCK_PSOC_RIGHT_QUADDEC_SET_COUNTER,
+    MOCK_PSOC_RIGHT_QUADDEC_SET_INT_MASK
 };
 
 #define MOCK_PSOC_LOG_MAX 64
@@ -35,6 +43,17 @@ extern int mock_psoc_left_compare;
 extern int mock_psoc_right_compare;
 extern int mock_psoc_left_enable_pin;
 extern int mock_psoc_right_enable_pin;
+
+/* Counter values the mocked *_GetCounter() returns (tests write these
+ * to inject hardware state; the mocked *_SetCounter() writes through
+ * here too). Reset value 0 = the post-Start logical center. */
+extern int mock_psoc_left_counter;
+extern int mock_psoc_right_counter;
+
+/* Last interrupt mask written via *_SetInterruptMask (0xFFFF = never
+ * written after reset). */
+extern int mock_psoc_left_int_mask;
+extern int mock_psoc_right_int_mask;
 
 /* Clears the log and resets all recorded state. */
 void mock_psoc_reset(void);

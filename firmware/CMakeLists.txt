@@ -351,6 +351,28 @@ target_link_libraries(test_motor_hw PRIVATE unity)
 target_compile_options(test_motor_hw PRIVATE -std=c11 -Wall -Wextra -Werror)
 add_test(NAME test_motor_hw COMMAND test_motor_hw)
 
+# test_encoder_hw — Unity suite for the PSoC 5LP encoder adapter (bead
+# arlobot-v1o.2.2): adapters/psoc5/adapters/encoder_hw.c compiled on the
+# host against the mocked Creator APIs in test/mocks/psoc5/ (L2 layer,
+# psoc5-adapter-mapping §10). Covers boot order (Encoder_Clock once,
+# both QuadDec starts, both INVALID_IN masks), per-wheel sign
+# application with L/R isolation and negative/extreme pass-through,
+# clear touching only the selected wheel, and the ISR-marker INVALID_IN
+# counter rules (encoder_hw_isr_note).
+add_executable(test_encoder_hw
+    test/test_encoder_hw.c
+    adapters/psoc5/adapters/encoder_hw.c
+    test/mocks/psoc5/mock_psoc5.c
+)
+target_include_directories(test_encoder_hw PRIVATE
+    ${CMAKE_CURRENT_SOURCE_DIR}/ports
+    ${CMAKE_CURRENT_SOURCE_DIR}/adapters/psoc5/adapters
+    ${CMAKE_CURRENT_SOURCE_DIR}/test/mocks/psoc5
+)
+target_link_libraries(test_encoder_hw PRIVATE unity)
+target_compile_options(test_encoder_hw PRIVATE -std=c11 -Wall -Wextra -Werror)
+add_test(NAME test_encoder_hw COMMAND test_encoder_hw)
+
 # Apply a default to every registered test without replacing explicit budgets.
 get_property(arlobot_tests DIRECTORY PROPERTY TESTS)
 foreach(test_name IN LISTS arlobot_tests)
@@ -388,7 +410,7 @@ set_tests_properties(
 set_tests_properties(
     test_wdt test_wdt_seam test_dbc test_dbc_disabled test_plant test_faultinj
     faultinj_symbol_check test_modectl test_odom test_pid test_safety test_app
-    test_motor_hw
+    test_motor_hw test_encoder_hw
     PROPERTIES LABELS "unit;control")
 # nvm: NVRAM blob core, file-backed adapter, boot classification.
 set_tests_properties(

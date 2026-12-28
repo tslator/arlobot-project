@@ -14,6 +14,10 @@ int mock_psoc_left_compare = 0xFFFF;
 int mock_psoc_right_compare = 0xFFFF;
 int mock_psoc_left_enable_pin = 0xFFFF;
 int mock_psoc_right_enable_pin = 0xFFFF;
+int mock_psoc_left_counter = 0;
+int mock_psoc_right_counter = 0;
+int mock_psoc_left_int_mask = 0xFFFF;
+int mock_psoc_right_int_mask = 0xFFFF;
 
 static void record(int event, int value) {
     assert(mock_psoc_log_len < MOCK_PSOC_LOG_MAX && "mock log overflow");
@@ -28,6 +32,10 @@ void mock_psoc_reset(void) {
     mock_psoc_right_compare = 0xFFFF;
     mock_psoc_left_enable_pin = 0xFFFF;
     mock_psoc_right_enable_pin = 0xFFFF;
+    mock_psoc_left_counter = 0;
+    mock_psoc_right_counter = 0;
+    mock_psoc_left_int_mask = 0xFFFF;
+    mock_psoc_right_int_mask = 0xFFFF;
 }
 
 void Left_HB25_PWM_Start(void) {
@@ -68,4 +76,46 @@ void Left_HB25_Enable_Pin_Write(uint8 value) {
 void Right_HB25_Enable_Pin_Write(uint8 value) {
     mock_psoc_right_enable_pin = (int)value;
     record(MOCK_PSOC_RIGHT_ENABLE_PIN_WRITE, (int)value);
+}
+
+void Encoder_Clock_Start(void) {
+    record(MOCK_PSOC_ENCODER_CLOCK_START, -1);
+}
+
+void Left_QuadDec_Start(void) {
+    mock_psoc_left_counter = 0; /* Start() resets to the logical center */
+    record(MOCK_PSOC_LEFT_QUADDEC_START, -1);
+}
+
+int32 Left_QuadDec_GetCounter(void) {
+    return (int32)mock_psoc_left_counter;
+}
+
+void Left_QuadDec_SetCounter(int32 value) {
+    mock_psoc_left_counter = (int)value;
+    record(MOCK_PSOC_LEFT_QUADDEC_SET_COUNTER, (int)value);
+}
+
+void Left_QuadDec_SetInterruptMask(uint8 mask) {
+    mock_psoc_left_int_mask = (int)mask;
+    record(MOCK_PSOC_LEFT_QUADDEC_SET_INT_MASK, (int)mask);
+}
+
+void Right_QuadDec_Start(void) {
+    mock_psoc_right_counter = 0; /* Start() resets to the logical center */
+    record(MOCK_PSOC_RIGHT_QUADDEC_START, -1);
+}
+
+int32 Right_QuadDec_GetCounter(void) {
+    return (int32)mock_psoc_right_counter;
+}
+
+void Right_QuadDec_SetCounter(int32 value) {
+    mock_psoc_right_counter = (int)value;
+    record(MOCK_PSOC_RIGHT_QUADDEC_SET_COUNTER, (int)value);
+}
+
+void Right_QuadDec_SetInterruptMask(uint8 mask) {
+    mock_psoc_right_int_mask = (int)mask;
+    record(MOCK_PSOC_RIGHT_QUADDEC_SET_INT_MASK, (int)mask);
 }

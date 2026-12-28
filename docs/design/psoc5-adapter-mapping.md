@@ -569,6 +569,27 @@ range −32768…+32767). The top 16 bits live in software (`…_count32SoftPart
    it lands as an F4 diagnostic counter (same bucket as the Q9 diag-pin
    question).
 
+**Canonical marker content (restore source).** `Generated_Source/` is gitignored
+in this repo (`firmware/adapters/psoc5/.gitignore`), so the marker body below is
+the canonical restore source after a fresh clone or a marker-wiping
+regeneration; paste it between the `#START …_ISR_START` and `#END` markers of
+`Left_QuadDec_INT.c` and Creator preserves it across normal codegen from then
+on. The body as it appears inside the `Left_QuadDec_INT.c` marker:
+
+```c
+    /* INVALID_IN diagnostic (bead arlobot-v1o.2.2, mapping §10.5 rule
+     * 2): swStatus was latched from the clear-on-read status register
+     * above, so consuming a bit here steals nothing from the overflow/
+     * underflow logic below. encoder_hw_isr_note() (adapters/
+     * encoder_hw.c) counts invalid A/B transitions; nothing outside
+     * this ISR may read the status register. */
+    #include "encoder_hw.h"
+    encoder_hw_isr_note(ENCODER_LEFT, Left_QuadDec_swStatus);
+```
+
+`Right_QuadDec_INT.c` uses the identical body with Left→Right substituted
+(`ENCODER_RIGHT`, `Right_QuadDec_swStatus`).
+
 ### 10.6 Direction convention
 
 The datasheet defines positive = "B before A"; whether that is "forward" per
