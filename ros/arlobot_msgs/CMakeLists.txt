@@ -4,6 +4,11 @@
 cmake_minimum_required(VERSION 3.8)
 project(arlobot_msgs)
 
+# Humble's rosidl generator still uses FindPythonInterp/FindPythonLibs.
+if(POLICY CMP0148)
+  cmake_policy(SET CMP0148 OLD)
+endif()
+
 find_package(ament_cmake REQUIRED)
 find_package(rosidl_default_generators REQUIRED)
 
