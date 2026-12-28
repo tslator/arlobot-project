@@ -176,3 +176,15 @@ observation, deviations.
   `time_tick.c` + `time_tick.h` and wires `time_boot()` into
   `psoc_main.c`, so the new file is called the moment it enters the
   project.
+- 2026-12-28, `arlobot-9ate` **CLOSED — owner approved**: `time_tick.c/.h`
+  committed (`309c961`), `time_boot()` wired after `encoder_hw_boot()`.
+- 2026-12-28, `arlobot-6toi` landed: `fault_wdt.c/.h` — hardware-free
+  stub of the full `ports/fault.h` seam (`fault_wdt_feed` no-op,
+  `fault_reset_cause` → POR, static marker flags with take-once
+  semantics, `fault_lvd_event` false), plus a `fault_wdt_boot()` entry
+  called from the boot table after `time_boot()` so the file is called
+  on day one per the standing policy. **Deviation from the bead text:**
+  the `nvm_eeprom_set_feed()` binding is deferred to cycle 3 —
+  `nvm_eeprom.c` is not in the project yet, and binding it now would
+  create a link dependency on a file the policy excludes. Real WDT stays
+  with `arlobot-j8og`.

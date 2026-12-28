@@ -19,6 +19,7 @@
 #include "project.h"
 
 #include "encoder_hw.h"
+#include "fault_wdt.h"
 #include "motor_hw.h"
 #include "time_tick.h"
 
@@ -44,12 +45,16 @@ int main(void) {
      * before anything else can move, then encoder_hw_boot() starts the
      * 1 MHz QuadDec sample clock and both decode counters (mapping §10).
      * time_boot() (arlobot-9ate) then starts the 1 kHz SysTick ms clock
-     * that all later timing policy rows depend on. The clock/pin init
+     * that all later timing policy rows depend on, and fault_wdt_boot()
+     * (arlobot-6toi) initializes the fault/watchdog seam — a
+     * hardware-free stub until arlobot-j8og, so no WDT can bite during
+     * single-step verification. The clock/pin init
      * rows insert ABOVE this block and the remaining rows below as their
      * F2 slices land. */
     motor_hw_boot();
     encoder_hw_boot();
     time_boot();
+    fault_wdt_boot();
 
 #if ARLO_SINCOS_BENCH
     /* Readback: live-watch `arlo_bench` in the debugger; trust the fields
