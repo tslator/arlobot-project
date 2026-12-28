@@ -1,0 +1,127 @@
+# Runbook — PSoC 5LP Creator session: integrate core files one cycle at a time
+
+Beads: `arlobot-4dts` (cycle 0) → `arlobot-9ate` → `arlobot-6toi` →
+`arlobot-6tgc` → `arlobot-6s6k` → `arlobot-lcsj` → `arlobot-eprf` →
+`arlobot-vnvx` → `arlobot-xd3q` → `arlobot-a5s0` → `arlobot-3fm5` →
+`arlobot-n0zn` → `arlobot-d0na` → `arlobot-28m2`, follow-up `arlobot-j8og`.
+Design basis: [psoc5-adapter-mapping](../design/psoc5-adapter-mapping.md),
+[mcu-firmware](../design/mcu-firmware.md), safety-v0 §3 boot order.
+Resumes the parked `arlobot-v1o` F2/F3 work per owner direction (2026-12-28).
+
+## Why this runbook exists
+
+With the full core set in `firmware.cyprj`, single-stepping `main()` in the
+Creator debugger jumped into `app.c` lines instead of entering
+`motor_hw_boot()`. With the core files removed and only the motor/encoder
+boot calls present, stepping worked. Since `psoc_main.c` calls no core
+function, the jump cannot be real control flow — it is a debug-info /
+address-mapping artifact of unknown origin (stale objects, mixed build
+state, or one specific file). This runbook integrates the core **one file
+per verification cycle** so that if the symptom reappears it lands on
+exactly one file, and so every step of the integration is observable.
+
+## Architecture facts this plan relies on
+
+- `core/app.c` is the **only** core file `psoc_main.c` calls. It embeds all
+  core module structs in `arlo_app_t` and drives them from
+  `arlo_app_init` / `arlo_app_step` / `arlo_app_boot` (see `core/app.h`
+  usage contract). The other nine core files are reached only through it.
+- Because `app.c` calls into every core module, it cannot link without
+  them. The stub strategy (cycle 4) breaks that coupling: a temporary
+  `adapters/psoc5/adapters/core_stubs.c` provides neutral stubs for the
+  core functions `app.c` calls, and each later cycle replaces one stub
+  group with the real file.
+- Port bindings already implemented by PSoC adapters: `motor_set_pwm` /
+  `motor_set_relay` (`motor_hw.c`), `encoder_get_counts` /
+  `encoder_clear` (`encoder_hw.c`), `nvm_read` / `nvm_write_rows` /
+  `nvm_erase_rows` (`nvm_eeprom.c`), `link_read` / `link_write_all` /
+  `link_flush` (`link_usbuart.c`). Missing until cycles 1–2: `time_ms`
+  (`time_tick.c`) and the `fault_*` family (`fault_wdt.c`).
+- Link dependency order of the core files (verified from includes and
+  external symbol references): `framing.c` needs only `arlobot_codec.c`
+  (already in the project); `session.c` needs `caltab.c` + `odom.c`;
+  `nvmcore.c` needs `caltab.c` + `config.c` + `nvm_eeprom.c`; `app.c`
+  needs everything.
+- The `.cyprj` Debug configuration compiles unoptimized (`-On`,
+  `--no_inline`, optimization level “Debug”), so the optimizer is not the
+  expected culprit — but every Windows cycle must confirm the Debug
+  configuration is the one being built and stepped.
+
+## Per-cycle protocol (applies to every cycle)
+
+Agent side (Linux repo):
+
+1. Make **exactly one change** (the cycle’s file edit — `.cyprj` entry
+   add/remove, adapter file, or `psoc_main.c` wiring).
+2. Claim and work the cycle bead; commit the change locally with the bead
+   id in the message. **Never `git push` — the maintainer pushes.**
+
+Maintainer side (Windows):
+
+1. Sync the repo, **Clean + Rebuild** in PSoC Creator (Debug, CortexM3).
+2. Flash, attach the debugger, single-step `main()`.
+3. Verify the cycle’s expected observation (below).
+4. Commit the Creator-regenerated `.cyprj` (and `.cydwr` if touched) back
+   to the repo so the repository tracks Creator’s canonical form, and
+   report: build result (errors/warnings), debugger behavior, observation.
+
+Only then does the next cycle start. If any cycle shows the jump-to-`app.c`
+symptom or a new failure, that cycle’s file is the prime suspect and the
+sequence pauses for analysis.
+
+Note: while nothing calls the newly added file and “Remove Unused
+Functions” is enabled, the flashed binary may be byte-identical to the
+previous cycle. That is expected and fine — the cycle tests compile/link
+and debugger sanity.
+
+## `.cyprj` editing mechanics
+
+Each source file is a `CyPrjMgmtFileSerialize` block under the *Source
+Files* folder whose inner item carries `persistent="..\..\..\core\<f>.c"`
+(core), `..\adapters\<f>.c` (adapters), or `..\..\..\gen\<f>.c`. Adding a
+file = copying an existing block with the name/path changed; removing =
+deleting the block. Include paths (`..\..\..\core`, `..\..\..\ports`,
+`..\..\..\gen`, `..\adapters`) are already configured and need no change.
+Headers are not project-gated.
+
+## The cycles
+
+| # | Bead | Change | Windows verification |
+|---|------|--------|----------------------|
+| 0 | `arlobot-4dts` | Strip all 10 core `.c` entries from `firmware.cyprj` (baseline = known-good experiment state) | Clean build; step enters `motor_hw_boot()` then `encoder_hw_boot()` correctly |
+| 1 | `arlobot-9ate` | New `adapters/time_tick.c/.h`: 1 kHz SysTick, `time_ms()` per `ports/time.h`, `time_boot()`; `psoc_main` calls `time_boot()` | Build; step; watch tick counter increment |
+| 2 | `arlobot-6toi` | New `adapters/fault_wdt.c/.h`: **link-satisfying stub only** — `wdt_enable()` no-op (hardware OFF so it never bites during single-step), `fault_wdt_feed()` no-op, `fault_reset_cause()` → power-on, static markers, `fault_lvd_event()` false; bind `nvm_eeprom_set_feed()` to the no-op | Build; step. Real WDT is follow-up `arlobot-j8og` |
+| 3 | `arlobot-6tgc` | No `.cyprj` change: `psoc_main` adds `nvm_eeprom_init()` + `link_usbuart_boot()` | USB CDC enumerates; COM port appears on Windows |
+| 4 | `arlobot-6s6k` | Add `core/app.c` + temporary `adapters/core_stubs.c` (neutral stubs for every core function `app.c` calls — never fake success); `psoc_main` becomes the real superloop (`arlo_app_init` → `arlo_app_step` / `take_tx_error` / `link_up`) | Build; step; superloop runs; no reset |
+| 5 | `arlobot-lcsj` | Add `core/config.c`, delete config stub group | Build; step; loop runs |
+| 6 | `arlobot-eprf` | Add `core/caltab.c`, delete caltab stub group | Build; step; loop runs |
+| 7 | `arlobot-vnvx` | Add `core/odom.c`, delete odom stub group | Build; step; loop runs |
+| 8 | `arlobot-xd3q` | Add `core/framing.c`, delete framing stub group | Build; step; loop runs |
+| 9 | `arlobot-a5s0` | Add `core/session.c`, delete session stub group — **serial milestone**: framing + session + link_usbuart all real | HELLO → HELLO_ACK, PING → PONG on the COM port |
+| 10 | `arlobot-3fm5` | Add `core/nvmcore.c`, delete nvm stub group | Build; step; NVRAM boot path runs (watch `arlo_nvm_boot` state) |
+| 11 | `arlobot-n0zn` | Add `core/pid.c`, delete pid stub group | Build; step; 20 ms ticks run |
+| 12 | `arlobot-d0na` | Add `core/safety.c`, delete safety stub group | Build; step; tick/watchdog policy runs (against the stub WDT) |
+| 13 | `arlobot-28m2` | Add `core/modectl.c`; remove now-empty `core_stubs.c` from project and repo | Full-firmware verification: HELLO/PING, mode path, motion policy quiescent |
+| — | `arlobot-j8og` | Follow-up (post-integration): real WDT behind `fault_wdt.c` with a debug-safe configuration (no reset while stepping), real feed / reset-cause / LVD / nvm row-write feed | On-target WDT evidence |
+
+## Decisions recorded for this sequence
+
+- **Owner decisions (2026-12-28):** baseline is its own cycle; the time and
+  WDT/fault adapters are minimal stubs with no host L2 tests (deviation
+  from the `motor_hw`/`nvm_eeprom` pattern, accepted for these two only);
+  the WDT hardware stays disabled until after full integration; the agent
+  commits, the maintainer pushes; one bead per cycle.
+- **Why not bottom-up (framing first)?** Core files are unreachable at
+  runtime until `app.c` lands, and `app.c` cannot link without them — the
+  stub file converts the indivisible core bundle into a one-file-per-cycle
+  sequence that follows the `psoc_main.c` call order instead.
+- **Known trap:** a live WDT resets the chip mid-single-step. Cycle 2
+  deliberately keeps the WDT hardware off; `arlobot-j8og` must configure
+  stop-on-halt (or an equivalent debug-safe timeout) before enabling it.
+
+## Status log
+
+Append one entry per completed cycle: date, bead, commit, build result,
+observation, deviations.
+
+- (sequence not started — awaiting maintainer go-ahead)
