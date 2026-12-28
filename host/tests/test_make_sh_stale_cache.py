@@ -77,7 +77,7 @@ def test_stale_cachefile_dir_fails_loudly(tmp_path: Path) -> None:
 def test_stale_home_directory_fails_loudly(tmp_path: Path) -> None:
     build_dir = tmp_path / "build"
     _write_cache(build_dir, "/workspace/firmware")
-    result = _run_make("sim", build_dir)
+    result = _run_make("sim-smoke", build_dir)
     assert result.returncode != 0
     assert GUARD_MARKER in result.stderr
     assert "CMAKE_HOME_DIRECTORY" in result.stderr

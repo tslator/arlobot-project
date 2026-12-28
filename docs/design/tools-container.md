@@ -200,6 +200,38 @@ whose stdout is never a TTY, so the branch is unexercised in the sandbox):
 3. `exit` — expect the container to be removed (`--rm`) and the host
    prompt to return.
 
+### 6.3 Operator flow manual checklist (bead arlobot-igu)
+
+`make sim` (foreground simulator on `127.0.0.1:5760`) and `make tui`
+(arlo-tui against it) are direct `tools/run.sh` invocations with
+`ARLBOT_NETWORK=host` — each `run.sh` call is its own container with its own
+loopback, so the two terminals' containers only see each other through the
+host network namespace. The smoke leg moved to `make sim-smoke` (same
+`tools/ci.sh` step as before; the gate is unchanged). The static wiring is
+pinned by `host/tests/test_make_sh_operator_targets.py`; the interactive
+parts below need a real-daemon host — under the socket shim stdout is never
+a TTY (no `-it`, no Textual rendering), so steps 1–2 cannot be exercised in
+the sandbox.
+
+1. `make sim` (after `make build`) — expect the sim's listening line
+   (`tcp 127.0.0.1:5760`); press Ctrl+C — expect `shutdown signal received`
+   and exit 0 (make.sh `exec`s run.sh which `exec`s `docker run`, so the
+   signal reaches the container's main process), and `docker ps` shows no
+   leftover tools container (`--rm` cleanup).
+2. In a second terminal, `make sim` in terminal 1 and `make tui` in
+   terminal 2 — expect arlo-tui to connect and render against the sim;
+   the quit key exits and the terminal is restored without needing
+   `reset`/`stty sane`.
+3. `make sim-smoke` — runs the smoke leg (the former `make sim`);
+   `make ci` behavior is unchanged.
+
+Sandbox-runnable proxy for the cross-container mechanism (no TTY needed):
+`ARLBOT_NETWORK=host ./tools/run.sh build-tools/arlobot_sim --tcp
+127.0.0.1:PORT ... &` in one invocation, then
+`ARLBOT_NETWORK=host ./tools/run.sh .venv/bin/arlo hello --port PORT` in a
+second — the HELLO handshake across the two containers proves host-network
+connectivity.
+
 ## 7. Open items
 
 - First live validation on a socket-mode host: image build, `ci.sh` green

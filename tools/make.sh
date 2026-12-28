@@ -35,7 +35,7 @@
 #                       hard-fails on runners whose kernel blocks TSan —
 #                       see the runner diagnosis in tools/ci.sh step_tsan)
 #   codegen             codegen regen-diff check only
-#   sim                 sim smoke (needs the build step's artifacts)
+#   sim-smoke           sim smoke leg (needs the build step's artifacts)
 #   cal                 cal-capture headless acceptance
 #   format              ruff + black + clang-format only
 #   docs                doxygen API docs from docs/Doxyfile (output: build/doxygen)
@@ -44,6 +44,13 @@
 #   image               build the tools container image
 #   bridge              build the ROS bridge image (daemon required here)
 #   shell               interactive shell inside the tools container
+#
+# Operator targets (bead arlobot-igu): direct run.sh invocations, not gate
+# steps. Each tools/run.sh call is its own container with its own loopback,
+# so these set ARLBOT_NETWORK=host (see tools/run.sh) to let two terminals'
+# containers share the host loopback. Run `make build` first.
+#   sim                 foreground simulator on 127.0.0.1:5760 (Ctrl+C stops)
+#   tui                 arlo-tui against `make sim` (separate terminal)
 #
 # Environment: ARLBOT_BUILD_DIR (default build-tools — the container's CMake
 # tree, separate from any host tree per ADR-0027 decision 2), plus the
@@ -69,7 +76,7 @@ if [ -z "$cli" ]; then
 fi
 
 usage() {
-  printf 'usage: tools/make.sh [ci|build|test|test-ctest|test-pytest|test-unit|test-integration|test-system|test-area <AREA>|test-changed|quick|test-times|valgrind|plt-scan|sanitize|tsan|codegen|sim|cal|format|docs|build-clean|toolchain-manifest|image|bridge|shell]\n'
+  printf 'usage: tools/make.sh [ci|build|test|test-ctest|test-pytest|test-unit|test-integration|test-system|test-area <AREA>|test-changed|quick|test-times|valgrind|plt-scan|sanitize|tsan|codegen|sim|sim-smoke|cal|format|docs|build-clean|toolchain-manifest|image|bridge|shell|tui]\n'
   printf 'All gate commands run inside the tools container via tools/run.sh.\n'
 }
 
@@ -145,7 +152,7 @@ cmd=${1:-ci}
 # does not forward ARLBOT_SANITIZE_BUILD_DIR / ARLBOT_TSAN_BUILD_DIR into the
 # container).
 case "$cmd" in
-  ci|container-ci|build|test|valgrind|plt-scan|sim|cal|test-ctest|test-pytest|test-unit|test-integration|test-system|test-area|test-changed|quick|test-times)
+  ci|container-ci|build|test|valgrind|plt-scan|sim-smoke|cal|test-ctest|test-pytest|test-unit|test-integration|test-system|test-area|test-changed|quick|test-times)
     guard_stale_cache "$ARLBOT_BUILD_DIR" ;;
   sanitize)
     guard_stale_cache "${ARLBOT_BUILD_DIR}-sanitize" ;;
@@ -171,7 +178,7 @@ case "$cmd" in
   sanitize)            gate sanitize ;;
   tsan)                gate tsan ;;
   codegen)             gate codegen ;;
-  sim)                 gate sim ;;
+  sim-smoke)           gate sim ;;
   cal)                 gate cal ;;
   format)              gate format ;;
   docs)
@@ -199,6 +206,17 @@ case "$cmd" in
     need_cli
     "$cli" build -f docker/Dockerfile.bridge -t arlobot-bridge:dev . ;;
   shell)               exec ./tools/run.sh ;;
+  # Operator flow (bead arlobot-igu): direct run.sh invocations, not gate
+  # steps. ARLBOT_NETWORK=host makes the sim container and the tui container
+  # (separate terminals) share the host loopback — without it each container
+  # has its own loopback and the client gets "Connection refused". exec keeps
+  # make.sh → run.sh → docker run one process so Ctrl+C (SIGINT) reaches the
+  # container's main process and the sim shuts down cleanly.
+  sim)
+    exec env ARLBOT_NETWORK=host ./tools/run.sh \
+      build-tools/arlobot_sim --tcp 127.0.0.1:5760 --nvm-file /tmp/arlo-nvm.bin ;;
+  tui)
+    exec env ARLBOT_NETWORK=host ./tools/run.sh .venv/bin/arlo-tui --port 5760 ;;
   -h|--help|help)      usage ;;
   *) echo "ERROR: unknown command '$cmd'" >&2; usage >&2; exit 2 ;;
 esac

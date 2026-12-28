@@ -65,7 +65,7 @@ make test-changed  # tests mapped from the git diff via the selector table in
                    # tools/test_select.sh; unmapped paths fall back to the unit layer
 make test-ctest TEST=test_pid   # ctest -R subset; test-pytest ARGS="path -k expr"
 make codegen       # regenerate codec/vectors/reference from protocol/spec.yaml
-make sim           # run sim smoke against the previously built Linux sim
+make sim-smoke     # run sim smoke against the previously built Linux sim
 ```
 
 Targeted runs (bead arlobot-rz4) tag every test with a layer — `unit`
@@ -91,7 +91,7 @@ explicit pytest selections retain their existing execution mode. The normal
 `make test` CTest leg excludes sim smoke; `make ci` runs it in the separate
 sim step, while `make test-system` and sanitizer runs include it via CTest.
 Registered firmware CTest tests have a 60-second default timeout; sim smoke
-retains its 120-second CTest timeout. The separate `make sim` step does not
+retains its 120-second CTest timeout. The separate `make sim-smoke` step does not
 run through CTest.
 
 Host pytest runs shuffle module order and tests within each module. Each run

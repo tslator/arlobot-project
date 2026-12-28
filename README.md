@@ -80,15 +80,35 @@ a CMake cache between the container tree and a host tree — one build dir per
 toolchain (ADR-0027 decision 2); `make build-clean` removes stale `build*`
 trees.
 
-### 2. Run the sim and drive it with the `arlo` CLI
+### 2. Run the sim and drive it
 
-The interactive loop happens entirely inside **one** tools-container shell
-(`make shell`), where the build artifacts are under `build-tools/` and the
-`arlo` CLI lives in the container's `.venv` (seeded by any `make build`/
-`make ci` run, which bootstraps it on the named volume). Start the sim in
-the background (the `--nvm-file` is the 2048 B file-backed NVRAM twin; a
-missing file is created 0x00-filled), then drive it from the same shell —
-each verb opens its own HELLO-gated session:
+**Operator flow — two terminals.** Terminal 1 starts the simulator in the
+foreground; terminal 2 drives it with the Textual operator console:
+
+```bash
+make sim             # Terminal 1: arlobot_sim on 127.0.0.1:5760 (Ctrl+C stops it cleanly)
+make tui             # Terminal 2: arlo-tui against it (.venv/bin/arlo-tui --port 5760)
+```
+
+Both use host networking (`ARLBOT_NETWORK=host` in `tools/run.sh`): each
+`tools/run.sh` call is its own `docker run --rm` container with its own
+loopback, so without `--network host` the two containers could not see each
+other (the client gets "Connection refused"). `make sim` runs the already
+built `build-tools/arlobot_sim` (run `make build` first); `--nvm-file
+/tmp/arlo-nvm.bin` is the 2048 B file-backed NVRAM twin (a missing file is
+created 0x00-filled). `make tui` needs the `[tui]` extra (textual) in the
+container's `.venv` — the container venv already installs `arlobot[tui]`; a
+minimal host install of the dist needs it added explicitly (without textual
+the script fails at import with `ModuleNotFoundError: No module named
+'textual'`).
+
+**Fallback — one-container loop.** The same loop also works entirely inside
+**one** tools-container shell (`make shell`), which needs no host
+networking because sim and client share that container's loopback. Build
+artifacts are under `build-tools/` and the `arlo` CLI lives in the
+container's `.venv` (seeded by any `make build`/`make ci` run, which
+bootstraps it on the named volume). Start the sim in the background, then
+drive it from the same shell — each verb opens its own HELLO-gated session:
 
 ```bash
 make shell
@@ -105,23 +125,15 @@ arlo estop-clear --port 5760                # release the latch (magic-gated)
 kill %1                                     # stop the sim when done
 ```
 
+The same shell can also drive the Textual console against the backgrounded
+sim: `arlo-tui --port 5760`.
+
 This must be a single container: each `tools/run.sh` / `make shell` call is
 a separate `docker run --rm` container with its own loopback and network
-namespace, so a sim listening in one container is unreachable from another
-(the client gets "Connection refused"). The CI sim-smoke passes for the
-same reason in reverse — `tools/ci.sh` runs the sim and the client inside
-one container.
-
-The same shell can also drive the Textual operator console against the
-running sim: `arlo-tui --port 5760`. It needs the `[tui]` extra (textual)
-in the venv — the container's `.venv` already installs `arlobot[tui]`, but a
-minimal host install of the dist needs it added explicitly (without
-textual the script fails at import with `ModuleNotFoundError: No module
-named 'textual'`).
-
-```bash
-arlo-tui --port 5760                        # Textual console against the sim
-```
+namespace (which is exactly why the two-terminal flow above sets
+`ARLBOT_NETWORK=host`), so a sim listening in one plain container is
+unreachable from another. The CI sim-smoke passes for the same reason in
+reverse — `tools/ci.sh` runs the sim and the client inside one container.
 
 ### 3. The gate
 
@@ -143,7 +155,7 @@ All commands (`tools/make.sh` prints the same list):
 
 ```
 ci  build  test  test-unit  test-integration  test-system  test-area  test-changed  quick  test-times
-test-ctest  test-pytest  valgrind  plt-scan  sanitize  codegen  sim
+test-ctest  test-pytest  valgrind  plt-scan  sanitize  codegen  sim  sim-smoke  tui
 cal  format  docs  build-clean  toolchain-manifest  image  bridge  shell
 ```
 

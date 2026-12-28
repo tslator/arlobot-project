@@ -32,6 +32,9 @@
 #   ARLBOT_CONTAINER_CLI  docker|podman      (default: first found)
 #   ARLBOT_MOUNT_LABEL    bind-mount label   (default ":z")
 #   ARLBOT_PTRACE         1 → --cap-add SYS_PTRACE
+#   ARLBOT_NETWORK        (default unset) passes --network <value>; use
+#                         `host` for the two-terminal sim/tui operator flow
+#                         (make sim + make tui share the host loopback).
 #
 # ARLBOT_BUILD_DIR, ARLBOT_TOOL_PREFERENCE, ARLBOT_BUILD_JOBS,
 # ARLBOT_TEST_JOBS, and ARLBOT_PYTEST_JOBS (tools/ci.sh switches) are
@@ -103,6 +106,13 @@ ttyopt=""
 if [ -t 1 ]; then ttyopt="-it"; fi
 ptraceopt=""
 if [ "${ARLBOT_PTRACE:-}" = "1" ]; then ptraceopt="--cap-add=SYS_PTRACE"; fi
+# ARLBOT_NETWORK (bead arlobot-igu): each run.sh call is its own container
+# with its own loopback, so the two-terminal operator flow (make sim in one
+# terminal, make tui in another) needs a shared network namespace: set
+# ARLBOT_NETWORK=host. Unset default → no --network flag: default behavior
+# is byte-identical and CI is untouched.
+netopt=""
+if [ -n "${ARLBOT_NETWORK:-}" ]; then netopt="--network $ARLBOT_NETWORK"; fi
 
 [ $# -gt 0 ] || set -- sh
 
@@ -124,5 +134,5 @@ exec "$cli" run --rm \
   -e ARLBOT_BUILD_JOBS \
   -e ARLBOT_TEST_JOBS \
   -e ARLBOT_PYTEST_JOBS \
-  $ttyopt $ptraceopt \
+  $ttyopt $ptraceopt $netopt \
   "$image" "$@"
