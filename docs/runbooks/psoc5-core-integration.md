@@ -478,3 +478,27 @@ observation, deviations.
   `fault_lvd_event()` once a core consumer exists — runtime
   force-IDLE consumption of LVD is not yet wired in the core).
 
+- 2026-12-28, `arlobot-j8og` follow-up (bench LOOP_OVERRUN diagnosis +
+  `link_flush` fix): bench runs showed `FAULT active=1 latched=1 ev=1`
+  (loop_overrun, near_miss=0) latching seconds after an otherwise-clean
+  boot, while the gate itself passed hello/telemetry/cadence/crc. Root
+  cause: the §11.3 flush spec — “until the ring is empty **and**
+  `CDCIsReady()`” — busy-waits up to the 50 ms cap on **every** superloop
+  iteration once the host stops polling IN (probe closes `/dev/ttyACM0`;
+  `cdc-acm` stops IN URBs but the device stays configured, so
+  `s_cdc_ready` stays true and `CDCIsReady()` stays low forever). ~50 ms
+  iterations → five consecutive >20 ms tick gaps → `loop_overrun` latches
+  ≈250 ms after every port-close; near_miss stays 0 because every gap is
+  inside the missed-tick streak. The cap break also left the backlog in
+  the ring, so a full ring made *every* following flush spin the cap.
+  Fix (mapping §11.3 updated): flush returns immediately on an empty ring
+  (never waits on `CDCIsReady()` with nothing to send) and DISCARDS the
+  ring on cap expiry (decision (c) made real: “lost, never re-queued”).
+  Worst case is now one bounded 50 ms stall (one missed tick, streak
+  breaks) then fast iterations; C21 flush-then-reset is unaffected with a
+  live host. Tests: `test_flush_returns_at_cap_when_host_gone` now asserts
+  the drop; new `test_flush_idle_empty_ring_never_waits_on_cdc` regression
+  (frozen clock — any spin hangs it). Bench gate after fix: `gate 5`
+  ALL PASS incl. “fault state”, and the port-close window between runs
+  must stay clean (re-query `fault` after ≥10 s closed: expect
+  active=0 latched=0).

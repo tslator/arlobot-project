@@ -229,20 +229,35 @@ bool link_write_all(const uint8_t *data, uint16_t len) {
     return true;
 }
 
-/* Flush: run the TX pump until the ring is empty AND CDCIsReady() (ready ⇒
- * the host has consumed the last IN packet), bounded by a 50 ms wall-clock
- * cap — returns anyway (safety §3 C21 flush-then-reset primitive; 50 ms ≪
- * the 200 ms WDT window, so no feed is needed inside). Wrap-safe
- * two's-complement delta per ports/time.h. */
+/* Flush: run the TX pump until the ring is empty, bounded by a 50 ms
+ * wall-clock cap; on cap expiry the backlog is DISCARDED (decision (c):
+ * undelivered bytes are lost, never re-queued). Two rules keep the
+ * superloop's tick cadence intact (safety §4 loop_overrun):
+ *  - An EMPTY ring returns immediately — never wait on CDCIsReady() with
+ *    nothing to send. A host that stopped polling IN (serial port closed
+ *    while VBUS/config stay up) holds CDCIsReady() low forever, and
+ *    waiting on it here stalled every iteration ~50 ms → five >20 ms tick
+ *    gaps → spurious loop_overrun latch (bench: latched within ~250 ms of
+ *    every probe port-close).
+ *  - The cap break must DROP the ring, not just exit: leaving the bytes
+ *    made every following flush spin the full cap again (permanent 50 ms
+ *    iterations). One bounded stall, one drop, then fast iterations.
+ * 50 ms ≪ the 200 ms WDT window, so no feed is needed inside (safety §3
+ * C21 flush-then-reset primitive). Wrap-safe two's-complement delta per
+ * ports/time.h. */
 void link_flush(void) {
     if (!s_cdc_ready) {
         return; /* nothing in flight: TX ring is empty while down */
     }
     uint32_t start = time_ms();
-    while (tx_count() > 0u || USBUART_CDCIsReady() == 0u) {
+    while (tx_count() > 0u) {
         tx_pump();
+        if (tx_count() == 0u) {
+            break; /* delivered: done (no CDCIsReady() wait — see above) */
+        }
         if ((uint32_t)(time_ms() - start) >= LINK_FLUSH_CAP_MS) {
-            break; /* host gone mid-drain: undelivered bytes are lost */
+            tx_reset(); /* host gone mid-drain: backlog lost (decision (c)) */
+            break;
         }
     }
 }

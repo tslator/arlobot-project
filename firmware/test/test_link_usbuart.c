@@ -7,7 +7,8 @@
  * exactly once per configured edge), RX pump byte-exactness incl.
  * multi-packet, ring-full drop with the endpoint still drained, TX ≤ 64 B
  * chunking and stall behavior, link_write_all all-or-nothing, link_flush
- * completion vs the 50 ms cap (steppable clock — no wall-clock sleeps), RX
+ * completion vs the 50 ms cap with backlog drop (steppable clock — no
+ * wall-clock sleeps) and the empty-ring no-wait rule, RX
  * survival across link_down, TX discard across edges, no ZLP, and GetChar
  * never called. This is L2 evidence only: it proves adapter logic against
  * mocks, never silicon behavior (L3/F4 not discharged here).
@@ -327,7 +328,9 @@ static void test_flush_completes_on_consumption(void) {
 }
 
 /* Host never consumes: flush returns at the 50 ms cap (steppable clock,
- * no wall-clock sleep), nothing on the wire, ring left as-is. */
+ * no wall-clock sleep), nothing on the wire, and the cap break DISCARDS
+ * the backlog (decision (c): lost, never re-queued) so the next flush is
+ * fast instead of spinning the cap again. */
 static void test_flush_returns_at_cap_when_host_gone(void) {
     uint8_t tx[100];
     fill_pattern(tx, sizeof(tx));
@@ -338,6 +341,29 @@ static void test_flush_returns_at_cap_when_host_gone(void) {
     TEST_ASSERT_EQUAL_UINT(0u, count_event(MOCK_USB_PUT_DATA));
     TEST_ASSERT_EQUAL_UINT(0u, mock_usbuart_tx_wire_len);
     TEST_ASSERT_TRUE(s_now >= 50u && s_now <= 60u); /* cap honored, not spun out */
+    /* Backlog dropped: a second flush (frozen clock, IN still not ready)
+     * returns immediately, and when the host returns the stale bytes
+     * never reach the wire. */
+    s_step = 0u;
+    link_flush();
+    mock_usbuart_set_in_ready(1);
+    mock_usbuart_set_auto_consume(1);
+    link_usbuart_service();
+    TEST_ASSERT_EQUAL_UINT(0u, mock_usbuart_tx_wire_len);
+}
+
+/* Regression (bench LOOP_OVERRUN, bead arlobot-j8og): host stopped
+ * polling IN (serial port closed, config kept) with an EMPTY ring —
+ * CDCIsReady() stays low forever. Flush must return immediately without
+ * waiting on it: the old loop spun the full 50 ms cap on every superloop
+ * iteration, five >20 ms tick gaps later the safety monitor latched
+ * loop_overrun. Frozen clock makes any spin hang the test instead. */
+static void test_flush_idle_empty_ring_never_waits_on_cdc(void) {
+    /* setUp: link UP, IN not ready; ring empty (nothing written). */
+    mock_usbuart_clear_log();
+    link_flush();
+    TEST_ASSERT_EQUAL_UINT(0u, mock_usbuart_log_len); /* no CDC calls at all */
+    TEST_ASSERT_EQUAL_UINT(0u, s_now);                /* frozen clock untouched */
 }
 
 /* The cap must use wrap-safe two's-complement deltas: start the clock 4 ms
@@ -416,6 +442,7 @@ int main(void) {
     RUN_TEST(test_write_all_zero_len_accepted_noop);
     RUN_TEST(test_flush_completes_on_consumption);
     RUN_TEST(test_flush_returns_at_cap_when_host_gone);
+    RUN_TEST(test_flush_idle_empty_ring_never_waits_on_cdc);
     RUN_TEST(test_flush_cap_wrap_safe);
     RUN_TEST(test_flush_noop_when_down);
     RUN_TEST(test_no_zlp_on_exact_multiple);

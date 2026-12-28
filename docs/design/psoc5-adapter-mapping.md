@@ -705,10 +705,16 @@ API:
   Never blocks — this is the fix for the failure mode the legacy code
   documented (`usbif.c:113-118`: `PutString` could stick in an internal loop
   until replug when the cable was pulled mid-send).
-- `link_flush()` — run the TX pump until the TX ring is empty **and**
-  `CDCIsReady()` (ready ⇒ the host has consumed the last IN packet), bounded
-  by a 50 ms wall-clock cap via the `time.h` port; returns anyway. 50 ms ≪
-  the 200 ms WDT window, so no WDT feed is needed inside the loop. This is
+- `link_flush()` — run the TX pump until the TX ring is empty, bounded by a
+  50 ms wall-clock cap via the `time.h` port; on cap expiry the backlog is
+  **discarded** (drop policy (c): lost, never re-queued). It never waits on
+  `CDCIsReady()` with an empty ring: a host that stopped polling IN (serial
+  port closed while VBUS/config stay up) holds `CDCIsReady()` low
+  indefinitely, and waiting on it stalled every superloop iteration ~50 ms
+  → five >20 ms tick gaps → spurious `loop_overrun` latch (bench, bead
+  arlobot-j8og; the C21 flush-then-reset rule is unaffected — with a live
+  host the ring still drains fully before the reset). 50 ms ≪ the 200 ms
+  WDT window, so no WDT feed is needed inside the loop. This is
   the primitive behind the frozen safety §3 C21 “flush, then reset” rule.
 
 Decisions:
