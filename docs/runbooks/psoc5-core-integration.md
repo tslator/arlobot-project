@@ -382,3 +382,26 @@ observation, deviations.
   20 ms tick and its results are discarded — no path to the motor PWM
   until cycle 13. Gate: build; LED blinks; HELLO/PING answer; telemetry
   still streams; STATUS flags unchanged (`pid_enabled` stays clear).
+  **Approved 2026-12-28** — bench capture: HELLO_ACK CRC-OK
+  (`board_id` `0x81d6a670`), PING→PONG CRC-OK, ODOM streaming every
+  20 ms, STATUS `mode=0 flags=0x0000[-]` with `uptime_ms` advancing and
+  `resync_count` 0 — no regression from the real PID now running each
+  control tick.
+- 2026-12-28, `arlobot-d0na` landed (cycle 12): `core/safety.c` added to
+  the project (one whole `CyPrjMgmtFileSerialize` block after `pid.c`;
+  user sources now 18); the safety stub group deleted from
+  `core_stubs.c` (1 group remains: modectl) plus its fail-neutral
+  bullet and the `safety.h` include. `safety.c` is self-contained —
+  it includes only `safety.h` and `<stddef.h>` and calls nothing
+  outside itself, so there is no new link dependency. All 8
+  stub-defined symbols exist in the real file (it also defines
+  `arlo_safety_fault_latched`, which nothing calls yet — harmless).
+  Behavior change: the two self-raising detectors are now live —
+  `loop_overrun` (5 consecutive ticks with gap > 20 ms; the app's
+  suspend/resume windows already absorb NVRAM commits) and
+  `encoder_implausible` (5 consecutive samples beyond ±8000 cps).
+  A stationary bench robot trips neither; any latched fault shows as
+  STATUS `fw_fault` (bit 9, 0x0200) and freezes in `latched_mask`
+  until RESET. Gate: build;
+  LED blinks; HELLO/PING answer; telemetry streams; STATUS flags stay
+  0x0000 (no self-raised fault).

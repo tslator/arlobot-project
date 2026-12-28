@@ -3,7 +3,7 @@
  * yet (bead arlobot-6s6k, integration cycle 4).
  *
  * One translation unit holds the stub for every not-yet-integrated core
- * module (modectl, safety); the remaining integration cycles delete each
+ * module (modectl); the remaining integration cycles delete each
  * group as the real core .c file enters the project, so this file shrinks
  * to nothing. The real headers declare every signature here — the stubs
  * cannot drift from the contract.
@@ -11,16 +11,12 @@
  * Fail-neutral discipline (the integration runbook's rule): a stub may
  * hold state and keep the loop alive, but it must NEVER fake success.
  * Concretely:
- *  - modectl accepts nothing and stays IDLE-safe (relay off, PWM centered);
- *  - safety never raises a fault of its own — it only records what the app
- *    explicitly latches (boot codes, mask takes) and passes encoder
- *    samples through unsanitized.
+ *  - modectl accepts nothing and stays IDLE-safe (relay off, PWM centered).
  */
 
 #include <string.h>
 
 #include "modectl.h"
-#include "safety.h"
 
 /* --- modectl (real: core/modectl.c, cycle arlobot-28m2) ----------------
  * IDLE-safe and non-participating: commands are reported NOT_CONTROL,
@@ -85,62 +81,4 @@ void arlo_modectl_set_ramp_to_zero(arlo_modectl_t *m, arlo_modectl_ramp_fn ramp,
 
 arlo_modectl_reject_reason_t arlo_modectl_reject_reason(const arlo_modectl_t *m) {
     return m->reject_reason;
-}
-
-/* --- safety (real: core/safety.c, cycle arlobot-d0na) -------------------
- * No detector runs (no loop-overrun, no encoder sanity): the stub only
- * keeps the latch/counter bookkeeping the app writes consistent.
- * enc_sample is a pure pass-through: cps = delta*1000/dt_ms (the same
- * value the real monitor computes for a plausible sample), with dt == 0
- * reported as 0 instead of dividing. */
-
-void arlo_safety_init(arlo_safety_t *s) { memset(s, 0, sizeof *s); }
-
-void arlo_safety_boot_latch(arlo_safety_t *s, unsigned code) {
-    if (code >= 1U && code <= 16U) {
-        uint16_t bit = (uint16_t)(1U << (code - 1U));
-        if ((s->latched_mask & bit) == 0U) {
-            s->event_count++;
-        }
-        s->active_mask |= bit;
-        s->latched_mask |= bit;
-        s->mask_changed = 1U;
-    }
-}
-
-void arlo_safety_tick(arlo_safety_t *s, uint32_t now_ms) {
-    s->tick_primed = 1U;
-    s->last_tick_ms = now_ms;
-    s->resume_reprime = 0U;
-}
-
-int32_t arlo_safety_enc_sample(arlo_safety_t *s, unsigned wheel, int32_t delta, uint32_t dt_ms) {
-    (void)s;
-    (void)wheel;
-    if (dt_ms == 0U) {
-        return 0;
-    }
-    return (int32_t)(((int64_t)delta * 1000) / (int64_t)dt_ms);
-}
-
-void arlo_safety_cmd_reject(arlo_safety_t *s) { s->cmd_reject_count++; }
-
-void arlo_safety_set_suspend(arlo_safety_t *s, unsigned suspended) {
-    s->suspended = suspended ? 1U : 0U;
-}
-
-unsigned arlo_safety_take_mask_changed(arlo_safety_t *s) {
-    unsigned changed = s->mask_changed;
-    s->mask_changed = 0U;
-    return changed;
-}
-
-void arlo_safety_reset(arlo_safety_t *s) {
-    /* §5 recovery primitive: clears the latches only, never the counters
-     * (the real contract the RESET command carries). */
-    if (s->active_mask != 0U || s->latched_mask != 0U) {
-        s->mask_changed = 1U;
-    }
-    s->active_mask = 0U;
-    s->latched_mask = 0U;
 }
