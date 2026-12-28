@@ -502,3 +502,29 @@ observation, deviations.
   ALL PASS incl. “fault state”, and the port-close window between runs
   must stay clean (re-query `fault` after ≥10 s closed: expect
   active=0 latched=0).
+- 2026-12-28, `arlobot-j8og` bench evidence recording (the two
+  automatable checks): first `uv run tools/psoc_probe.py /dev/ttyACM0
+  gate` run — hello/ping/telemetry/cadence/crc PASS but **fault state
+  and no-faults FAIL**: `latched=0x0001[LOOP_OVERRUN(1)] ev=1 near=0`
+  at `t=2128575ms` (≈35 min uptime) — a stale latch from earlier in
+  that boot (latches clear only via RESET). Cleared with a protocol
+  RESET (0x08 + magic `0xDEADBEEF`, throwaway script importing
+  `psoc_probe` framing — no repo change; deviation disclosed) and
+  re-ran: `gate` **ALL PASS** — HELLO_ACK CRC-OK, fault state
+  `active=0 latched=0` (`t=2242565ms`), PONG CRC-OK, 250 ODOM + 25
+  STATUS in 5.0 s, median ODOM gap 20 ms, 553/553 frames CRC-OK, flags
+  OR=0x0000, resync_max=0. The port-close check then **FAILED**: after
+  ≥10 s closed, `uv run tools/psoc_probe.py /dev/ttyACM0 fault`
+  re-queried `active=0x0000[-] latched=0x0001[LOOP_OVERRUN(1)] ev=1
+  near=0 t=2271495ms` (STATUS `flags=0x0200[FW_FAULT]`, up≈21.5 s).
+  That is the exact pre-`9384f25` signature (latch within seconds of
+  every port-close, near_miss 0): the bench device is running firmware
+  that **predates the `link_flush` fix** — the fix is in the repo with
+  host tests, but the device was never reflashed. Action: reflash the
+  bench device with firmware containing `9384f25`, then re-run both
+  checks; the port-close window must stay clean before this evidence
+  can be recorded as passing. Three gate items remain human-gated
+  Windows-bench work regardless: debugger attach shows
+  `arlo_wdt_enabled=0` and survives single-stepping; standalone
+  superloop stall produces a WDT reset whose next boot latches fault
+  code 2; supply droop below ≈2.95 V sets the LVD latch.
