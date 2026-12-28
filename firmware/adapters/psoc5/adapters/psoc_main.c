@@ -20,8 +20,14 @@
 
 #include "encoder_hw.h"
 #include "fault_wdt.h"
+#include "link_usbuart.h"
 #include "motor_hw.h"
+#include "nvm_eeprom.h"
 #include "time_tick.h"
+
+/* ports/fault.h: declares fault_wdt_feed (defined in fault_wdt.c) so the
+ * boot table can hand it to nvm_eeprom_set_feed below. */
+#include "fault.h"
 
 /* arlobot-a4r: startup timing sweep of arlo_sincos (DWT cycle counter).
  * Set to 0 to restore the bare stub; see sincos_bench.h. */
@@ -50,11 +56,22 @@ int main(void) {
      * hardware-free stub until arlobot-j8og, so no WDT can bite during
      * single-step verification. The clock/pin init
      * rows insert ABOVE this block and the remaining rows below as their
-     * F2 slices land. */
+     * F2 slices land.
+     *
+     * nvm_eeprom_init() (arlobot-6tgc) powers the emulated-EEPROM block
+     * after the fault seam is up (safety §3: NVRAM rows sit after WDT
+     * enable), and nvm_eeprom_set_feed() hands the adapter the feed hook
+     * for its inter-row erase/commit loops (mapping §9.5.4; a no-op while
+     * the WDT stub is live). link_usbuart_boot() is LAST, after NVRAM
+     * init, per mapping §11.3 — it only starts enumeration and never
+     * blocks on the host. */
     motor_hw_boot();
     encoder_hw_boot();
     time_boot();
     fault_wdt_boot();
+    nvm_eeprom_init();
+    nvm_eeprom_set_feed(&fault_wdt_feed);
+    link_usbuart_boot();
 
 #if ARLO_SINCOS_BENCH
     /* Readback: live-watch `arlo_bench` in the debugger; trust the fields

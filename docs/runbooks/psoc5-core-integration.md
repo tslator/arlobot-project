@@ -201,3 +201,13 @@ observation, deviations.
   adding whole `CyPrjMgmtFileSerialize` blocks against a
   Creator-generated baseline; never empty a folder or remove
   Creator-managed entries like `cyapicallbacks.h`.**
+- 2026-12-28, `arlobot-6toi` **CLOSED — owner approved**: rebuilt `.cyprj`
+  loads and steps correctly on Windows; Creator made no `.cyprj` changes.
+- 2026-12-28, `arlobot-6tgc` landed: `psoc_main.c` boot table gains
+  `nvm_eeprom_init()`, `nvm_eeprom_set_feed(&fault_wdt_feed)` (the
+  cycle-2 deferral, now bound), and `link_usbuart_boot()` last
+  (mapping §11.3). **Deviation from the bead text ("no .cyprj
+  change"):** `nvm_eeprom.c` and `link_usbuart.c` were added to the
+  project — the bead predates the called-files policy, and both files
+  are now called, so the policy requires them. Gate: USB CDC enumerates
+  and a Windows COM port appears.
