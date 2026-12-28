@@ -183,6 +183,23 @@ direct single-process `tools/run.sh <binary>` invocations and the host
 ADR-0042; the socket engine's fork limit was since lifted via
 `--pids-limit=-1` in `tools/run.sh`).
 
+### 6.2 Interactive shell pty smoke check (bead arlobot-9cj)
+
+`make shell` (i.e. `tools/run.sh` with no args) needs `-it`, not `-t`:
+`docker run -t` allocates a pty in the container but does **not** attach
+the client's stdin, so the shell prints its prompt, echoes keystrokes,
+and never executes anything. The launcher sets `ttyopt="-it"` when
+stdout is a TTY; `host/tests/test_run_sh_tty.py` pins that statically.
+
+Manual check on a real-daemon host (cannot run under the socket shim,
+whose stdout is never a TTY, so the branch is unexercised in the sandbox):
+
+1. `make shell` — expect a root prompt (`#`) inside the container.
+2. Type `echo hi` and press Enter — expect `hi` printed and a fresh
+   prompt (with `-t` alone the line echoes but never executes).
+3. `exit` — expect the container to be removed (`--rm`) and the host
+   prompt to return.
+
 ## 7. Open items
 
 - First live validation on a socket-mode host: image build, `ci.sh` green

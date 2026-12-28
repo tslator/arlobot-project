@@ -100,7 +100,7 @@ fi
 
 # ---- optional flags ----------------------------------------------------------
 ttyopt=""
-if [ -t 1 ]; then ttyopt="-t"; fi
+if [ -t 1 ]; then ttyopt="-it"; fi
 ptraceopt=""
 if [ "${ARLBOT_PTRACE:-}" = "1" ]; then ptraceopt="--cap-add=SYS_PTRACE"; fi
 
