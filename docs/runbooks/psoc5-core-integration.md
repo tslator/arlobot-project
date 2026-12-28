@@ -105,7 +105,7 @@ Headers are not project-gated.
 | 3 | `arlobot-6tgc` | No `.cyprj` change: `psoc_main` adds `nvm_eeprom_init()` + `link_usbuart_boot()` | USB CDC enumerates; COM port appears on Windows |
 | 4 | `arlobot-6s6k` | Add `core/app.c` + real `gen/arlobot_codec.c` (deviation: not stubbed — `app.c` references the frozen `arlo_config_keys[]` table defined only in codec.c) + temporary `adapters/core_stubs.c` (neutral stubs for every core function `app.c` calls — never fake success); `psoc_main` becomes the real superloop (`arlo_app_init` → `arlo_app_step` / `take_tx_error` / `link_up`) | Build; step; superloop runs; no reset |
 | 5 | `arlobot-lcsj` | Add `core/config.c`, delete config stub group | Build; step; loop runs |
-| 6 | `arlobot-eprf` | Add `core/caltab.c`, delete caltab stub group | Build; step; loop runs |
+| 6 | `arlobot-eprf` | Add `core/caltab.c`, delete caltab stub group — **folded into cycle 9**: caltab has no stub group and its only callers (session.c, nvmcore.c) are still stubs, so it enters with `session.c` | — |
 | 7 | `arlobot-vnvx` | Add `core/odom.c`, delete odom stub group | Build; step; loop runs |
 | 8 | `arlobot-xd3q` | Add `core/framing.c`, delete framing stub group | Build; step; loop runs |
 | 9 | `arlobot-a5s0` | Add `core/session.c`, delete session stub group — **serial milestone**: framing + session + link_usbuart all real | HELLO → HELLO_ACK, PING → PONG on the COM port |
@@ -260,3 +260,22 @@ observation, deviations.
   via the negated range test. `core_stubs.c` keeps `#include "config.h"`
   for the `arlo_nvm_cfg_load`/`commit_config` signatures. Gate: build;
   step; loop runs.
+- 2026-12-28, `arlobot-eprf` closed as **no-op folded into cycle 9**
+  (cycle 6): `caltab` was never stubbed in `core_stubs.c` (nothing linked
+  called it), and its only callers are `session.c`
+  (`arlo_caltab_validate_write_table`) and `nvmcore.c`
+  (`arlo_caltab_validate_body`) — both still stubs. Adding `caltab.c`
+  now would create a linker-GC'd-but-still-debugged object, the proven
+  debugger-corruption root cause, so it violates the called-files-only
+  policy. `caltab.c` enters with `session.c` in the cycle-9 bead
+  (`arlobot-a5s0`, scope note added).
+- 2026-12-28, `arlobot-vnvx` landed (cycle 7): `core/odom.c` added to the
+  project (one whole `CyPrjMgmtFileSerialize` block after `config.c`;
+  user sources now 12); the odom stub group deleted from `core_stubs.c`
+  (6 groups remain: framing, session, modectl, safety, pid, nvmcore) and
+  the now-unneeded `#include "odom.h"` removed. `odom.c` is
+  self-contained (`odom.h` only — core-internal float trig, no libc, no
+  libm per decision A6); `app.c` already calls `arlo_odom_init`/
+  `arlo_odom_update` and divides by the seeded `odom_params.cpr = 2000`.
+  Gate: build; step; loop runs; with zero encoder deltas the pose stays
+  0 (real integrator now, same observable as the stub).

@@ -3,10 +3,11 @@
  * yet (bead arlobot-6s6k, integration cycle 4).
  *
  * One translation unit holds the stub for every not-yet-integrated core
- * module (framing, session, modectl, safety, pid, odom, nvmcore);
- * cycles 6–13 delete each group as the real core .c file enters the
- * project, so this file shrinks to nothing. The real headers declare every
- * signature here — the stubs cannot drift from the contract.
+ * module (framing, session, modectl, safety, pid, nvmcore);
+ * the remaining integration cycles delete each group as the real core .c
+ * file enters the project, so this file shrinks to nothing. The real
+ * headers declare every signature here — the stubs cannot drift from the
+ * contract.
  *
  * Fail-neutral discipline (the integration runbook's rule): a stub may
  * hold state and keep the loop alive, but it must NEVER fake success.
@@ -20,7 +21,6 @@
  *    samples through unsanitized;
  *  - the PID outputs stay zero and the ramp-to-zero reports completion
  *    immediately (the modectl timeout path then exits PID cleanly);
- *  - the odometer tracks count baselines with zero pose change;
  *  - nvmcore reports both blobs INVALID/faulted — the honest "unverified"
  *    state (the medium is real but the format logic is not linked yet),
  *    which keeps the NVM_ERROR gate closed rather than pretending the
@@ -34,7 +34,6 @@
 #include "framing.h"
 #include "modectl.h"
 #include "nvmcore.h"
-#include "odom.h"
 #include "pid.h"
 #include "safety.h"
 #include "session.h"
@@ -268,26 +267,6 @@ void arlo_pid_update(arlo_pid_t *p, float meas_l, float meas_r) {
 int arlo_pid_modectl_ramp_fn(void *user) {
     (void)user;
     return 1; /* outputs are already zero: the ramp is trivially complete */
-}
-
-/* --- odom (real: core/odom.c, cycle arlobot-vnvx) ------------------------
- * Baseline tracking only: the counts are recorded, v/w stay 0, and the
- * pose never moves. The params are copied verbatim — app.c divides by
- * odom_params.cpr, so a zeroed struct here would be a live divide-by-zero
- * (the latent bug the real boot path guards against). */
-
-void arlo_odom_init(arlo_odom_t *o, const arlo_odom_params_t *params) {
-    memset(o, 0, sizeof *o);
-    if (params != NULL) {
-        o->params = *params;
-    }
-}
-
-void arlo_odom_update(arlo_odom_t *o, int32_t enc_l, int32_t enc_r) {
-    o->enc_l = enc_l;
-    o->enc_r = enc_r;
-    o->v = 0.0f;
-    o->w = 0.0f;
 }
 
 /* --- nvmcore (real: core/nvmcore.c, cycle arlobot-3fm5) ------------------
