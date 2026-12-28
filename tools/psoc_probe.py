@@ -15,6 +15,16 @@ bench machine with uv:
     uv run tools\psoc_probe.py COM5 hello   # HELLO -> expect HELLO_ACK (0x02)
     uv run tools\psoc_probe.py COM5 ping    # PING  -> expect PONG (0x04)
     uv run tools\psoc_probe.py COM5 listen 5  # dump raw bytes 5 s (telemetry?)
+    uv run tools\psoc_probe.py COM5 gate    # compact PASS/FAIL gate verdict
+
+On Linux the same verbs take the device node:
+
+    uv run tools/psoc_probe.py /dev/ttyACM0 gate
+
+`gate` runs the whole bench check quietly (HELLO -> PING -> telemetry
+window) and prints one PASS/FAIL per check (hello, ping, telemetry,
+odom cadence, crc, no faults) instead of a raw hex dump; exit code is
+0 only if every check passes.
 
 (`uv run` builds a temporary env with pyserial — nothing is installed
 globally. Plain `python` also works if pyserial happens to be present.)
@@ -51,15 +61,41 @@ STATUS_FLAGS = {
     0x0200: "FW_FAULT",
 }
 
+# STATUS body (§5.1, 29 B): mode B, flags H, cmd_age_ms H, v_cmd f,
+# w_cmd f, v_meas f, w_meas f, uptime_ms I, packet_number H, resync_count H.
+# Same layout as host codec._STATUS_BODY ("<BHHffffIHH").
+_STATUS_BODY = struct.Struct("<BHHffffIHH")
+
+
+def parse_status(body: bytes):
+    """Decode a full STATUS body into a dict, or None if too short."""
+    if len(body) < _STATUS_BODY.size:
+        return None
+    (mode, flags, cmd_age, v_cmd, w_cmd, v_meas, w_meas,
+     uptime, pkt, resync) = _STATUS_BODY.unpack_from(body)
+    return {
+        "mode": mode, "flags": flags, "cmd_age_ms": cmd_age,
+        "v_cmd": v_cmd, "w_cmd": w_cmd, "v_meas": v_meas, "w_meas": w_meas,
+        "uptime_ms": uptime, "packet_number": pkt, "resync_count": resync,
+    }
+
 
 def describe_status(body: bytes) -> str:
-    """STATUS body (§5.1, 29 B): mode B, flags H, then floats/ints. Decode
-    just mode + flags — enough to watch the NVM_ERROR gate open/close."""
-    if len(body) < 3:
+    """STATUS body (§5.1, 29 B): decode mode + flags plus the four
+    command/measured floats and counters — enough to watch the NVM_ERROR
+    gate and (from cycle 13) the PID outputs without a hex dump."""
+    st = parse_status(body)
+    if st is None:
         return ""
-    mode, flags = struct.unpack("<BH", body[:3])
-    names = [n for bit, n in STATUS_FLAGS.items() if flags & bit]
-    return f" mode={mode} flags=0x{flags:04X}[{','.join(names) if names else '-'}]"
+    names = [n for bit, n in STATUS_FLAGS.items() if st["flags"] & bit]
+    return (
+        f" mode={st['mode']} flags=0x{st['flags']:04X}"
+        f"[{','.join(names) if names else '-'}]"
+        f" v_cmd={st['v_cmd']:+.3f} w_cmd={st['w_cmd']:+.3f}"
+        f" v_meas={st['v_meas']:+.3f} w_meas={st['w_meas']:+.3f}"
+        f" up={st['uptime_ms']}ms pkt={st['packet_number']}"
+        f" resync={st['resync_count']}"
+    )
 
 
 def crc16_ccitt_false(data: bytes) -> int:
@@ -132,8 +168,10 @@ def ping_body(t_ms: int) -> bytes:
 # --- serial plumbing ----------------------------------------------------------
 
 
-def drain_frames(ser, seconds: float, label: str) -> list:
-    """Read for `seconds`, print raw bytes, decode 0x00-delimited frames."""
+def collect_frames(ser, seconds: float, verbose: bool = True) -> list:
+    """Read for `seconds`, return decoded frames as dicts:
+    {msg_id, seq, body, crc_ok, t (monotonic)}. `verbose` prints the raw
+    byte dump (hello/ping/listen); gate runs quiet and prints verdicts."""
     frames = []
     buf = bytearray()
     end = time.monotonic() + seconds
@@ -141,7 +179,8 @@ def drain_frames(ser, seconds: float, label: str) -> list:
         n = ser.in_waiting
         if n:
             chunk = ser.read(n)
-            print(f"  rx raw [{len(chunk)}]: {chunk.hex(' ')}")
+            if verbose:
+                print(f"  rx raw [{len(chunk)}]: {chunk.hex(' ')}")
             buf += chunk
         while b"\x00" in buf:
             seg, buf = buf.split(b"\x00", 1)
@@ -150,19 +189,101 @@ def drain_frames(ser, seconds: float, label: str) -> list:
             try:
                 raw = cobs_decode(seg)
             except ValueError as exc:
-                print(f"  frame: COBS error ({exc}) — {len(seg)} bytes")
+                if verbose:
+                    print(f"  frame: COBS error ({exc}) — {len(seg)} bytes")
                 continue
             if len(raw) < 4:
-                print(f"  frame: too short ({len(raw)} bytes)")
+                if verbose:
+                    print(f"  frame: too short ({len(raw)} bytes)")
                 continue
             crc = crc16_ccitt_false(raw[:-2])
             wire = struct.unpack("<H", raw[-2:])[0]
+            crc_ok = crc == wire
             name = MSG_NAMES.get(raw[0], f"0x{raw[0]:02X}")
-            ok = "CRC-OK" if crc == wire else f"CRC-BAD (calc {crc:04X} wire {wire:04X})"
-            extra = describe_status(raw[2:-2]) if raw[0] == 0x20 else ""
-            print(f"  frame: {name} seq={raw[1]} body={raw[2:-2].hex(' ')} {ok}{extra}")
-            frames.append(raw[0])
+            if verbose:
+                ok = "CRC-OK" if crc_ok else f"CRC-BAD (calc {crc:04X} wire {wire:04X})"
+                extra = describe_status(raw[2:-2]) if raw[0] == 0x20 else ""
+                print(f"  frame: {name} seq={raw[1]} body={raw[2:-2].hex(' ')} {ok}{extra}")
+            frames.append({"msg_id": raw[0], "seq": raw[1], "body": raw[2:-2],
+                           "crc_ok": crc_ok, "t": time.monotonic()})
     return frames
+
+
+def drain_frames(ser, seconds: float, label: str) -> list:
+    """Verbose read window; returns the list of message ids seen."""
+    return [f["msg_id"] for f in collect_frames(ser, seconds, verbose=True)]
+
+
+def odom_t_ms(body: bytes):
+    """ODOM body (§5, 32 B, '<fffffiiI'): t_ms is the last field."""
+    if len(body) < 32:
+        return None
+    return struct.unpack_from("<I", body, 28)[0]
+
+
+def gate(ser, seconds: float) -> int:
+    """Run the full bench gate quietly and print one PASS/FAIL per check.
+    Sequence: HELLO (syncs the session — telemetry only streams after
+    HELLO_ACK), PING, then a `seconds` listen window. Exit 0 iff all pass."""
+    results = []  # (name, ok, detail)
+
+    def check(name, ok, detail=""):
+        results.append((name, ok, detail))
+
+    # 1. HELLO -> HELLO_ACK
+    ser.write(encode_frame(0x01, 0, hello_body()))
+    frames = collect_frames(ser, 2.0, verbose=False)
+    acks = [f for f in frames if f["msg_id"] == 0x02 and f["crc_ok"]]
+    nacks = [f for f in frames if f["msg_id"] == 0x07]
+    check("hello", bool(acks),
+          "HELLO_ACK CRC-OK" if acks else
+          (f"NACK code={nacks[0]['body'][0]}" if nacks else "no reply"))
+
+    # 2. PING -> PONG
+    ser.write(encode_frame(0x03, 0, ping_body(int(time.monotonic() * 1000) & 0xFFFFFFFF)))
+    frames += collect_frames(ser, 2.0, verbose=False)
+    check("ping", any(f["msg_id"] == 0x04 and f["crc_ok"] for f in frames),
+          "PONG CRC-OK")
+
+    # 3. telemetry window
+    win = collect_frames(ser, seconds, verbose=False)
+    frames += win
+    odoms = [f for f in win if f["msg_id"] == 0x21 and f["crc_ok"]]
+    stats = [f for f in win if f["msg_id"] == 0x20 and f["crc_ok"]]
+    check("telemetry", bool(odoms) and bool(stats),
+          f"{len(odoms)} ODOM + {len(stats)} STATUS in {seconds:.1f} s")
+
+    # 4. ODOM cadence: median t_ms gap ~20 ms (wrap-safe deltas)
+    ts = [t for t in (odom_t_ms(f["body"]) for f in odoms) if t is not None]
+    gaps = sorted((b - a) & 0xFFFFFFFF for a, b in zip(ts, ts[1:]))
+    if len(gaps) >= 3:
+        med = gaps[len(gaps) // 2]
+        check("odom cadence", 15 <= med <= 30, f"median gap {med} ms (n={len(gaps)})")
+    else:
+        check("odom cadence", False, f"only {len(gaps)} gaps")
+
+    # 5. CRC integrity across everything seen
+    bad = [f for f in frames if not f["crc_ok"]]
+    check("crc", not bad, f"{len(frames) - len(bad)}/{len(frames)} frames CRC-OK")
+
+    # 6. no self-raised faults / resyncs (cycle-12 gate: flags stay 0x0000)
+    parsed = [parse_status(f["body"]) for f in stats]
+    parsed = [p for p in parsed if p]
+    flag_or = 0
+    for p in parsed:
+        flag_or |= p["flags"]
+    resync_max = max((p["resync_count"] for p in parsed), default=0)
+    names = [n for bit, n in STATUS_FLAGS.items() if flag_or & bit]
+    check("no faults", bool(parsed) and flag_or == 0 and resync_max == 0,
+          f"flags OR=0x{flag_or:04X}[{','.join(names) if names else '-'}]"
+          f" resync_max={resync_max}" if parsed else "no STATUS decoded")
+
+    print("\nGATE RESULTS")
+    for name, ok, detail in results:
+        print(f"  {'PASS' if ok else 'FAIL'}  {name}: {detail}")
+    allok = all(ok for _, ok, _ in results)
+    print(f"  {'ALL PASS' if allok else 'FAILURES PRESENT'}")
+    return 0 if allok else 1
 
 
 def main() -> int:
@@ -193,7 +314,11 @@ def main() -> int:
             print(f"listening {secs}s (no tx — telemetry should stream if the ms clock runs)...")
             drain_frames(ser, secs, "listen")
             return 0
-        print(f"unknown verb {verb!r} (use hello|ping|listen)")
+        if verb == "gate":
+            secs = float(sys.argv[3]) if len(sys.argv) > 3 else 5.0
+            print(f"gate: HELLO -> PING -> {secs:.1f} s telemetry window (quiet)...")
+            return gate(ser, secs)
+        print(f"unknown verb {verb!r} (use hello|ping|listen|gate)")
         return 2
     finally:
         ser.close()
