@@ -326,7 +326,9 @@ observation, deviations.
   that sends real HELLO/PING frames and decodes every reply; its
   framing was verified byte-identical to `host/arlobot` and accepted
   by the real `core/framing.c` decoder compiled on the host
-  (resync_count 0). Debugger watch list to localize: `arlo_ms_counter`
+  (resync_count 0). Run with `uv run tools\psoc_probe.py COM<n> hello`
+  (PEP 723 inline deps pull pyserial into a temp env — nothing
+  installed globally). Debugger watch list to localize: `arlo_ms_counter`
   (time_tick.c static — frozen ⇒ SysTick; advancing ⇒ look at the
   loop), `s_app.reader.resync_count` (>0 ⇒ bytes arrived but invalid
   ⇒ raw text was sent), `s_app.link_up` and `s_cdc_ready` (0 ⇒ USB

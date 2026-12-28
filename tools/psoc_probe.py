@@ -1,16 +1,23 @@
 #!/usr/bin/env python3
-"""psoc_probe.py — bench probe for the PSoC 5LP USB CDC link (Windows-safe).
+# /// script
+# requires-python = ">=3.9"
+# dependencies = ["pyserial"]
+# ///
+r"""psoc_probe.py — bench probe for the PSoC 5LP USB CDC link (Windows-safe).
 
 Sends real protocol frames (COBS + CRC-16, 0x00-delimited, protocol §1)
 to the board on a COM port and prints every raw byte that comes back.
-This is deliberately standalone: it needs only pyserial (no arlobot host
-package, no flock/select — those are Linux-only), so it runs on the
-Windows bench machine:
+This is deliberately standalone: it declares its only dependency
+(pyserial) inline via PEP 723, needs no arlobot host package, and uses
+no flock/select (those are Linux-only), so it runs on the Windows
+bench machine with uv:
 
-    pip install pyserial
-    python psoc_probe.py COM5 hello      # HELLO -> expect HELLO_ACK (0x02)
-    python psoc_probe.py COM5 ping       # PING  -> expect PONG (0x04)
-    python psoc_probe.py COM5 listen 5   # dump raw bytes for 5 s (telemetry?)
+    uv run tools\psoc_probe.py COM5 hello   # HELLO -> expect HELLO_ACK (0x02)
+    uv run tools\psoc_probe.py COM5 ping    # PING  -> expect PONG (0x04)
+    uv run tools\psoc_probe.py COM5 listen 5  # dump raw bytes 5 s (telemetry?)
+
+(`uv run` builds a temporary env with pyserial — nothing is installed
+globally. Plain `python` also works if pyserial happens to be present.)
 
 If `hello` prints a HELLO_ACK, the whole RX->framing->session->TX path
 works. If it prints nothing while the terminal shows the frame was sent,
