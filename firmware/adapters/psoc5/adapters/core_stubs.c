@@ -3,7 +3,7 @@
  * yet (bead arlobot-6s6k, integration cycle 4).
  *
  * One translation unit holds the stub for every not-yet-integrated core
- * module (framing, session, modectl, safety, pid, nvmcore);
+ * module (session, modectl, safety, pid, nvmcore);
  * the remaining integration cycles delete each group as the real core .c
  * file enters the project, so this file shrinks to nothing. The real
  * headers declare every signature here — the stubs cannot drift from the
@@ -12,7 +12,6 @@
  * Fail-neutral discipline (the integration runbook's rule): a stub may
  * hold state and keep the loop alive, but it must NEVER fake success.
  * Concretely:
- *  - the framing reader never emits a frame;
  *  - the session swallows every frame (no HELLO_ACK, state stays UNSYNC,
  *    so the tick emits no telemetry and the host sees a silent device);
  *  - modectl accepts nothing and stays IDLE-safe (relay off, PWM centered);
@@ -31,31 +30,11 @@
 
 #include "arlobot_codec.h"
 #include "config.h"
-#include "framing.h"
 #include "modectl.h"
 #include "nvmcore.h"
 #include "pid.h"
 #include "safety.h"
 #include "session.h"
-
-/* --- framing (real: core/framing.c, cycle arlobot-xd3q) ----------------
- * Bytes are accepted and dropped: no delimiter scan, no CRC, no frame is
- * ever emitted, so the app's RX dispatch stays unreachable. */
-
-void arlo_framing_init(arlo_framing_t *r, arlo_frame_sink sink, void *user) {
-    memset(r, 0, sizeof *r);
-    r->sink = sink;
-    r->user = user;
-}
-
-void arlo_framing_feed(arlo_framing_t *r, const uint8_t *data, size_t len, uint32_t now_ms) {
-    (void)r;
-    (void)data;
-    (void)len;
-    (void)now_ms;
-}
-
-void arlo_framing_flush(arlo_framing_t *r) { (void)r; }
 
 /* --- session (real: core/session.c, cycle arlobot-a5s0) ----------------
  * Every frame is swallowed as HANDLED: the dispatcher never runs, the

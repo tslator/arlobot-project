@@ -279,3 +279,16 @@ observation, deviations.
   `arlo_odom_update` and divides by the seeded `odom_params.cpr = 2000`.
   Gate: build; step; loop runs; with zero encoder deltas the pose stays
   0 (real integrator now, same observable as the stub).
+- 2026-12-28, `arlobot-xd3q` landed (cycle 8): `core/framing.c` added to
+  the project (one whole `CyPrjMgmtFileSerialize` block after `odom.c`;
+  user sources now 13); the framing stub group deleted from
+  `core_stubs.c` (5 groups remain: session, modectl, safety, pid,
+  nvmcore) and the now-unneeded `#include "framing.h"` removed.
+  `framing.c` needs only `framing.h` + `string.h`; its external deps
+  (`arlo_cobs_decode`, `arlo_crc16_ccitt_false`) were already linked via
+  `gen/arlobot_codec.c` since cycle 4. Observable change: the reader now
+  validates COBS + CRC-16 and delivers well-formed frames to the sink —
+  which is still the session stub, so the device stays silent on COM,
+  but `s_app.reader.resync_count` now moves on malformed input and a
+  valid CRC'd frame reaches `arlo_session` dispatch (swallowed there).
+  Gate: build; step; loop runs; device still silent.
