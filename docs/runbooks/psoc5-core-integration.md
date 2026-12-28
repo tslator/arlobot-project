@@ -363,3 +363,22 @@ observation, deviations.
   so STATUS.nvm_error (bit 0x0008) now clears and CAL/CFG commit
   paths can work for real. Gate: build; LED blinks; HELLO/PING answer;
   STATUS frames no longer flag NVM_ERROR.
+  **Approved 2026-12-28** — bench capture: HELLO_ACK CRC-OK with real
+  `board_id` `0x81d6a670`, ODOM streaming every 20 ms, every STATUS
+  frame `mode=0 flags=0x0000[-]`.
+- 2026-12-28, `arlobot-n0zn` landed (cycle 11): `core/pid.c` added to
+  the project (one whole `CyPrjMgmtFileSerialize` block after
+  `nvmcore.c`; user sources now 17); the pid stub group deleted from
+  `core_stubs.c` (2 groups remain: modectl, safety) plus its
+  fail-neutral bullet and the `pid.h` include. `pid.c` is
+  self-contained — it includes only `pid.h` and `<stddef.h>` and calls
+  nothing outside itself (no `math.h`: the limiter/PID math is plain
+  arithmetic), so there is no new link dependency at all. All 7
+  stub-defined symbols exist in the real file. Safety note:
+  `arlo_pid_update()` runs unconditionally from
+  `arlo_app_control_tick()`, but its outputs are applied only when
+  `modectl.relay_on && mode == ARLO_MODE_PID`; the modectl stub keeps
+  the mode IDLE with the relay off, so the real PID math now runs every
+  20 ms tick and its results are discarded — no path to the motor PWM
+  until cycle 13. Gate: build; LED blinks; HELLO/PING answer; telemetry
+  still streams; STATUS flags unchanged (`pid_enabled` stays clear).

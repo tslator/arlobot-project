@@ -3,11 +3,10 @@
  * yet (bead arlobot-6s6k, integration cycle 4).
  *
  * One translation unit holds the stub for every not-yet-integrated core
- * module (modectl, safety, pid);
- * the remaining integration cycles delete each group as the real core .c
- * file enters the project, so this file shrinks to nothing. The real
- * headers declare every signature here — the stubs cannot drift from the
- * contract.
+ * module (modectl, safety); the remaining integration cycles delete each
+ * group as the real core .c file enters the project, so this file shrinks
+ * to nothing. The real headers declare every signature here — the stubs
+ * cannot drift from the contract.
  *
  * Fail-neutral discipline (the integration runbook's rule): a stub may
  * hold state and keep the loop alive, but it must NEVER fake success.
@@ -15,15 +14,12 @@
  *  - modectl accepts nothing and stays IDLE-safe (relay off, PWM centered);
  *  - safety never raises a fault of its own — it only records what the app
  *    explicitly latches (boot codes, mask takes) and passes encoder
- *    samples through unsanitized;
- *  - the PID outputs stay zero and the ramp-to-zero reports completion
- *    immediately (the modectl timeout path then exits PID cleanly).
+ *    samples through unsanitized.
  */
 
 #include <string.h>
 
 #include "modectl.h"
-#include "pid.h"
 #include "safety.h"
 
 /* --- modectl (real: core/modectl.c, cycle arlobot-28m2) ----------------
@@ -147,56 +143,4 @@ void arlo_safety_reset(arlo_safety_t *s) {
     }
     s->active_mask = 0U;
     s->latched_mask = 0U;
-}
-
-/* --- pid (real: core/pid.c, cycle arlobot-n0zn) --------------------------
- * Parameters and targets are recorded (visible in the debugger), but the
- * limiter/PID math never runs: v_cmd/w_cmd and both wheel out_us stay 0,
- * and the ramp-to-zero seam reports immediate completion so a PID-mode
- * command timeout auto-exits cleanly instead of hanging. */
-
-void arlo_pid_init(arlo_pid_t *p, const arlo_pid_params_t *params, const arlo_pid_limits_t *limits) {
-    memset(p, 0, sizeof *p);
-    if (params != NULL) {
-        p->params = *params;
-    }
-    if (limits != NULL) {
-        p->limits = *limits;
-    }
-}
-
-void arlo_pid_reset(arlo_pid_t *p) {
-    arlo_pid_params_t params = p->params;
-    arlo_pid_limits_t limits = p->limits;
-    memset(p, 0, sizeof *p);
-    p->params = params;
-    p->limits = limits;
-}
-
-void arlo_pid_set_params(arlo_pid_t *p, const arlo_pid_params_t *params) {
-    if (params != NULL) {
-        p->params = *params;
-    }
-}
-
-void arlo_pid_set_limits(arlo_pid_t *p, const arlo_pid_limits_t *limits) {
-    if (limits != NULL) {
-        p->limits = *limits;
-    }
-}
-
-void arlo_pid_set_target(arlo_pid_t *p, float v, float w) {
-    p->target_v = v;
-    p->target_w = w;
-}
-
-void arlo_pid_update(arlo_pid_t *p, float meas_l, float meas_r) {
-    (void)p;
-    (void)meas_l;
-    (void)meas_r;
-}
-
-int arlo_pid_modectl_ramp_fn(void *user) {
-    (void)user;
-    return 1; /* outputs are already zero: the ramp is trivially complete */
 }
