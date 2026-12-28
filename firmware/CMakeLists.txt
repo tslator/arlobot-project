@@ -396,6 +396,30 @@ target_link_libraries(test_nvm_eeprom PRIVATE unity)
 target_compile_options(test_nvm_eeprom PRIVATE -std=c11 -Wall -Wextra -Werror)
 add_test(NAME test_nvm_eeprom COMMAND test_nvm_eeprom)
 
+# test_link_usbuart — Unity suite for the PSoC 5LP USB CDC link adapter
+# (bead arlobot-v1o.2.4.1): adapters/psoc5/adapters/link_usbuart.c compiled
+# on the host against the mocked USBUART CDC surface in test/mocks/psoc5usb/
+# (L2 layer, psoc5-adapter-mapping §11). Discharges the §11.3 matrix: boot
+# nonblocking with one Start, config-edge UP/DOWN sequencing (rings cleared
+# on UP, TX discarded on DOWN, CDC_Init once per configured edge), RX pump
+# byte-exactness and ring-full drop with endpoint drain, TX <=64 B chunking
+# and stall, link_write_all all-or-nothing, link_flush completion vs the
+# 50 ms cap on a steppable clock, RX survival across link_down, no ZLP,
+# and GetChar never called.
+add_executable(test_link_usbuart
+    test/test_link_usbuart.c
+    adapters/psoc5/adapters/link_usbuart.c
+    test/mocks/psoc5usb/mock_usbuart.c
+)
+target_include_directories(test_link_usbuart PRIVATE
+    ${CMAKE_CURRENT_SOURCE_DIR}/ports
+    ${CMAKE_CURRENT_SOURCE_DIR}/adapters/psoc5/adapters
+    ${CMAKE_CURRENT_SOURCE_DIR}/test/mocks/psoc5usb
+)
+target_link_libraries(test_link_usbuart PRIVATE unity)
+target_compile_options(test_link_usbuart PRIVATE -std=c11 -Wall -Wextra -Werror)
+add_test(NAME test_link_usbuart COMMAND test_link_usbuart)
+
 # Apply a default to every registered test without replacing explicit budgets.
 get_property(arlobot_tests DIRECTORY PROPERTY TESTS)
 foreach(test_name IN LISTS arlobot_tests)
@@ -444,5 +468,7 @@ set_tests_properties(
 set_tests_properties(test_caltab PROPERTIES LABELS "unit;cal")
 # tune: runtime config store (tunable key/value persistence).
 set_tests_properties(test_config PROPERTIES LABELS "unit;tune")
-# No C tests exist for the link/bridge/tui/cli areas (host-side Python only);
+# link: byte-stream link seam — PSoC USB CDC adapter host tests.
+set_tests_properties(test_link_usbuart PROPERTIES LABELS "unit;link")
+# No C tests exist for the bridge/tui/cli areas (host-side Python only);
 # tools/test_select.sh tolerates an empty ctest label set.
