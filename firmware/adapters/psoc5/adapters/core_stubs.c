@@ -3,7 +3,7 @@
  * yet (bead arlobot-6s6k, integration cycle 4).
  *
  * One translation unit holds the stub for every not-yet-integrated core
- * module (modectl, safety, pid, nvmcore);
+ * module (modectl, safety, pid);
  * the remaining integration cycles delete each group as the real core .c
  * file enters the project, so this file shrinks to nothing. The real
  * headers declare every signature here — the stubs cannot drift from the
@@ -17,19 +17,12 @@
  *    explicitly latches (boot codes, mask takes) and passes encoder
  *    samples through unsanitized;
  *  - the PID outputs stay zero and the ramp-to-zero reports completion
- *    immediately (the modectl timeout path then exits PID cleanly);
- *  - nvmcore reports both blobs INVALID/faulted — the honest "unverified"
- *    state (the medium is real but the format logic is not linked yet),
- *    which keeps the NVM_ERROR gate closed rather than pretending the
- *    blobs validated.
+ *    immediately (the modectl timeout path then exits PID cleanly).
  */
 
 #include <string.h>
 
-#include "arlobot_codec.h"
-#include "config.h"
 #include "modectl.h"
-#include "nvmcore.h"
 #include "pid.h"
 #include "safety.h"
 
@@ -206,64 +199,4 @@ void arlo_pid_update(arlo_pid_t *p, float meas_l, float meas_r) {
 int arlo_pid_modectl_ramp_fn(void *user) {
     (void)user;
     return 1; /* outputs are already zero: the ramp is trivially complete */
-}
-
-/* --- nvmcore (real: core/nvmcore.c, cycle arlobot-3fm5) ------------------
- * The medium adapter (nvm_eeprom.c) is live, but the blob format logic is
- * not linked yet, so the honest report is "unverified": both blobs
- * INVALID + faulted, cfg_load/commit/erase all fail with NVM_ERROR, and
- * cal_image serves the zeroed RAM image (an identity-shaped 134 B body,
- * never claimed VALID). The app's NVM_ERROR gate therefore stays closed
- * instead of being faked open. */
-
-void arlo_nvm_init(arlo_nvm_t *n, const arlo_nvm_ops_t *ops) {
-    memset(n, 0, sizeof *n);
-    if (ops != NULL) {
-        n->ops = *ops;
-    }
-}
-
-void arlo_nvm_boot(arlo_nvm_t *n) {
-    n->blob[ARLO_NVM_BLOB_CONFIG].state = ARLO_NVM_BLOB_INVALID;
-    n->blob[ARLO_NVM_BLOB_CONFIG].fault = 1U;
-    n->blob[ARLO_NVM_BLOB_CAL].state = ARLO_NVM_BLOB_INVALID;
-    n->blob[ARLO_NVM_BLOB_CAL].fault = 1U;
-    memset(&n->config_image, 0, sizeof n->config_image);
-    memset(n->cal_body, 0, sizeof n->cal_body);
-}
-
-arlo_nvm_load_result_t arlo_nvm_cfg_load(arlo_nvm_t *n, arlo_config_t *live) {
-    (void)n;
-    (void)live;
-    return ARLO_NVM_LOAD_NVM_ERROR;
-}
-
-arlo_nvm_commit_result_t arlo_nvm_commit_config(arlo_nvm_t *n, const arlo_config_t *cfg) {
-    (void)n;
-    (void)cfg;
-    return ARLO_NVM_COMMIT_NVM_ERROR;
-}
-
-arlo_nvm_commit_result_t arlo_nvm_commit_cal(arlo_nvm_t *n, const uint8_t *body, size_t body_len) {
-    (void)n;
-    (void)body;
-    (void)body_len;
-    return ARLO_NVM_COMMIT_NVM_ERROR;
-}
-
-const uint8_t *arlo_nvm_cal_image(const arlo_nvm_t *n) { return n->cal_body; }
-
-bool arlo_nvm_cal_tables_present(const arlo_nvm_t *n) {
-    (void)n;
-    return false;
-}
-
-bool arlo_nvm_nvm_error(const arlo_nvm_t *n) {
-    (void)n;
-    return true;
-}
-
-bool arlo_nvm_erase_all(arlo_nvm_t *n) {
-    (void)n;
-    return false;
 }

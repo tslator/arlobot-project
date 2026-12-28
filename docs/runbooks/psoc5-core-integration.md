@@ -346,3 +346,20 @@ observation, deviations.
   blink and the 20 ms telemetry tick. Gate: LED blinks 1 Hz;
   `uv run tools\psoc_probe.py COM<n> listen 5` streams telemetry after
   a HELLO.
+- 2026-12-28, `arlobot-3fm5` landed (cycle 10): `core/nvmcore.c` added
+  to the project (one whole `CyPrjMgmtFileSerialize` block after
+  `caltab.c`; user sources now 16); the nvmcore stub group deleted from
+  `core_stubs.c` (3 groups remain: modectl, safety, pid) plus header
+  cleanup and removal of the now-dead `#include`s (`nvmcore.h`,
+  `config.h`, `arlobot_codec.h` — nothing in the remaining groups uses
+  them). `nvmcore.c` deps all resolve to linked files: `caltab.c`
+  (validate_body), `config.c` (config_init), codec (crc16); its
+  default ops wrap the `ports/nvm.h` globals (`nvm_read`/
+  `nvm_write_rows`/`nvm_erase_rows`) provided by `nvm_eeprom.c` since
+  cycle 3, and `nvm_eeprom_init()` already runs before `arlo_nvm_boot`
+  in the boot table. Observable change: the stub always reported both
+  blobs INVALID+faulted (NVM_ERROR gate permanently closed); the real
+  code classifies a blank EEPROM as FACTORY (never written, no fault),
+  so STATUS.nvm_error (bit 0x0008) now clears and CAL/CFG commit
+  paths can work for real. Gate: build; LED blinks; HELLO/PING answer;
+  STATUS frames no longer flag NVM_ERROR.

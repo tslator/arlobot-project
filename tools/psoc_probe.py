@@ -44,6 +44,23 @@ MSG_NAMES = {
     0x34: "RAW_MOTOR", 0x40: "CFG_GET",
 }
 
+STATUS_FLAGS = {
+    0x0001: "ESTOP_LATCHED", 0x0002: "CMD_TIMEOUT", 0x0004: "CAL_VALID",
+    0x0008: "NVM_ERROR", 0x0010: "RELAY_ON", 0x0020: "PID_ENABLED",
+    0x0040: "NEW_CMD_PENDING", 0x0080: "SIM_ACTIVE", 0x0100: "RESYNCED",
+    0x0200: "FW_FAULT",
+}
+
+
+def describe_status(body: bytes) -> str:
+    """STATUS body (§5.1, 29 B): mode B, flags H, then floats/ints. Decode
+    just mode + flags — enough to watch the NVM_ERROR gate open/close."""
+    if len(body) < 3:
+        return ""
+    mode, flags = struct.unpack("<BH", body[:3])
+    names = [n for bit, n in STATUS_FLAGS.items() if flags & bit]
+    return f" mode={mode} flags=0x{flags:04X}[{','.join(names) if names else '-'}]"
+
 
 def crc16_ccitt_false(data: bytes) -> int:
     """CRC-16/CCITT-FALSE (poly 0x1021, init 0xFFFF, no reflect, no xorout)."""
@@ -142,7 +159,8 @@ def drain_frames(ser, seconds: float, label: str) -> list:
             wire = struct.unpack("<H", raw[-2:])[0]
             name = MSG_NAMES.get(raw[0], f"0x{raw[0]:02X}")
             ok = "CRC-OK" if crc == wire else f"CRC-BAD (calc {crc:04X} wire {wire:04X})"
-            print(f"  frame: {name} seq={raw[1]} body={raw[2:-2].hex(' ')} {ok}")
+            extra = describe_status(raw[2:-2]) if raw[0] == 0x20 else ""
+            print(f"  frame: {name} seq={raw[1]} body={raw[2:-2].hex(' ')} {ok}{extra}")
             frames.append(raw[0])
     return frames
 
