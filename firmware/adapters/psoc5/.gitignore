@@ -27,3 +27,6 @@ firmware.cydsn/*.svd
 # arlobot.cywrk.Tim.workplace)
 firmware.cydsn/*.cyprj.*
 *.cywrk.*
+
+docs/firmware.*
+docs/*.png
