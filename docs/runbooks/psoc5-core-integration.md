@@ -432,3 +432,11 @@ observation, deviations.
   `gate` ALL PASS with `flags OR=0x0000`, `mode=0`; optional
   positive check: SET_MODE(PID)+CMD_VEL(0,0) → ACKs, `pid_enabled`
   set, then ESTOP → `estop_latched`.
+  **Approved 2026-12-28** — owner set the **quiescent gate** as the
+  cycle-13 acceptance criterion: full-firmware build+link with zero
+  stubs, HELLO/PING, telemetry streams, `mode=0`, flags OR=0x0000.
+  The positive mode-path exercise (SET_MODE(PID)+CMD_VEL+ESTOP with
+  the relay energizing) is deliberately deferred to a dedicated bench
+  session — tracked as a follow-up bead, not a gate for this chain.
+  The integration chain (cycles 0–13) is COMPLETE; only the WDT
+  follow-up `arlobot-j8og` remains open.
