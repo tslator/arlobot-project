@@ -3,8 +3,8 @@
  * yet (bead arlobot-6s6k, integration cycle 4).
  *
  * One translation unit holds the stub for every not-yet-integrated core
- * module (framing, session, modectl, safety, pid, odom, nvmcore, config);
- * cycles 5–13 delete each group as the real core .c file enters the
+ * module (framing, session, modectl, safety, pid, odom, nvmcore);
+ * cycles 6–13 delete each group as the real core .c file enters the
  * project, so this file shrinks to nothing. The real headers declare every
  * signature here — the stubs cannot drift from the contract.
  *
@@ -24,10 +24,7 @@
  *  - nvmcore reports both blobs INVALID/faulted — the honest "unverified"
  *    state (the medium is real but the format logic is not linked yet),
  *    which keeps the NVM_ERROR gate closed rather than pretending the
- *    blobs validated;
- *  - the config store is the ONE functional stub: it is a pure table
- *    lookup over the frozen generated arlo_config_keys[] (linked from
- *    gen/arlobot_codec.c), so defaults/bounds are the real ROM values.
+ *    blobs validated.
  */
 
 #include <string.h>
@@ -351,62 +348,4 @@ bool arlo_nvm_nvm_error(const arlo_nvm_t *n) {
 bool arlo_nvm_erase_all(arlo_nvm_t *n) {
     (void)n;
     return false;
-}
-
-/* --- config (real: core/config.c, cycle arlobot-lcsj) --------------------
- * Functionally faithful against the frozen generated table: values[i]
- * mirrors arlo_config_keys[i] (ROM defaults at init/reset), bounds are the
- * table's, and the §7 violation mapping is telem.* (0x0500–0x0503) →
- * RATE_LIMIT, everything else → BAD_PAYLOAD. A NaN value fails the
- * range test and is rejected, never stored. */
-
-static int cfg_find(uint16_t key) {
-    size_t i;
-    for (i = 0; i < (size_t)ARLO_CFG_KEY_COUNT; i++) {
-        if (arlo_config_keys[i].key == key) {
-            return (int)i;
-        }
-    }
-    return -1;
-}
-
-static void cfg_load_defaults(arlo_config_t *c) {
-    size_t i;
-    for (i = 0; i < (size_t)ARLO_CFG_KEY_COUNT; i++) {
-        c->values[i] = arlo_config_keys[i].default_value;
-    }
-}
-
-void arlo_config_init(arlo_config_t *c) { cfg_load_defaults(c); }
-
-void arlo_config_reset(arlo_config_t *c) { cfg_load_defaults(c); }
-
-arlo_cfg_result arlo_config_get(const arlo_config_t *c, uint16_t key, float *out) {
-    int idx = cfg_find(key);
-    if (idx < 0) {
-        return ARLO_CFG_BAD_PAYLOAD;
-    }
-    if (out != NULL) {
-        *out = c->values[idx];
-    }
-    return ARLO_CFG_OK;
-}
-
-arlo_cfg_result arlo_config_set(arlo_config_t *c, uint16_t key, float value) {
-    int idx = cfg_find(key);
-    const arlo_config_key_t *k;
-    if (idx < 0) {
-        return ARLO_CFG_BAD_PAYLOAD;
-    }
-    k = &arlo_config_keys[idx];
-    if (!(value >= k->min_value && value <= k->max_value)) {
-        /* §7: telem.* violations answer RATE_LIMIT, all others
-         * BAD_PAYLOAD. The negated range test also rejects NaN. */
-        if (key >= 0x0500U && key <= 0x0503U) {
-            return ARLO_CFG_RATE_LIMIT;
-        }
-        return ARLO_CFG_BAD_PAYLOAD;
-    }
-    c->values[idx] = value;
-    return ARLO_CFG_OK;
 }

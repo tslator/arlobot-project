@@ -247,3 +247,16 @@ observation, deviations.
   500 ms off) driven by `time_ms()` deadlines in the superloop, matching
   the `arlo_app_step()` re-prime pattern. Gate: build; LED blinks 1 Hz
   while the superloop runs at full speed.
+- 2026-12-28, `arlobot-lcsj` landed (cycle 5): `core/config.c` added to
+  the project (one whole `CyPrjMgmtFileSerialize` block after `app.c`);
+  the config stub group deleted from `core_stubs.c` (file now holds
+  seven groups: framing, session, modectl, safety, pid, odom, nvmcore).
+  The real `config.c` is self-contained (`config.h` → generated
+  `arlobot_codec.h` + `stddef` only) and semantically identical to the
+  stub it replaces — same ROM defaults and inclusive bounds from
+  `arlo_config_keys[]`, same §7 telem.* → RATE_LIMIT mapping (real
+  version keys off the 0x05 high byte instead of the stub's
+  0x0500–0x0503 range: same result for all 19 keys), same NaN rejection
+  via the negated range test. `core_stubs.c` keeps `#include "config.h"`
+  for the `arlo_nvm_cfg_load`/`commit_config` signatures. Gate: build;
+  step; loop runs.
