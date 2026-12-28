@@ -160,6 +160,20 @@ docker compose -f docker/compose.dev.yaml --profile dev run --rm \
 - `ARLBOT_EDITABLE_HOST=1` — `pip install -e /workspace/host`, so edits
   under `host/` take effect without rebuilding the image.
 
+For a one-off command without the startup colcon build, for example (with
+`sim` and `bridge` already running for topic discovery):
+
+```bash
+docker compose -f docker/compose.dev.yaml --profile dev run --rm --no-deps \
+  -e ARLBOT_SKIP_BUILD=1 dev -c 'ros2 topic list'
+```
+
+Compose may still build images. The entrypoint sources an existing
+`/opt/arlobot/ros2_ws/install` overlay if present, but a fresh `run --rm`
+container normally has none. In that case only the base ROS environment is
+sourced and the entrypoint warns; build normally when the command needs the
+mounted ROS packages or their changes.
+
 ### DDS
 
 The `dev` container joins the compose network, so FastDDS discovery finds
