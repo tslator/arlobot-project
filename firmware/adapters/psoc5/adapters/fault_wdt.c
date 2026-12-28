@@ -78,7 +78,9 @@ void fault_wdt_feed(void) {
     CyWdtClear();
 }
 
-reset_cause_t fault_reset_cause(void) { return arlo_reset_cause; }
+reset_cause_t fault_reset_cause(void) {
+    return arlo_reset_cause;
+}
 
 void fault_marker_set(fault_marker_t marker) {
     const uint32_t bit = 1u << (uint32_t)marker;

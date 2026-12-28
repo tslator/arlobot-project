@@ -186,9 +186,7 @@ def test_root_makefile_forwards_operator_targets():
     "No rule to make target" even though tools/make.sh handles them)."""
     assert ROOT_MAKEFILE.exists(), f"missing root Makefile: {ROOT_MAKEFILE}"
     text = ROOT_MAKEFILE.read_text(encoding="utf-8")
-    assert not root_makefile_violations(text), "\n".join(
-        root_makefile_violations(text)
-    )
+    assert not root_makefile_violations(text), "\n".join(root_makefile_violations(text))
 
 
 # --- synthetic fixtures -------------------------------------------------------
