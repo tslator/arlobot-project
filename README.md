@@ -82,22 +82,17 @@ trees.
 
 ### 2. Run the sim and drive it with the `arlo` CLI
 
-The interactive loop is easiest inside the tools container (`make shell`),
-where the build artifacts are under `build-tools/` and the `arlo` CLI lives
-in the container's `.venv` (seeded by any `make build`/`make ci` run, which
-bootstraps it on the named volume). Terminal 1 — start the sim on loopback
-(the `--nvm-file` is the 2048 B file-backed NVRAM twin; a missing file is
-created 0x00-filled):
+The interactive loop happens entirely inside **one** tools-container shell
+(`make shell`), where the build artifacts are under `build-tools/` and the
+`arlo` CLI lives in the container's `.venv` (seeded by any `make build`/
+`make ci` run, which bootstraps it on the named volume). Start the sim in
+the background (the `--nvm-file` is the 2048 B file-backed NVRAM twin; a
+missing file is created 0x00-filled), then drive it from the same shell —
+each verb opens its own HELLO-gated session:
 
 ```bash
 make shell
-build-tools/arlobot_sim --tcp 127.0.0.1:5760 --nvm-file /tmp/arlo-nvm.bin
-```
-
-Terminal 2 — drive it (each verb opens its own HELLO-gated session):
-
-```bash
-make shell
+build-tools/arlobot_sim --tcp 127.0.0.1:5760 --nvm-file /tmp/arlo-nvm.bin &
 export PATH=$PWD/.venv/bin:$PATH
 arlo hello --port 5760                      # handshake; prints board identity
 arlo ping --port 5760                       # PING/PONG round-trip
@@ -107,6 +102,25 @@ arlo cmd 0.2 0.0 --port 5760 --watch 1      # CMD_VEL 0.2 m/s, watch 1 s, back t
 arlo estop --port 5760                      # latching e-stop (motors cut)
 arlo mode pid --port 5760; echo "exit=$?"   # exit 4: NACK(ESTOP_ACTIVE) while latched
 arlo estop-clear --port 5760                # release the latch (magic-gated)
+kill %1                                     # stop the sim when done
+```
+
+This must be a single container: each `tools/run.sh` / `make shell` call is
+a separate `docker run --rm` container with its own loopback and network
+namespace, so a sim listening in one container is unreachable from another
+(the client gets "Connection refused"). The CI sim-smoke passes for the
+same reason in reverse — `tools/ci.sh` runs the sim and the client inside
+one container.
+
+The same shell can also drive the Textual operator console against the
+running sim: `arlo-tui --port 5760`. It needs the `[tui]` extra (textual)
+in the venv — the container's `.venv` already installs `arlobot[tui]`, but a
+minimal host install of the dist needs it added explicitly (without
+textual the script fails at import with `ModuleNotFoundError: No module
+named 'textual'`).
+
+```bash
+arlo-tui --port 5760                        # Textual console against the sim
 ```
 
 ### 3. The gate
