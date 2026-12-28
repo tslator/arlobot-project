@@ -28,5 +28,5 @@ firmware.cydsn/*.svd
 firmware.cydsn/*.cyprj.*
 *.cywrk.*
 
-docs/firmware.*
-docs/*.png
+# Ignore generated documentation artifacts
+docs/artifacts/
