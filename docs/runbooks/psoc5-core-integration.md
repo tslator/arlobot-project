@@ -313,3 +313,23 @@ observation, deviations.
   will not stream (investigate `time_tick.c`/SysTick, not session).
   CAL_WRITE commits still NACK honestly (nvmcore stub). Gate: HELLO →
   HELLO_ACK, PING → PONG on the COM port.
+- 2026-12-28, cycle 9 gate attempt 1 FAILED (owner bench): COM port
+  enumerates, "HELLO"/"PING" sent, no reply, LED still not blinking.
+  Diagnosis notes: (a) the protocol is binary (COBS + CRC-16, 0x00-
+  delimited) — raw text typed into a terminal is correctly ignored, so
+  HOW the commands were sent is the first question; (b) the frozen LED
+  means `time_ms()` is not advancing (SysTick not firing) or the
+  superloop is not running — separate real bug, telemetry will not
+  stream until fixed; HELLO/PING do NOT depend on it (dispatch is
+  synchronous with RX bytes). Added `tools/psoc_probe.py`: standalone
+  Windows-safe pyserial probe (no arlobot package, no flock/select)
+  that sends real HELLO/PING frames and decodes every reply; its
+  framing was verified byte-identical to `host/arlobot` and accepted
+  by the real `core/framing.c` decoder compiled on the host
+  (resync_count 0). Debugger watch list to localize: `arlo_ms_counter`
+  (time_tick.c static — frozen ⇒ SysTick; advancing ⇒ look at the
+  loop), `s_app.reader.resync_count` (>0 ⇒ bytes arrived but invalid
+  ⇒ raw text was sent), `s_app.link_up` and `s_cdc_ready` (0 ⇒ USB
+  config edge never seen), `s_app.session.state` (1 = READY ⇒ HELLO
+  worked, problem is TX-side), `s_rx_tail - s_rx_head` (RX ring
+  occupancy).
