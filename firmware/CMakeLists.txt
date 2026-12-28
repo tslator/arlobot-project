@@ -373,6 +373,29 @@ target_link_libraries(test_encoder_hw PRIVATE unity)
 target_compile_options(test_encoder_hw PRIVATE -std=c11 -Wall -Wextra -Werror)
 add_test(NAME test_encoder_hw COMMAND test_encoder_hw)
 
+# test_nvm_eeprom — Unity suite for the PSoC 5LP NVRAM adapter (bead
+# arlobot-v1o.2.3.1): adapters/psoc5/adapters/nvm_eeprom.c compiled on the
+# host against the mocked SPC/Flash APIs in test/mocks/cyspc/ (L2 layer,
+# psoc5-adapter-mapping §9.2/§9.5.6). Discharges the §9.2 matrix / §9.3
+# checklist C1–C6, C8: command selection, alignment/bounds rejection with
+# zero SPC calls, row iteration + addressing, WDT-feed placement between
+# rows, dieTemperature ordering, per-call-site error propagation with SPC
+# unlock and fail-stop, and durability (read-back equals the image after
+# true; erase state 0x00).
+add_executable(test_nvm_eeprom
+    test/test_nvm_eeprom.c
+    adapters/psoc5/adapters/nvm_eeprom.c
+    test/mocks/cyspc/mock_cyspc.c
+)
+target_include_directories(test_nvm_eeprom PRIVATE
+    ${CMAKE_CURRENT_SOURCE_DIR}/ports
+    ${CMAKE_CURRENT_SOURCE_DIR}/adapters/psoc5/adapters
+    ${CMAKE_CURRENT_SOURCE_DIR}/test/mocks/cyspc
+)
+target_link_libraries(test_nvm_eeprom PRIVATE unity)
+target_compile_options(test_nvm_eeprom PRIVATE -std=c11 -Wall -Wextra -Werror)
+add_test(NAME test_nvm_eeprom COMMAND test_nvm_eeprom)
+
 # Apply a default to every registered test without replacing explicit budgets.
 get_property(arlobot_tests DIRECTORY PROPERTY TESTS)
 foreach(test_name IN LISTS arlobot_tests)
@@ -412,9 +435,10 @@ set_tests_properties(
     faultinj_symbol_check test_modectl test_odom test_pid test_safety test_app
     test_motor_hw test_encoder_hw
     PROPERTIES LABELS "unit;control")
-# nvm: NVRAM blob core, file-backed adapter, boot classification.
+# nvm: NVRAM blob core, file-backed adapter, boot classification, PSoC
+# EEPROM adapter host tests.
 set_tests_properties(
-    test_nvm_file test_nvram test_nvm_boot
+    test_nvm_file test_nvram test_nvm_boot test_nvm_eeprom
     PROPERTIES LABELS "unit;nvm")
 # cal: calibration table validation and lookup.
 set_tests_properties(test_caltab PROPERTIES LABELS "unit;cal")
