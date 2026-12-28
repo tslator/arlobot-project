@@ -113,17 +113,18 @@ int main(void) {
      * 1 MHz QuadDec sample clock and both decode counters (mapping §10).
      * time_boot() (arlobot-9ate) then starts the 1 kHz SysTick ms clock
      * that all later timing policy rows depend on, and fault_wdt_boot()
-     * (arlobot-6toi) initializes the fault/watchdog seam — a
-     * hardware-free stub until arlobot-j8og, so no WDT can bite during
-     * single-step verification. The clock/pin init
+     * (arlobot-j8og) brings up the fault/watchdog seam: RESC reset-cause
+     * decode, the DLVI latch, and the WDT itself — skipped while a
+     * debugger is attached (DHCSR check), so single-step verification
+     * stays reset-free but standalone runs are guarded. The clock/pin init
      * rows insert ABOVE this block and the remaining rows below as their
      * F2 slices land.
      *
      * nvm_eeprom_init() (arlobot-6tgc) powers the emulated-EEPROM block
      * after the fault seam is up (safety §3: NVRAM rows sit after WDT
      * enable), and nvm_eeprom_set_feed() hands the adapter the feed hook
-     * for its inter-row erase/commit loops (mapping §9.5.4; a no-op while
-     * the WDT stub is live). link_usbuart_boot() is LAST, after NVRAM
+     * for its inter-row erase/commit loops (mapping §9.5.4).
+     * link_usbuart_boot() is LAST, after NVRAM
      * init, per mapping §11.3 — it only starts enumeration and never
      * blocks on the host. */
     motor_hw_boot();
@@ -157,6 +158,32 @@ int main(void) {
         arlo_app_init(&s_app, &cfg);
     }
 
+    /* Boot-cause classification (safety §2/§5, bead arlobot-j8og): the
+     * fault seam booted before the app, so translate what it learned
+     * into the one boot code the core latches — WDT reset (code 2) wins
+     * over markers (hard fault 3, post-ACK erase failure 6), matching
+     * the sim's boot-latch pattern (arlo_safety_boot_latch + modectl
+     * mirror so the rebooted app stays IDLE-blocked). Markers are taken
+     * unconditionally so each reports on exactly one boot even when a
+     * higher-priority cause owns the code. A brownout cause has no v0
+     * fault code (§5 taxonomy stops at 4/6) and boots clean. */
+    {
+        const bool marker_hard = fault_marker_take(FAULT_MARKER_HARD_FAULT);
+        const bool marker_nvm = fault_marker_take(FAULT_MARKER_NVM_ERASE_FAILED);
+        uint16_t cause_code = 0U;
+        if (fault_reset_cause() == RESET_CAUSE_WDT) {
+            cause_code = ARLO_FAULT_WDT_RESET;
+        } else if (marker_hard) {
+            cause_code = ARLO_FAULT_HARD_FAULT;
+        } else if (marker_nvm) {
+            cause_code = ARLO_FAULT_NVM_ERASE_FAILED;
+        }
+        if (cause_code != 0U) {
+            arlo_safety_boot_latch(&s_app.safety, cause_code);
+            arlo_modectl_set_fw_fault(&s_app.modectl, 1U);
+        }
+    }
+
 #if ARLO_SINCOS_BENCH
     /* Readback: live-watch `arlo_bench` in the debugger; trust the fields
      * only once arlo_bench.ready == 0xA4B7C0DE. */
@@ -167,8 +194,8 @@ int main(void) {
      * link first (config edges → link_up/link_down, then the ring pumps),
      * then arlo_app_step(): it drains link_read into the framing reader
      * and runs the 20 ms control tick when due. The loop spins freely —
-     * the tick is deadline-based inside step(), and the WDT stub keeps
-     * single-stepping safe.
+     * the tick is deadline-based inside step(), and the WDT debug-skip
+     * (fault_wdt_boot) keeps single-stepping safe.
      *  - step() returning 1 means RESET/NVM_ERASE committed: take the
      *    boot code, re-run the boot sequence while the link is still
      *    open, then sever the client (arlo_app_link_down) so a newcomer

@@ -1,14 +1,15 @@
-/* fault_wdt.h — PSoC 5LP watchdog/fault port stub entry point (bead
- * arlobot-6toi).
+/* fault_wdt.h — PSoC 5LP watchdog/fault port boot entry (beads
+ * arlobot-6toi stub, real wiring arlobot-j8og).
  *
- * Link-satisfying implementation of the frozen ports/fault.h seam while
- * the hardware WDT is deliberately OFF during the Creator integration
- * sequence (owner decision 2026-12-28: a live watchdog resets the chip
- * mid-single-step and would poison every verification cycle). The real
- * WDT/LVD/.noinit-marker wiring is follow-up bead arlobot-j8og, gated on
- * full core integration; until then this adapter's contract is "never
- * interfere": no hardware is touched, no reset is ever caused, and no
- * fault is ever reported.
+ * Real implementation of the frozen ports/fault.h seam: WDT armed at the
+ * closest realizable window (CYWDT_128_TICKS, 256–384 ms — the four
+ * fixed PSoC 5LP intervals make the spec's 200 ms unrealizable), DLVI
+ * interrupt-mode latch polled from fault_lvd_event(), RESC reset-cause
+ * decode, and the .noinit marker channel. Debug safety: fault_wdt_boot()
+ * skips CyWdtStart while a debugger has DHCSR.C_DEBUGEN set, because an
+ * enabled WDT cannot be disabled again and would reset the chip
+ * mid-single-step (owner decision 2026-12-28). See fault_wdt.c for the
+ * full delta list and bead arlobot-437s for the DLVI ISR follow-up.
  *
  * This header carries only the boot-table entry, matching the other
  * adapters; the port contract itself lives in ports/fault.h.
@@ -17,10 +18,15 @@
 #define ARLO_PSOC5_FAULT_WDT_H
 
 /* Boot-table row for the fault/watchdog seam (safety §3 order: after the
- * 1 kHz tick, where wdt_enable() would sit in the frozen table). The stub
- * initializes only its own software state and enables NO hardware, so it
- * is safe to call from the boot table and from tests at any point. Call
- * exactly once, from the boot table only. */
+ * 1 kHz tick, where wdt_enable() would sit in the frozen table). Decodes
+ * the reset cause, configures the DLVI, and conditionally arms the WDT.
+ * Call exactly once, from the boot table only — arming the WDT is
+ * irreversible until the next reset. */
 void fault_wdt_boot(void);
+
+/* 1 when the WDT was armed this boot, 0 when the debugger-attached check
+ * skipped it. Debugger live-watch aid (bench verification); firmware
+ * never reads it. */
+extern volatile unsigned char arlo_wdt_enabled;
 
 #endif /* ARLO_PSOC5_FAULT_WDT_H */

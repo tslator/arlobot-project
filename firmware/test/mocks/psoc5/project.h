@@ -56,4 +56,30 @@ int32 Right_QuadDec_GetCounter(void);
 void Right_QuadDec_SetCounter(int32 value);
 void Right_QuadDec_SetInterruptMask(uint8 mask);
 
+/* System WDT + voltage detector + reset status — the subset fault_wdt.c
+ * calls (bead arlobot-j8og). Header-only mirror for -fsyntax-only
+ * checks: no mock_psoc5.c implementations yet, so linking fault_wdt.c
+ * into a host test needs stubs added there first. CY_NOINIT is empty on
+ * the host (no warm-reset semantics to model). Values mirror CyLib.h. */
+#define CY_NOINIT
+
+#define CYWDT_128_TICKS (0x2u)
+#define CYWDT_LPMODE_NOCHANGE (0x00u)
+void CyWdtStart(uint8 ticks, uint8 lpMode);
+void CyWdtClear(void);
+void CyILO_Start1K(void);
+
+#define CY_VD_LVID (0x01u)
+void CyVdLvDigitEnable(uint8 reset, uint8 threshold);
+uint8 CyVdStickyStatus(uint8 mask);
+
+extern uint8 CyResetStatus;
+#define CY_RESET_LVID (0x01u)
+#define CY_RESET_LVIA (0x02u)
+#define CY_RESET_HVIA (0x04u)
+#define CY_RESET_WD (0x08u)
+#define CY_RESET_SW (0x20u)
+#define CY_RESET_GPIO0 (0x40u)
+#define CY_RESET_GPIO1 (0x80u)
+
 #endif /* MOCK_PSOC5_PROJECT_H */

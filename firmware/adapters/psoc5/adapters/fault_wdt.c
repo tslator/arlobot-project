@@ -1,68 +1,162 @@
-/* fault_wdt.c — PSoC 5LP watchdog/fault port stub (bead arlobot-6toi).
+/* fault_wdt.c — PSoC 5LP watchdog / reset-cause / fault-marker port (bead
+ * arlobot-j8og, replacing the arlobot-6toi stub).
  *
- * Implements every ports/fault.h entry as a neutral, hardware-free stub
- * so the core's fault/watchdog seam links and runs during the Creator
- * integration sequence (see fault_wdt.h for why the real WDT stays off
- * until arlobot-j8og). Neutrality rules, per the cycle plan: report the
- * boring truth a bench-powered board shows (clean power-on reset, no LVD
- * events, no markers set) and never fake a fault or a feed. The one
- * deliberate simplification is reset cause: the stub answers
- * RESET_CAUSE_POR unconditionally instead of decoding RESC, so boot
- * classification takes the clean path on every start — documented here
- * because it is a lie the real adapter must not carry over.
+ * Implements ports/fault.h on the real hardware per the frozen safety §2
+ * config, with two documented deltas from the spec text (owner accepted
+ * 2026-12-28, see also docs/runbooks/psoc5-core-integration.md):
  *
- * The marker "storage" is ordinary static state (cleared by any reset,
- * warm or cold), not the .noinit channel the frozen design calls for;
- * within one boot the set/take semantics the core relies on still hold.
+ * 1. Interval: the PSoC 5LP WDT offers only four fixed windows — 4–6,
+ *    32–48, 256–384, 2048–3072 ms (CyLib.h CYWDT_*_TICKS). The frozen
+ *    200 ms is not realizable; CYWDT_128_TICKS (256–384 ms) is the
+ *    closest above spec and still bounds the NVRAM row-write gap budget
+ *    (≤ 20 ms per row, nvram §4).
+ * 2. DLVI latch: the spec says "interrupt, not reset". The droop/LVD
+ *    interrupt is hard-wired to vector 0 (AN54460 Table 1), which PSoC
+ *    Creator already assigns to Left_QuadDec_isr, so this slice POLLS
+ *    the sticky status bit instead: CyVdStickyStatus(CY_VD_LVID) reads
+ *    and clears the same latch the ISR would, and the bit persists
+ *    until read, so no event is missed between polls. Follow-up bead
+ *    arlobot-437s restores the literal interrupt wiring by moving the
+ *    QuadDec ISR off vector 0. Side effect while polling: a droop event
+ *    pends vector 0, so the QuadDec ISR runs one extra (harmless — it
+ *    re-reads the hardware counter) time per event.
+ *
+ * Debug safety (owner requirement): the WDT cannot be disabled or
+ * reconfigured once CyWdtStart has run, so a live WDT would reset the
+ * chip mid-single-step. fault_wdt_boot() therefore reads the ARM DHCSR
+ * C_DEBUGEN bit and skips CyWdtStart entirely when a debugger has
+ * enabled debug. Standalone runs always get the WDT. The skip is
+ * visible to the debugger as `arlo_wdt_enabled` (1 = armed).
+ *
+ * Reset-cause note: RESC bits (CyResetStatus, latched by the Creator
+ * startup code before main) are the ONLY reset provenance that survives
+ * a reset; the RESET_SR0 sticky bits are cleared by voltage resets.
+ * CY_RESET_HVIA (overvoltage) maps to RESET_CAUSE_BROWNOUT here — the
+ * port enum has no separate supply-anomaly value and the core treats
+ * both identically (no v0 fault code; §5 taxonomy has none).
  */
 #include <stdbool.h>
 #include <stdint.h>
+
+#include "project.h"
 
 #include "fault.h"
 
 #include "fault_wdt.h"
 
-/* One flag per fault_marker_t value; index by the enum. */
-static bool arlo_markers[2];
+/* Frozen safety §2 choices, expressed in the hardware's vocabulary:
+ * CYWDT_128_TICKS = 256–384 ms window (delta 1 above); DLVI threshold
+ * 0101b ≈ 2.95 V, interrupt mode (reset argument 0). */
+#define ARLO_WDT_INTERVAL CYWDT_128_TICKS
+#define ARLO_DLVI_THRESHOLD 5u
+
+/* ARM Cortex-M3 Debug Halting Control and Status Register. C_DEBUGEN is
+ * set only while a debugger has the debug interface enabled, so a plain
+ * standalone boot reads 0 and arms the WDT. */
+#define ARLO_DHCSR (*(volatile uint32_t *)0xE000EDF0u)
+#define ARLO_DHCSR_C_DEBUGEN 0x00000001u
+
+/* .noinit marker channel (safety §2): two words survive every warm
+ * reset because the startup code never touches .noinit (cm3gcc.ld
+ * NOLOAD section); a power-off leaves them random, and the magic word
+ * rejects random content. Never cleared by fault_wdt_boot(). */
+#define ARLO_MARKER_MAGIC 0xA7B5C3D1u
+static CY_NOINIT uint32_t arlo_marker_magic;
+static CY_NOINIT uint32_t arlo_marker_bits;
+
+/* Reset cause decoded once at boot (ports/fault.h: stable for the run). */
+static reset_cause_t arlo_reset_cause = RESET_CAUSE_UNKNOWN;
+
+/* 1 = WDT armed this boot; live-watch in the debugger to confirm the
+ * debug-skip path on a debug probe session. */
+volatile uint8_t arlo_wdt_enabled;
 
 void fault_wdt_feed(void) {
-    /* No watchdog to reload: idempotent no-op. The core's frozen feed
-     * policy (safety §2) may call this freely; it simply does nothing
-     * until arlobot-j8og binds real hardware. */
+    /* Reload the WDT counter. Harmless when the WDT was skipped for a
+     * debugger session: writing the feed bit to a disabled WDT does
+     * nothing. */
+    CyWdtClear();
 }
 
-reset_cause_t fault_reset_cause(void) {
-    /* Stub simplification (see file header): always report a clean
-     * power-on reset; RESC decoding arrives with the real adapter. */
-    return RESET_CAUSE_POR;
-}
+reset_cause_t fault_reset_cause(void) { return arlo_reset_cause; }
 
 void fault_marker_set(fault_marker_t marker) {
-    if ((uint32_t)marker < (sizeof arlo_markers / sizeof arlo_markers[0])) {
-        arlo_markers[marker] = true;
+    const uint32_t bit = 1u << (uint32_t)marker;
+    if (arlo_marker_magic != ARLO_MARKER_MAGIC) {
+        /* First set since power-on (or RAM was random): start the
+         * channel fresh so unrelated .noinit garbage cannot masquerade
+         * as a marker. */
+        arlo_marker_bits = 0u;
+        arlo_marker_magic = ARLO_MARKER_MAGIC;
     }
+    arlo_marker_bits |= bit;
 }
 
 bool fault_marker_take(fault_marker_t marker) {
-    if ((uint32_t)marker < (sizeof arlo_markers / sizeof arlo_markers[0])) {
-        const bool was_set = arlo_markers[marker];
-        arlo_markers[marker] = false; /* take-once semantics per port */
-        return was_set;
+    const uint32_t bit = 1u << (uint32_t)marker;
+    if (arlo_marker_magic != ARLO_MARKER_MAGIC) {
+        return false; /* no valid channel: no marker */
     }
-    return false;
+    const bool was_set = (arlo_marker_bits & bit) != 0u;
+    arlo_marker_bits &= ~bit; /* take-once semantics per port */
+    return was_set;
 }
 
 bool fault_lvd_event(void) {
-    /* No DLVI latch configured: never report a low-voltage event. */
-    return false;
+    /* Polling twin of the frozen DLVI interrupt latch (delta 2 above):
+     * reads AND clears the sticky bit, so exactly one true per event. */
+    return CyVdStickyStatus(CY_VD_LVID) != 0u;
+}
+
+static reset_cause_t decode_reset_cause(uint8_t raw) {
+    /* RESC bit map from CyLib.h (CY_RESET_*). Order matters: a WDT reset
+     * can coexist with supply bits if the droop caused the stall, and
+     * WDT is the cause the core must latch (safety §5 code 2). */
+    if ((raw & CY_RESET_WD) != 0u) {
+        return RESET_CAUSE_WDT;
+    }
+    if ((raw & (CY_RESET_LVID | CY_RESET_LVIA | CY_RESET_HVIA)) != 0u) {
+        return RESET_CAUSE_BROWNOUT;
+    }
+    if ((raw & CY_RESET_SW) != 0u) {
+        return RESET_CAUSE_SOFTWARE;
+    }
+    if ((raw & (CY_RESET_GPIO0 | CY_RESET_GPIO1)) != 0u) {
+        return RESET_CAUSE_EXTERNAL;
+    }
+    if (raw == 0u) {
+        return RESET_CAUSE_POR;
+    }
+    return RESET_CAUSE_UNKNOWN;
 }
 
 void fault_wdt_boot(void) {
-    /* Enables NO hardware by design. Clears the software marker state so
-     * each boot starts from the same clean slate a real .noinit channel
-     * would have after a power-on reset. */
-    arlo_markers[FAULT_MARKER_HARD_FAULT] = false;
-    arlo_markers[FAULT_MARKER_NVM_ERASE_FAILED] = false;
+    /* 1. Reset cause: CyResetStatus was latched from RESC by the
+     * Creator startup code before main(); reading it here is just a RAM
+     * read. */
+    arlo_reset_cause = decode_reset_cause(CyResetStatus);
+
+    /* 2. Marker channel: deliberately NOT touched — a warm reset must
+     * carry the marker through. Invalid magic already reads as "no
+     * marker" (see set/take). */
+
+    /* 3. DLVI: interrupt-mode (reset=0) digital LVI at ≈2.95 V, per the
+     * frozen §2 config. The call also clears any stale sticky bit so a
+     * droop that caused THIS reset is not double-reported. */
+    CyVdLvDigitEnable(0u, ARLO_DLVI_THRESHOLD);
+
+    /* 4. WDT, debug-skipped. CyWdtStart is one-way (no disable/reload
+     * short of a reset), so the debugger check must happen before it.
+     * The WDT counts from the ILO 1 kHz, which the TRM says is on by
+     * default; CyILO_Start1K() makes the dependency explicit and is
+     * idempotent. */
+    if ((ARLO_DHCSR & ARLO_DHCSR_C_DEBUGEN) == 0u) {
+        CyILO_Start1K();
+        CyWdtStart(ARLO_WDT_INTERVAL, CYWDT_LPMODE_NOCHANGE);
+        arlo_wdt_enabled = 1u;
+    } else {
+        arlo_wdt_enabled = 0u;
+    }
 }
 
 /* [] END OF FILE */

@@ -440,3 +440,41 @@ observation, deviations.
   session — tracked as a follow-up bead, not a gate for this chain.
   The integration chain (cycles 0–13) is COMPLETE; only the WDT
   follow-up `arlobot-j8og` remains open.
+- 2026-12-28, `arlobot-j8og` landed (WDT follow-up): `fault_wdt.c` is
+  the real adapter — no stubs remain anywhere. Hardware facts from the
+  project-generated `CyLib.c/h` drove three documented deltas from the
+  frozen safety §2 text (all owner-accepted 2026-12-28):
+  **WDT interval** — the part offers only 4/32/256/2048 ms-scale fixed
+  windows, so the spec's 200 ms is unrealizable; `CyWdtStart(CYWDT_128_TICKS,`
+  `CYWDT_LPMODE_NOCHANGE)` (256–384 ms) is the closest above spec and
+  still bounds the ≤20 ms NVRAM row gap. **Debug safety** — the WDT
+  cannot be disabled or reconfigured once started, so `fault_wdt_boot()`
+  reads ARM DHCSR `C_DEBUGEN` and skips `CyWdtStart` entirely while a
+  debugger is attached (live-watch `arlo_wdt_enabled`: 1 = armed);
+  standalone runs always arm it. **DLVI latch** — the droop/LVD
+  interrupt is hard-wired to vector 0 (AN54460 Table 1) which Creator
+  assigns to `Left_QuadDec_isr`, so `fault_lvd_event()` polls
+  `CyVdStickyStatus(CY_VD_LVID)` instead (read-and-clear, one true per
+  event, nothing missed between polls); a droop pends vector 0, causing
+  one harmless extra QuadDec ISR run per event. ISR wiring is follow-up
+  bead `arlobot-437s` (move the QuadDec ISR to a free vector in the
+  cydwr Interrupts tab first). DLVI itself is configured exactly per
+  spec: `CyVdLvDigitEnable(0, 5)` — interrupt-not-reset, ≈2.95 V.
+  Reset cause decodes `CyResetStatus` (RESC): WD→WDT, LVID/LVIA/HVIA→
+  BROWNOUT, SW→SOFTWARE, GPIO0/1→EXTERNAL, 0→POR. Markers live in two
+  `.noinit` words (magic + bits), never cleared at boot, so they survive
+  warm resets and die with power-off. `psoc_main.c` now classifies the
+  boot after `arlo_app_init()`: WDT cause → `arlo_safety_boot_latch(2)`
+  (markers 3/6 lower priority, always taken), mirrored into modectl —
+  the sim's boot-latch pattern. Host: mock `project.h` extended with
+  the WDT/VD/RESC surface; `fault_wdt.c` passes
+  `gcc -fsyntax-only -std=c11 -Wall -Wextra -Wpedantic` against it.
+  Gate (bench): `gate` ALL PASS on clean power-on (flags OR=0x0000);
+  debugger session shows `arlo_wdt_enabled=0` and survives
+  single-stepping; standalone, stopping the superloop (e.g. breakpoint
+  outside a debug session) must produce a reset whose next boot latches
+  `fw_fault` code 2 (`gate` shows `fw_fault` + fault code 2); supply
+  droop below ≈2.95 V sets the LVD latch (observable via
+  `fault_lvd_event()` once a core consumer exists — runtime
+  force-IDLE consumption of LVD is not yet wired in the core).
+
