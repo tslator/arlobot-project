@@ -28,6 +28,7 @@
 #include "link_usbuart.h"
 #include "motor_hw.h"
 #include "nvm_eeprom.h"
+#include "time.h" /* ports/time.h: time_ms() for the LED heartbeat deadline */
 #include "time_tick.h"
 
 /* ports/fault.h: declares fault_wdt_feed (defined in fault_wdt.c) so the
@@ -68,6 +69,13 @@ static const arlo_pid_limits_t psoc_pid_limits = {1.0f, 3.0f, 1.0f, 3.0f};
 static const arlo_odom_params_t psoc_odom_params = {0.0775f, 0.3968f, 2000.0f};
 
 static arlo_app_t s_app;
+
+/* Activity LED heartbeat (CY8CKIT-059 blue user LED, Pin component LED on
+ * P2.1): 1 Hz blink = 500 ms on / 500 ms off, driven by the ms clock in
+ * the superloop (never CyDelay — see the loop comment). */
+#define LED_BLINK_MS 500U
+static uint32_t s_led_next_ms;
+static unsigned s_led_on;
 
 int main(void) {
     CyGlobalIntEnable; /* Enable global interrupts. */
@@ -163,11 +171,22 @@ int main(void) {
         if (arlo_app_take_tx_error(&s_app)) {
             arlo_app_link_down(&s_app);
         }
-        
-        LED_Write(1u);
-        CyDelay(500u);
-        LED_Write(0u);
-        CyDelay(500u);
+
+        /* Activity LED heartbeat (CY8CKIT-059 blue user LED, P2.1):
+         * 1 Hz blink (500 ms on / 500 ms off) driven by the ms clock,
+         * never CyDelay — a blocking blink would starve the 20 ms
+         * control tick and the link drain, and would bite once the
+         * real WDT (200 ms window) lands. Deadline pattern matches
+         * arlo_app_step(): re-prime from now, so a paused debugger
+         * never produces a blink burst. */
+        {
+            uint32_t now = time_ms();
+            if ((int32_t)(now - s_led_next_ms) >= 0) {
+                s_led_on = s_led_on ? 0U : 1U;
+                LED_Write(s_led_on ? 1U : 0U);
+                s_led_next_ms = now + LED_BLINK_MS;
+            }
+        }
     }
 }
 

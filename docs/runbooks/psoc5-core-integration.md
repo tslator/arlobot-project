@@ -236,3 +236,14 @@ observation, deviations.
   ROM defaults (kin.cpr = 2000 — `app.c` divides by it); `board_id` is a
   placeholder until the real session derives it from the 96-bit unique ID
   (protocol §2, cycle 9). Gate: build; step; superloop runs; no reset.
+- 2026-12-28, activity LED (owner change, outside the cycle plan): Creator
+  added a `LED` Pin component on P2.1 (CY8CKIT-059 blue user LED) —
+  `.cysch`/`.cydwr`/`.cyprj` accepted as Creator generated them (the
+  regenerated `.cyprj` kept all ten user `.c` blocks and added the
+  `LED.c/.h/_aliases.h` generated entries). The owner's initial blink in
+  `psoc_main.c` used blocking `CyDelay(500)` calls, which would starve
+  the 20 ms control tick and the link drain (and bite once the real WDT
+  lands); reconciled to a non-blocking 1 Hz heartbeat (500 ms on /
+  500 ms off) driven by `time_ms()` deadlines in the superloop, matching
+  the `arlo_app_step()` re-prime pattern. Gate: build; LED blinks 1 Hz
+  while the superloop runs at full speed.
