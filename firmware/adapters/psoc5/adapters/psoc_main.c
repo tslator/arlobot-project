@@ -57,10 +57,31 @@
 #define PSOC_FW_PATCH 0U
 /* HELLO_ACK.max_sample_hz: the protocol telemetry cap is 100 Hz (§4). */
 #define PSOC_MAX_SAMPLE_HZ 100U
-/* board_id is the CRC32 of the PSoC 96-bit unique ID (protocol §2) — that
- * derivation lands with the real session (arlobot-a5s0); until then the
- * value is inert (the session stub never answers a HELLO). */
-#define PSOC_BOARD_ID_PLACEHOLDER 0x50530000UL
+/* board_id is the CRC32 of the PSoC 96-bit unique ID (protocol §2, E129),
+ * derived at every boot from CyGetUniqueId(). The spec does not pin the
+ * CRC32 variant and the host treats board_id as an opaque identity (tune
+ * run-dir names), so this uses the standard reflected CRC-32/ISO-HDLC
+ * (poly 0xEDB88320, init/final XOR 0xFFFFFFFF — the zlib crc32) over the
+ * 12 unique-ID bytes in word order, LSB of each word first. That is all
+ * §2 requires: stable per board, distinct across boards. */
+static uint32_t psoc_board_id(void) {
+    uint32_t uid[3];
+    uint32_t crc = 0xFFFFFFFFU;
+    size_t w;
+    size_t b;
+    unsigned bit;
+
+    CyGetUniqueId(uid);
+    for (w = 0U; w < 3U; w++) {
+        for (b = 0U; b < 4U; b++) {
+            crc ^= (uid[w] >> (8U * b)) & 0xFFU;
+            for (bit = 0U; bit < 8U; bit++) {
+                crc = (crc & 1U) ? ((crc >> 1) ^ 0xEDB88320UL) : (crc >> 1);
+            }
+        }
+    }
+    return ~crc;
+}
 
 static const arlo_pid_params_t psoc_pid_params = {
     2.95f, 2.8f, 0.525f, 2.9f, 2.72f, 0.53f, 0.3968f,
@@ -120,7 +141,7 @@ int main(void) {
     {
         arlo_app_cfg_t cfg;
         memset(&cfg, 0, sizeof cfg);
-        cfg.board_id = PSOC_BOARD_ID_PLACEHOLDER;
+        cfg.board_id = psoc_board_id();
         cfg.fw_major = PSOC_FW_MAJOR;
         cfg.fw_minor = PSOC_FW_MINOR;
         cfg.fw_patch = PSOC_FW_PATCH;

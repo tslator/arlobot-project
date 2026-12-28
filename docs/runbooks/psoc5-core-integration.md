@@ -292,3 +292,24 @@ observation, deviations.
   but `s_app.reader.resync_count` now moves on malformed input and a
   valid CRC'd frame reaches `arlo_session` dispatch (swallowed there).
   Gate: build; step; loop runs; device still silent.
+- 2026-12-28, `arlobot-a5s0` landed (cycle 9, **serial milestone**):
+  `core/session.c` AND `core/caltab.c` added to the project (two whole
+  `CyPrjMgmtFileSerialize` blocks after `framing.c`; user sources now
+  15 — caltab enters here per the folded cycle-6 decision); the session
+  stub group deleted from `core_stubs.c` (4 groups remain: modectl,
+  safety, pid, nvmcore) and the now-unneeded `#include "session.h"`
+  removed. `session.c` deps: `caltab.c` (this cycle), `odom.c`
+  (clear_pose/clear_counters for CAL_CLEAR), codec (already linked);
+  `caltab.c` is self-contained. `psoc_main` now derives the real
+  `board_id` = CRC-32/ISO-HDLC over `CyGetUniqueId()`'s 12 bytes
+  (protocol §2/E129; the spec doesn't pin the CRC32 variant and the
+  host treats board_id as opaque, so the standard zlib-style CRC is
+  documented as the choice). With framing + session + link all real,
+  the device answers HELLO → HELLO_ACK and PING → PONG on the COM
+  port. Note: HELLO/PING dispatch is synchronous with link bytes, so
+  they work even if the SysTick ms clock is not running; the 20 ms
+  telemetry tick needs `time_ms()` advancing — if the activity LED
+  still does not blink at 1 Hz, SysTick is not firing and telemetry
+  will not stream (investigate `time_tick.c`/SysTick, not session).
+  CAL_WRITE commits still NACK honestly (nvmcore stub). Gate: HELLO →
+  HELLO_ACK, PING → PONG on the COM port.

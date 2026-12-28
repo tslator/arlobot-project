@@ -3,7 +3,7 @@
  * yet (bead arlobot-6s6k, integration cycle 4).
  *
  * One translation unit holds the stub for every not-yet-integrated core
- * module (session, modectl, safety, pid, nvmcore);
+ * module (modectl, safety, pid, nvmcore);
  * the remaining integration cycles delete each group as the real core .c
  * file enters the project, so this file shrinks to nothing. The real
  * headers declare every signature here — the stubs cannot drift from the
@@ -12,8 +12,6 @@
  * Fail-neutral discipline (the integration runbook's rule): a stub may
  * hold state and keep the loop alive, but it must NEVER fake success.
  * Concretely:
- *  - the session swallows every frame (no HELLO_ACK, state stays UNSYNC,
- *    so the tick emits no telemetry and the host sees a silent device);
  *  - modectl accepts nothing and stays IDLE-safe (relay off, PWM centered);
  *  - safety never raises a fault of its own — it only records what the app
  *    explicitly latches (boot codes, mask takes) and passes encoder
@@ -34,50 +32,12 @@
 #include "nvmcore.h"
 #include "pid.h"
 #include "safety.h"
-#include "session.h"
-
-/* --- session (real: core/session.c, cycle arlobot-a5s0) ----------------
- * Every frame is swallowed as HANDLED: the dispatcher never runs, the
- * state stays UNSYNC, and nothing is ever emitted through the sink. The
- * identity and hooks are still recorded so the struct state stays honest
- * for debugger inspection. */
-
-void arlo_session_init(arlo_session_t *s, const arlo_session_init_t *id, arlo_session_sink sink,
-                       void *user) {
-    memset(s, 0, sizeof *s);
-    if (id != NULL) {
-        s->id = *id;
-    }
-    s->state = ARLO_SESSION_UNSYNC;
-    s->controlling_client = ARLO_SESSION_NO_CLIENT;
-    s->sink = sink;
-    s->user = user;
-}
-
-arlo_session_result_t arlo_session_handle(arlo_session_t *s, uint8_t msg_id, uint8_t seq,
-                                          const uint8_t *body, size_t body_len) {
-    (void)s;
-    (void)msg_id;
-    (void)seq;
-    (void)body;
-    (void)body_len;
-    return ARLO_SESSION_HANDLED;
-}
-
-void arlo_session_set_handover_hooks(arlo_session_t *s, arlo_session_decoder_flush_fn decoder_flush,
-                                      void *decoder_flush_user, arlo_session_force_idle_fn force_idle,
-                                      void *force_idle_user) {
-    s->decoder_flush = decoder_flush;
-    s->decoder_flush_user = decoder_flush_user;
-    s->force_idle = force_idle;
-    s->force_idle_user = force_idle_user;
-}
 
 /* --- modectl (real: core/modectl.c, cycle arlobot-28m2) ----------------
- * IDLE-safe and non-participating: commands are reported NOT_CONTROL (the
- * dispatcher path is inert anyway while the session swallows), no ACK or
- * NACK is ever emitted, and the observable outputs stay at the safe
- * standstill (relay off, PWM centered) that arlo_modectl_init installs. */
+ * IDLE-safe and non-participating: commands are reported NOT_CONTROL,
+ * no ACK or NACK is ever emitted, and the observable outputs stay at the
+ * safe standstill (relay off, PWM centered) that arlo_modectl_init
+ * installs. */
 
 void arlo_modectl_init(arlo_modectl_t *m, arlo_modectl_sink sink, void *user) {
     memset(m, 0, sizeof *m);
