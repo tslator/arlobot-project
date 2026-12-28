@@ -188,3 +188,16 @@ observation, deviations.
   `nvm_eeprom.c` is not in the project yet, and binding it now would
   create a link dependency on a file the policy excludes. Real WDT stays
   with `arlobot-j8og`.
+- 2026-12-28, cycle-2 verification hit a Creator **"unexpected xml"** error on
+  the `.cyprj`. The hand-stripped file was well-formed and the new block was
+  byte-identical in shape to the accepted `time_tick.c` block, but the
+  cycle-0 strip had left the *Header Files* folder empty (24→0 entries) and
+  had removed `cyapicallbacks.h`, which Creator manages itself — structures
+  no Creator-generated project file has. Fix: rebuilt `firmware.cyprj`
+  from the last Creator-generated baseline (`d6f2c8e`, pre-cycle-0) with
+  only the minimal deltas — remove the 14 uncalled `.c` blocks, add
+  `time_tick.c` and `fault_wdt.c` after `encoder_hw.c`; all header entries
+  restored. **Refined policy: hand-edit the `.cyprj` only by deleting or
+  adding whole `CyPrjMgmtFileSerialize` blocks against a
+  Creator-generated baseline; never empty a folder or remove
+  Creator-managed entries like `cyapicallbacks.h`.**
