@@ -164,5 +164,5 @@ int main(void) {
     RUN_TEST(test_clamp_band_edges_pass_through);
     RUN_TEST(test_relay_drives_both_pins);
     RUN_TEST(test_relay_idempotent);
-    UNITY_END();
+    return (int)UNITY_END();
 }

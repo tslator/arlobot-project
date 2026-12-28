@@ -145,5 +145,5 @@ int main(void) {
     RUN_TEST(test_clear_left_only);
     RUN_TEST(test_clear_right_only);
     RUN_TEST(test_invalid_in_marker_counts_only_invalid_bit);
-    UNITY_END();
+    return (int)UNITY_END();
 }

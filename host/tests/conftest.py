@@ -70,6 +70,7 @@ LAYER_BY_FILE: dict[str, str] = {
     "test_tune_capture_fake": "unit",
     "test_tune_e2e_sim": "system",
     "test_tune_fit": "unit",
+    "test_unity_exit_codes": "unit",
     "test_vectors": "unit",
 }
 
@@ -119,6 +120,7 @@ AREA_BY_FILE: dict[str, str] = {
     "test_tune_capture_fake": "tune",
     "test_tune_e2e_sim": "tune",
     "test_tune_fit": "tune",
+    "test_unity_exit_codes": "control",
     "test_vectors": "protocol",
 }
 
