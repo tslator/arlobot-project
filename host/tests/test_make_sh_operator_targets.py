@@ -13,11 +13,16 @@ itself is untouched: ``sim-smoke`` still routes to the ci.sh step named
 ``sim``.
 
 This is a source grep gate (same pattern as test_run_sh_tty.py): it parses
-tools/make.sh and tools/run.sh textually, so it runs everywhere — the
-sandbox has neither a daemon-backed interactive TTY nor a real docker
-daemon, so the live flow is checked by the real-daemon checklist in
-docs/design/tools-container.md §6.3. Synthetic fixtures pin the checkers so
-the gate cannot be silently weakened.
+tools/make.sh, tools/run.sh, and the root Makefile textually, so it runs
+everywhere — the sandbox has neither a daemon-backed interactive TTY nor a
+real docker daemon, so the live flow is checked by the real-daemon checklist
+in docs/design/tools-container.md §6.3. Synthetic fixtures pin the checkers
+so the gate cannot be silently weakened.
+
+The root Makefile check (bead arlobot-7zol): the root Makefile is a thin
+forwarding wrapper, and it initially missed the new operator targets, so
+``make tui`` failed with "No rule to make target 'tui'" even though
+``./tools/make.sh tui`` worked.
 """
 
 from __future__ import annotations
@@ -28,6 +33,7 @@ from pathlib import Path
 REPO_ROOT = Path(__file__).resolve().parents[2]
 MAKE_SH = REPO_ROOT / "tools" / "make.sh"
 RUN_SH = REPO_ROOT / "tools" / "run.sh"
+ROOT_MAKEFILE = REPO_ROOT / "Makefile"
 
 
 def case_arm(text: str, label: str) -> str | None:
@@ -130,6 +136,34 @@ def run_sh_violations(text: str) -> list[str]:
     return violations
 
 
+def root_makefile_violations(text: str) -> list[str]:
+    """Reasons the root Makefile fails the operator-target forwarding contract
+    (empty = ok). The wrapper must forward the operator targets to
+    tools/make.sh with TAB-indented recipes and list them in .PHONY."""
+    violations: list[str] = []
+    for target in ("sim-smoke", "tui"):
+        if not re.search(rf"^{re.escape(target)}:[ \t]*$", text, re.MULTILINE):
+            violations.append(f"root Makefile has no `{target}:` target")
+        elif not re.search(
+            rf"^{re.escape(target)}:[ \t]*$\n\t\./tools/make\.sh {re.escape(target)}[ \t]*$",
+            text,
+            re.MULTILINE,
+        ):
+            violations.append(
+                f"`{target}:` must forward to `./tools/make.sh {target}` "
+                "on a TAB-indented recipe line"
+            )
+    m = re.search(r"^\.PHONY:[ \t]*(.*)$", text, re.MULTILINE)
+    if m is None:
+        violations.append("root Makefile has no .PHONY line")
+    else:
+        words = set(m.group(1).split())
+        for target in ("sim-smoke", "tui"):
+            if target not in words:
+                violations.append(f"`.PHONY` does not list `{target}`")
+    return violations
+
+
 def test_make_sh_operator_flow():
     """tools/make.sh: sim-smoke routes the smoke leg to the gate; sim and
     tui operator targets exist with host networking; usage lists them."""
@@ -144,6 +178,17 @@ def test_run_sh_honors_arlbot_network():
     assert RUN_SH.exists(), f"missing launcher: {RUN_SH}"
     text = RUN_SH.read_text(encoding="utf-8")
     assert not run_sh_violations(text), "\n".join(run_sh_violations(text))
+
+
+def test_root_makefile_forwards_operator_targets():
+    """Root Makefile: sim-smoke and tui forward to tools/make.sh and are
+    listed in .PHONY (without them `make tui` / `make sim-smoke` fail with
+    "No rule to make target" even though tools/make.sh handles them)."""
+    assert ROOT_MAKEFILE.exists(), f"missing root Makefile: {ROOT_MAKEFILE}"
+    text = ROOT_MAKEFILE.read_text(encoding="utf-8")
+    assert not root_makefile_violations(text), "\n".join(
+        root_makefile_violations(text)
+    )
 
 
 # --- synthetic fixtures -------------------------------------------------------
@@ -260,3 +305,53 @@ def test_checker_flags_missing_targets_entirely():
     checkers cannot silently pass deleted functionality)."""
     assert make_sh_violations('case "$cmd" in\n  ci) gate ;;\nesac\n')
     assert run_sh_violations('ttyopt=""\nexec docker run "$@"\n')
+
+
+GOOD_MAKEFILE = """
+.PHONY: ci build sim sim-smoke tui help
+ci:
+\t./tools/make.sh ci
+sim:
+\t./tools/make.sh sim
+sim-smoke:
+\t./tools/make.sh sim-smoke
+tui:
+\t./tools/make.sh tui
+"""
+
+BAD_MAKEFILE = [
+    (
+        GOOD_MAKEFILE.replace("sim-smoke:\n\t./tools/make.sh sim-smoke\n", ""),
+        "no sim-smoke forwarding target (`make sim-smoke` unreachable from root)",
+    ),
+    (
+        GOOD_MAKEFILE.replace("tui:\n\t./tools/make.sh tui\n", ""),
+        "no tui forwarding target (`make tui` fails with 'No rule to make target')",
+    ),
+    (
+        GOOD_MAKEFILE.replace(
+            "sim-smoke:\n\t./tools/make.sh sim-smoke",
+            "sim-smoke:\n    ./tools/make.sh sim-smoke",
+        ),
+        "space-indented recipe (make requires TAB)",
+    ),
+    (
+        GOOD_MAKEFILE.replace("./tools/make.sh tui", "./tools/make.sh tui-x"),
+        "tui forwards to the wrong command",
+    ),
+    (
+        GOOD_MAKEFILE.replace(
+            ".PHONY: ci build sim sim-smoke tui help", ".PHONY: ci build sim help"
+        ),
+        ".PHONY missing sim-smoke and tui",
+    ),
+]
+
+
+def test_checker_accepts_compliant_root_makefile():
+    assert not root_makefile_violations(GOOD_MAKEFILE)
+
+
+def test_checker_rejects_non_compliant_root_makefile():
+    for text, label in BAD_MAKEFILE:
+        assert root_makefile_violations(text), f"checker must reject: {label}"

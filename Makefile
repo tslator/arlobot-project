@@ -5,7 +5,7 @@
 #
 # NOTE: recipe lines below must be indented with TABs, not spaces.
 
-.PHONY: ci container-ci build test test-ctest test-pytest test-unit test-integration test-system test-area test-changed quick test-times valgrind plt-scan sanitize tsan codegen sim cal format docs build-clean toolchain-manifest image bridge shell help
+.PHONY: ci container-ci build test test-ctest test-pytest test-unit test-integration test-system test-area test-changed quick test-times valgrind plt-scan sanitize tsan codegen sim sim-smoke tui cal format docs build-clean toolchain-manifest image bridge shell help
 .DEFAULT_GOAL := ci
 
 ## ci: full §3.3 gate in the tools container (tools/make.sh)
@@ -84,9 +84,17 @@ tsan:
 codegen:
 	./tools/make.sh codegen
 
-## sim: sim smoke in the tools container
+## sim: foreground operator simulator on 127.0.0.1:5760 (Ctrl+C stops it cleanly)
 sim:
 	./tools/make.sh sim
+
+## sim-smoke: sim smoke gate leg in the tools container (needs build artifacts)
+sim-smoke:
+	./tools/make.sh sim-smoke
+
+## tui: arlo-tui console against `make sim` (run in a separate terminal)
+tui:
+	./tools/make.sh tui
 
 ## cal: cal-capture headless acceptance in the tools container
 cal:
