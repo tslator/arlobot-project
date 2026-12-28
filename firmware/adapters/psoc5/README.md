@@ -23,8 +23,9 @@ The `.cyprj` lists user sources individually, with paths relative to
 `firmware.cydsn/`:
 
 - Sources: `..\..\..\core\*.c` (all of `firmware/core`),
-  `..\..\..\gen\arlobot_codec.c`, and `..\adapters\*.c` (`psoc_main.c`,
-  `sincos_bench.c`).
+  `..\..\..\gen\arlobot_codec.c`, and the production `..\adapters\*.c`
+  files. `sincos_bench.c` is optional: add it only when running the
+  timing bench; it is excluded from the normal project.
 - Headers (Solution Explorer visibility only; the compiler uses the include
   paths below): `firmware/core`, `firmware/gen`, and `firmware/ports` headers.
 - Include directories (C/C++ settings, GCC and ARM/RealView platforms, Debug
@@ -37,11 +38,11 @@ name.
 
 Two consequences to know:
 
-- **New source files need one Creator action.** A `.c` file added under
-  `firmware/core` on Linux is *not* picked up automatically — Creator 4.4
-  has no source-root auto-scan (confirmed on Windows, `arlobot-9r6.1`);
-  add it in Creator via *Add Existing Item* (or extend the `.cyprj`
-  entries) so it compiles.
+- **New production source files need one Creator action.** A `.c` file
+  added under `firmware/core` or `adapters/` is *not* picked up
+  automatically — Creator 4.4 has no source-root auto-scan (confirmed on
+  Windows, `arlobot-9r6.1`); add it via *Add Existing Item* (or extend the
+  `.cyprj` entries) so it compiles.
 - **Exactly one `main`, in `adapters/psoc_main.c`.** The linker needs one
   `main` symbol, not a file named `main.c`, so the entry point lives under
   a canonical source root like every other user source. F2 turns it into
@@ -58,13 +59,14 @@ Every source/include path in the project files must be relative and must
 resolve inside `firmware/core`, `firmware/ports`, `firmware/gen`, or this
 adapter directory — never an absolute or per-machine path. The only user
 file permitted at the `.cydsn` root is the Creator-managed hook
-`cyapicallbacks.h`. A CI gate that parses the `.cyprj` and cross-checks
-its source set against CMake `arlobot_core` is planned in `arlobot-9r6`;
-until it lands, keep the rule by inspection.
+`cyapicallbacks.h`. The CI gate checks these paths, core-source parity with
+CMake `arlobot_core`, and adapter-source parity. The explicitly optional
+`sincos_bench.c` may be present or absent; other adapter `.c` files must be
+referenced, and every reference must resolve on disk.
 
 ## Workflow
 
 1. Edit sources in `firmware/core|ports|gen` or `adapters/`.
-2. If you added a new `.c` file, add it to the Creator project (see above).
+2. If you added a production `.c` file, add it to the Creator project (see above).
 3. On Windows, open `firmware.cydsn/firmware.cyprj` in Creator 4.x to build
    and flash (F2 wires the real boot sequence).
