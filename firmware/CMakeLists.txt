@@ -330,6 +330,27 @@ target_link_libraries(test_nvm_boot PRIVATE arlobot_core unity)
 target_compile_options(test_nvm_boot PRIVATE -std=c11 -Wall -Wextra -Werror)
 add_test(NAME test_nvm_boot COMMAND test_nvm_boot)
 
+# test_motor_hw — Unity suite for the PSoC 5LP motor adapter (bead
+# arlobot-v1o.2.1): adapters/psoc5/adapters/motor_hw.c compiled on the
+# host against the mocked Creator APIs in test/mocks/psoc5/ (L2 layer,
+# psoc5-adapter-mapping §12.6). Covers boot order (Start then explicit
+# center compare, both wheels), identity µs→compare mapping with L/R
+# isolation, the saturating clamp to [MOTOR_PWM_MIN_US, MOTOR_PWM_MAX_US],
+# and relay pin tracking/idempotence.
+add_executable(test_motor_hw
+    test/test_motor_hw.c
+    adapters/psoc5/adapters/motor_hw.c
+    test/mocks/psoc5/mock_psoc5.c
+)
+target_include_directories(test_motor_hw PRIVATE
+    ${CMAKE_CURRENT_SOURCE_DIR}/ports
+    ${CMAKE_CURRENT_SOURCE_DIR}/adapters/psoc5/adapters
+    ${CMAKE_CURRENT_SOURCE_DIR}/test/mocks/psoc5
+)
+target_link_libraries(test_motor_hw PRIVATE unity)
+target_compile_options(test_motor_hw PRIVATE -std=c11 -Wall -Wextra -Werror)
+add_test(NAME test_motor_hw COMMAND test_motor_hw)
+
 # Apply a default to every registered test without replacing explicit budgets.
 get_property(arlobot_tests DIRECTORY PROPERTY TESTS)
 foreach(test_name IN LISTS arlobot_tests)
@@ -367,6 +388,7 @@ set_tests_properties(
 set_tests_properties(
     test_wdt test_wdt_seam test_dbc test_dbc_disabled test_plant test_faultinj
     faultinj_symbol_check test_modectl test_odom test_pid test_safety test_app
+    test_motor_hw
     PROPERTIES LABELS "unit;control")
 # nvm: NVRAM blob core, file-backed adapter, boot classification.
 set_tests_properties(

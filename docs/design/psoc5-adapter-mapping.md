@@ -183,6 +183,21 @@ Each item states what to investigate, why it matters, and where the answer lands
   start → encoders → 1 kHz tick → **WDT enable** → NVRAM load → link up. F2's
   boot table must follow the spec, not the legacy order; the review checklist
   is safety §2/§3 (repo-plan F2 acceptance row). *Lands in: F2 `firmware/adapters/psoc5/adapters/psoc_main.c`.*
+  Recorded (bead arlobot-v1o.2.1, implemented): the PWM row lands as
+  `motor_hw_boot()` — per wheel `*_HB25_PWM_Start()` then an explicit
+  `*_HB25_PWM_WriteCompare(MOTOR_PWM_CENTER_US)`, so "compare=1500 → PWM
+  start" is auditable in our code rather than riding on the customizer
+  default (Init internally writes counter → period → compare, so no
+  spurious pulse precedes the explicit write). The compare-update mode is
+  resolved by the PWM_v3_30 datasheet p.23 WriteCompare side-effect:
+  writes take effect immediately, not zero-synchronized ("double buffered"
+  on p.1 is the registered output stage, not a compare latch) — the
+  bounded mid-cycle transient is accepted and documented (§12.4).
+  Hardware-Only enable consequences: `Start()` is mandatory in the boot
+  table (datasheet p.10) and `Stop()` is a hardware no-op, so estop is
+  relay-only. Quantization facts: actual period = period + 1 = 20001 µs
+  and pulse = compare + 1 µs (Less-or-Equal CMP), constant offsets the
+  HB-25 learns at power-up — no software compensation. Full record: §12.
 - **Q7 — Dropped channels.** Confirm no host-side or hardware consumer still
   needs EZI2C or CAN before deleting them from the new `.cydsn`; also do **not**
   replicate the legacy dead `UART` component. *Lands in: F2/F3 cydsn config;
@@ -734,3 +749,129 @@ low-power modes in v0).
   flush-then-reset timing — the ACK frame is fully on the wire before RESET
   and the flush finishes well inside the 50 ms cap. The host-side flock/DTR
   checklist is ADR-0026’s F4 list, not this adapter’s.
+
+## 12. Q6 (PWM half) landing record — F2 `motor_hw.c` adapter (Creator config + PWM_v3_30 datasheet verified)
+
+Design groundwork *and implementation* for the PWM half of F2 (bead
+arlobot-v1o.2.1), recorded 2026-12-28. All hardware facts were verified
+against the synced `.cydsn` generated code
+(`firmware/adapters/psoc5/firmware.cydsn/Generated_Source/PSoC5/`), the
+Creator customizer screenshots (`firmware/adapters/psoc5/docs/Screenshot
+2026-12-27 *.png`), and the PWM_v3_30 component datasheet (Doc 001-97110
+Rev. D, markdown conversion at `firmware/adapters/psoc5/docs/PWM_v3_30.md`).
+This section is the normative answer to §6 Q6's PWM row and the §4
+`motor_set_pwm`/`motor_set_relay` rows. The adapter is implemented:
+`firmware/adapters/psoc5/adapters/motor_hw.c` (+ `motor_hw.h` boot entry),
+called from the `psoc_main.c` boot table at the safety §3 position.
+
+### 12.1 Verified component configuration
+
+| Item | Value | Evidence |
+| --- | --- | --- |
+| Components | `Left_HB25_PWM` / `Right_HB25_PWM`, PWM_v3_30, UDB, 16-bit | generated `*_HB25_PWM.[ch]` |
+| PWM Mode | One Output; Dead Band disabled | customizer screenshot |
+| CMP Type 1 / Value 1 | Less or Equal / 1500 | `INIT_COMPARE_VALUE1 = 1500u` |
+| Clock | `PWM_Clock` = 1 MHz → 1 TCPWM tick = 1 µs | `firmware_timing.html` "Required Frequency 1 MHz" |
+| Period | 20000 (`INIT_PERIOD_VALUE`) → customizer shows 20.001 ms | generated header |
+| Enable Mode | Hardware Only; enable input tied to Constant 1; `UseControl = 0` | generated `*_HB25_PWM.h` (`UseControl (0u)`) |
+| Run / Trigger / Kill / Capture / Interrupts | Continuous / None / Disabled / None / None | customizer screenshot |
+| Enable pins | `Left/Right_HB25_Enable_Pin` GPIO output, `*_Pin_Write(uint8)` | generated pin headers |
+
+Errata check: 209259 (spurious interrupt at Start) and the KILL
+status-mask erratum are not applicable — Interrupts = None, Kill =
+Disabled.
+
+### 12.2 Clock and waveform mapping (1:1, no scaling)
+
+Down-counter 20000→0 at 1 MHz; output high while counter ≤ compare.
+The port's µs value maps 1:1 to `*_HB25_PWM_WriteCompare(uint16)` —
+no scaling happens anywhere in the adapter. **Quantization** (datasheet
+p.31): the actual period is period + 1 counts = **20001 µs**, and with
+Less-or-Equal the output pulse is **compare + 1 µs** (1501 µs at
+compare 1500). These are constant 1-count offsets present on every
+pulse, and the HB-25 learns its endpoint widths at power-up — the
+endpoints it learns already include the offset, so **do not compensate
+in software**.
+
+### 12.3 Boot design (`motor_hw_boot`, safety §3 row)
+
+Per wheel: `*_HB25_PWM_Start()` (Init writes counter = period, then
+period, then the default compare — in that internal order, so no
+spurious off-center pulse is emitted during init; then Enable), then an
+explicit `*_HB25_PWM_WriteCompare(MOTOR_PWM_CENTER_US)` so the
+center-before-active guarantee is auditable in our code and independent
+of the customizer default. `Start()` **must** stay in the boot table:
+datasheet p.10 requires `PWM_Start()` to be called for proper
+initialization under Hardware-Only enable. Relay pins are untouched at
+boot (strong-low POR state; relay close is core modectl policy). Boot
+table position in `psoc_main.c`: clocks → pins (verify relay low) →
+`motor_hw_boot()` → encoders → 1 kHz tick → WDT enable → NVRAM load →
+link up; the clock/pin rows insert above and the remaining rows below
+as their F2 slices land.
+
+HB-25 bring-up note (legacy `motor.c:152–157` rationale): the HB-25 runs
+its own endpoint-learning at power-up and ignores the PWM input until
+ready. PWM already running at center before the relay can ever close is
+exactly what that hardware wants.
+
+### 12.4 Compare-update behavior and glitch policy (decided)
+
+Datasheet p.23 WriteCompare side-effect: a compare write while running
+takes effect **immediately** (next clock), not zero-synchronized. The
+p.1 claim that "PWM outputs are double buffered to avoid glitches"
+refers to the registered output stage (v2.0 changelog), **not** a
+compare latch — the WriteCompare side-effect note is authoritative.
+Consequence: a mid-cycle write can transiently truncate (narrowing
+during the high phase) or early-start (widening) ONE pulse per update;
+the period register reloads at zero so the period is never disturbed;
+every transient width stays ≤ the new commanded width and within the
+commanded band; sub-window truncated pulses are rejected by the HB-25
+servo input. Probability per update ≤ ~10 % (high phase ≤ 2 ms of the
+20 ms cycle) and only when narrowing.
+
+**Decision: accept and document** — no component config change, no
+software zero-latch. `motor_set_pwm` is a defensive saturating clamp to
+[MOTOR_PWM_MIN_US, MOTOR_PWM_MAX_US] (1000/2000, added to
+`ports/motor.h` so adapter and tests share one constant) followed by a
+single `WriteCompare` — never reinterpret, never assert: a bad value
+must not stall the 20 ms control tick. Fallback if a future review
+demands strict glitch-free updates: gate writes on `ReadCounter() >
+2000` (safe window 18 ms of 20 ms; the UDB exposes ReadCounter) —
+rejected because it adds pending state with no flush point between 20 ms
+ticks.
+
+### 12.5 E-stop path (safety-critical)
+
+`*_HB25_PWM_Stop()` is a **hardware no-op** in this configuration
+(Hardware-Only enable, `UseControl = 0`; datasheet p.16–17 side-effect
+notes) and can never gate motion. **E-stop = `motor_set_relay(false)`
+(relay open), the only actuator.** The adapter carries an explicit
+comment so nobody "fixes" estop by adding a `Stop()` call later.
+
+### 12.6 Host tests (L2)
+
+`firmware/test/test_motor_hw.c` compiles `motor_hw.c` on the host
+against the mocked Creator APIs in `firmware/test/mocks/psoc5/`
+(recording `project.h`/`mock_psoc5.[ch]` mirroring the real generated
+signatures: `uint16` compare, `uint8` pin). Asserts on the ordered call
+log and last-written values only — never timing. Coverage: boot order
+(Start → explicit center compare, per wheel, relay untouched);
+identity µs→compare mapping with left/right isolation; saturating clamp
+(999→1000, 2001→2000, negative→1000, band edges pass through); relay
+drives both enable pins and is idempotent. Wired into `make quick`
+(ctest label `unit;control`).
+
+### 12.7 Verification items (F3 / F4)
+
+- **F3:** confirm in Creator that CMP Type 1 stays "Less or Equal" and
+  that no Firmware-Control compare mode sneaks in on regeneration
+  (customizer edits can silently revert — same warning as §10.7); the
+  adapter's pulse-width claims and the §12.2 quantization note both ride
+  on Less-or-Equal, and a Firmware-Control compare mode would change
+  which register `WriteCompare` targets.
+- **F4:** logic-analyzer capture on a PWM output: command a
+  1700→1300 µs step **mid-pulse** and confirm at most one in-band
+  shortened/early pulse and a stable 20.001 ms period (§12.4 transient
+  bound); confirm measured pulse = compare + 1 µs (§12.2 quantization).
+  Also verify the relay-open estop actually cuts motion (the §12.5
+  no-op claim end-to-end).

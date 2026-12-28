@@ -28,6 +28,14 @@
  * output that commands no motion. */
 #define MOTOR_PWM_CENTER_US 1500
 
+/* Commanded pulse-width band in µs: center ± 500 µs — the ingest clamp
+ * of protocol §5.2 v0.7 expressed as absolute widths. The PSoC adapter
+ * saturates defensively to this band (motor_hw.c) and the host tests
+ * assert against these same constants, so clamp behavior and band edges
+ * cannot drift between adapter and tests. */
+#define MOTOR_PWM_MIN_US 1000
+#define MOTOR_PWM_MAX_US 2000
+
 /* Wheel selector: left/right as seen from above the robot (same convention
  * as the protocol §4.1 encoder/odom frame). */
 typedef enum {

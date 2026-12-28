@@ -18,6 +18,8 @@
  */
 #include "project.h"
 
+#include "motor_hw.h"
+
 /* arlobot-a4r: startup timing sweep of arlo_sincos (DWT cycle counter).
  * Set to 0 to restore the bare stub; see sincos_bench.h. */
 #define ARLO_SINCOS_BENCH 0
@@ -31,6 +33,15 @@ int main(void) {
     CyGlobalIntEnable; /* Enable global interrupts. */
 
     /* Place your initialization/startup code here (e.g. MyInst_Start()) */
+
+    /* F2 boot table (safety §3 order, mapping doc Q6): clocks → pins
+     * (verify relay low) → motor_hw_boot() → encoders → 1 kHz tick → WDT
+     * enable → NVRAM load → link up. Only the motor row lands today
+     * (bead arlobot-v1o.2.1): motor_hw_boot() starts both HB-25 PWMs and
+     * writes the 1500 µs center compare before anything else can move.
+     * The clock/pin init rows insert ABOVE this call and the remaining
+     * rows below as their F2 slices land. */
+    motor_hw_boot();
 
 #if ARLO_SINCOS_BENCH
     /* Readback: live-watch `arlo_bench` in the debugger; trust the fields
