@@ -163,6 +163,11 @@ int main(void) {
         if (arlo_app_take_tx_error(&s_app)) {
             arlo_app_link_down(&s_app);
         }
+        
+        LED_Write(1u);
+        CyDelay(500u);
+        LED_Write(0u);
+        CyDelay(500u);
     }
 }
 
