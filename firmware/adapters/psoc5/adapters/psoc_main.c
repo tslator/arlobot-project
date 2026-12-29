@@ -72,7 +72,7 @@ static uint32_t psoc_board_id(void) {
     size_t b;
     unsigned bit;
 
-    CyGetUniqueId(uid);
+    CyGetUniqueId(&uid[0]);
     for (w = 0U; w < 3U; w++) {
         for (b = 0U; b < 4U; b++) {
             crc ^= (uid[w] >> (8U * b)) & 0xFFU;
