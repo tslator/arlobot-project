@@ -1,13 +1,11 @@
-# F3 — PSoC 5LP flash/RAM measurement: boot-infrastructure **floor** only
+# F3 — PSoC 5LP flash/RAM measurement
 
-Status: **MEASURED — FLOOR ONLY** (Creator build 2026-12-27, map-file
-analysis 2026-12-27). This is **not** the real firmware budget: the built
-image is a boot stub — `main` is a 4-byte function and the entire arlobot
-core was linker-eliminated (zero `arlo_*` symbols in placed output
-sections, evidence in §3). The figures below are the first recorded
-numbers for [mcu-firmware §9 D2](../design/mcu-firmware.md), which
-previously recorded that **no frozen budget exists**. The real budget
-measurement is gated on F2 `psoc_main` wiring (§5).
+Status: **RESOLVED** — the real budget was measured 2026-12-29 from a
+Release Creator build with the F2 `psoc_main` wiring linked; see §7.
+The 2026-12-27 figures in §2–§3 were a **boot-infrastructure floor
+only** (boot stub, arlobot core linker-eliminated) and remain as the
+historical baseline. [mcu-firmware §9 D2](../design/mcu-firmware.md)
+is frozen per §7.
 
 Bead: `arlobot-7ms`. Design basis: [mcu-firmware §7/§9 D2](../design/mcu-firmware.md).
 
@@ -20,6 +18,13 @@ Bead: `arlobot-7ms`. Design basis: [mcu-firmware §7/§9 D2](../design/mcu-firmw
 | Build operator | Tim Slator (owner report; not derivable from the map) |
 | Build date | 2026-12-27 (owner report) |
 | Verification | hashes and every figure below re-derived independently from the map file by the worker agent, 2026-12-27 |
+
+> **Artifact paths in this table are dangling**: the floor-build elf/map
+> were removed from `firmware/adapters/psoc5/docs/` after the
+> measurement; the hashes above still identify the measured build. The
+> 2026-12-29 builds (§7) live owner-local under
+> `firmware/adapters/psoc5/docs/artifacts/` (gitignored, not
+> version-controlled).
 
 ### Toolchain identity (from map paths and `Memory Configuration`)
 
@@ -104,6 +109,8 @@ measurement.**
 
 ## 5. Real-budget gate
 
+**Satisfied 2026-12-29 — see §7.**
+
 The D2 budget check becomes meaningful only when the arlobot core is
 actually linked:
 
@@ -119,14 +126,82 @@ baseline.
 
 ## 6. Reproducing
 
-1. Hash the artifacts: `sha256sum firmware/adapters/psoc5/docs/firmware.{elf,map}`
-   and compare against §1.
+1. Hash the artifacts (floor build: paths in §1, now removed; 2026-12-29
+   builds: `firmware/adapters/psoc5/docs/artifacts/{debug,release}-firmware.{elf,map}`,
+   owner-local) and compare against §1 where hashes exist.
 2. In `firmware.map`: `Memory Configuration` gives the region table; the
    placed output sections follow `Linker script and memory map` (flash
    load image = `.text` start through the end of the `.data` LMA; RAM =
    `.ramvectors` … `_end`, `.heap`, `.stack`).
 3. GC evidence: count `arlo_` occurrences before vs. after the
-   `Linker script and memory map` header (161 vs. 0).
+   `Linker script and memory map` header (floor build: 161 vs. 0;
+   Release 2026-12-29: 51 discarded vs. 101 placed).
 4. Rebuild (Windows/Creator 4.4): open
    `firmware/adapters/psoc5/firmware.cydsn`, build the chosen config,
    read the same fields from the regenerated `firmware.map`.
+
+## 7. Real-budget measurement — 2026-12-29 (Release)
+
+All three §5 gate conditions are met: the arlobot core is linked (F2
+`psoc_main` wiring present in the build), the config is **Release**, and
+the same map-file extraction (§6) was applied.
+
+### Provenance
+
+| Item | Value |
+| --- | --- |
+| Build date / operator | 2026-12-29, Tim Slator (owner report) |
+| IDE / compiler | PSoC Creator 4.4, ARM GCC 5.4.1 (`ARM_GCC_541`), newlib-nano |
+| Configs measured | **Release** (budget basis) and Debug (comparison) |
+| Target | CY8C5888LTI-LP097 (Cortex-M3, PSoC 5LP): `rom` 256 KB, `ram` 64 KB |
+| Artifacts | owner-local `firmware/adapters/psoc5/docs/artifacts/{debug,release}-firmware.{elf,map}` — gitignored, **not version-controlled**; no hashes recorded at this time |
+
+**Link evidence (Release map):** 101 `arlo_*` symbols placed, 51
+discarded (unused codec encode/decode helpers — normal linker GC).
+`main` = 372 B (F2 boot-table wiring, not the 4-byte stub of §3).
+Placed objects include the full core (`app`, `framing`, `session`,
+`modectl`, `pid`, `odom`, `safety`, `config`, `caltab`, `nvmcore`,
+`arlobot_codec`) and the F2 adapters (`psoc_main`, `nvm_eeprom`,
+`link_usbuart`, `motor_hw`, `encoder_hw`, `time_tick`, `fault_wdt`).
+
+### Flash (load image in `rom`, `0x0` → `.data` LMA end `0x6b20`)
+
+| Output section | Size |
+| --- | --- |
+| `.text` | 25,708 B |
+| `.eh_frame` / `.ARM.exidx` | 4 B / 8 B |
+| `.rodata` | 1,560 B |
+| `.data` init image (LMA) | 144 B |
+| **Load image total** | **27,424 B = 10.46 % of 256 KB** |
+
+`.cymetadata` sections place in NVL address space and are excluded, as
+in §2.
+
+### RAM
+
+| Output section | Size |
+| --- | --- |
+| `.ramvectors` | 192 B |
+| `.noinit` (reset status + hard-fault marker) | 9 B |
+| `.data` | 144 B |
+| `.bss` | 3,016 B |
+| static span (incl. alignment padding) | 3,368 B |
+| `.heap` (Creator default) | 128 B |
+| `.stack` (Creator default) | 2,048 B |
+| **Total footprint** | **5,544 B = 8.46 % of 64 KB** |
+
+### Debug comparison
+
+Debug build: 31,264 B flash / 5,576 B RAM. Release saves 12.3 % flash;
+RAM barely moves because stack + heap defaults dominate.
+
+### Frozen budget (§9 D2 decision)
+
+**No cap below the silicon ceilings (256 KB flash / 64 KB RAM).**
+Measured Release baseline **27,424 B flash / 5,544 B RAM**; re-measure
+with each release build using §6. Over-budget check: far below the
+ceilings — **no sizing work item triggered**.
+
+Carried caveat from §4: heap (128 B) and stack (2,048 B) remain Creator
+`.cydwr` defaults, not design-derived; a stack derived from the §5
+superloop's deepest call chain is still an open item (F4 territory).

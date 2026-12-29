@@ -183,7 +183,7 @@ beyond the layer table:
 | Blocking budgets | row write 10 ms typ / 20 ms max; commit stall ≈120/200 ms; save-ACK budget 500 ms | nvram §4, protocol §3.2 [E73], [E23] |
 | Timing envelope | all frozen timers of §5; byte-gap flush 50 ms | protocol §9 |
 | Build | `arlobot_core` STATIC via CMake; PSoC image built only by PSoC Creator 4.x from the canonical source roots referenced in place (`core`/`gen`/psoc `adapters`, [ADR-0043](../adr/0043-psoc-source-roots.md)); the `.cyprj` is Creator-maintained, never hand-edited | plan §3.1–§3.2 (as amended by C20) [E114], [E119] |
-| Size | no frozen byte budget; boot-stub **floor** measured 2026-12-27 (1,328 B flash / 2,512 B RAM, [report](../reports/f3-flash-ram-measurement.md)) — real budget gated on F2 wiring (see §9 D2); nvram §13 covers NVRAM sizing only | [f3-flash-ram-measurement](../reports/f3-flash-ram-measurement.md) |
+| Size | no cap below the silicon ceilings (CY8C5888LTI-LP097: 256 KB flash / 64 KB RAM); Release baseline measured 2026-12-29 — **27,424 B flash / 5,544 B RAM** (10.5 % / 8.5 %), re-measure each release; boot-stub floor 1,328 B / 2,512 B (2026-12-27) kept as historical baseline; nvram §13 covers NVRAM sizing only | [f3-flash-ram-measurement](../reports/f3-flash-ram-measurement.md) §7 |
 
 ## 8. Verification
 
@@ -219,7 +219,7 @@ block M1–M3; each names its gate.
 | # | Open point | Status / gate |
 |---|---|---|
 | D1 | PSoC adapter implementations (CDC buffering, PWM/encoder ISR layout, LVD wiring) | **U** [E126] — implementation gated on bead arlobot-v1o.2 (F2, host-buildable, parked 2026-12-23 with revised scope); on-target confirmation at F4; design here fixes only the port contracts |
-| D2 | Flash/RAM byte budget for the PSoC image | **U** — no frozen budget exists; first figures recorded 2026-12-27 are a **boot-infrastructure floor only** (1,328 B flash / 2,512 B RAM; arlobot core linker-eliminated — [f3-flash-ram-measurement](../reports/f3-flash-ram-measurement.md)); real budget measurement gated on F2 `psoc_main` wiring (arlobot-v1o.2, parked) and must use a Release config |
+| D2 | Flash/RAM byte budget for the PSoC image | **Resolved 2026-12-29** — frozen rule: no cap below the silicon ceilings (256 KB flash / 64 KB RAM), measured Release baseline **27,424 B flash / 5,544 B RAM** (10.5 % / 8.5 %), re-measure each release; floor figures of 2026-12-27 superseded — [f3-flash-ram-measurement §7](../reports/f3-flash-ram-measurement.md) |
 | D3 | Superloop-vs-interrupt placement of link RX on hardware (the [E131] single-thread assumption at the adapter level) | **A** — design assumes superloop; revisit only if F4 timing evidence contradicts it |
 | D4 | Physical e-stop interlock and motor-driver overcurrent cutoff | **U** — frozen as F4 hardware requirements R1/R2 (safety §8.1), not firmware scope [E101], [E102] |
 | D5 | Fault-log persistence across resets | **U** — latch is RAM-only today [E105]; parked with reason: no frozen requirement and no v0 consumer of cross-reset fault history; revisit at M5 scoping or if field debugging demands it |
