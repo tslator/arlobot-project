@@ -16,6 +16,7 @@ from .framing import BYTE_GAP_FLUSH_S, FrameFramer, encode_frame
 from .session import (
     PROTOCOL_MAJOR,
     PROTOCOL_MINOR,
+    AckTimeoutError,
     CommandResult,
     LinkClient,
     LinkError,
@@ -40,6 +41,7 @@ __all__ = [
     "BYTE_GAP_FLUSH_S",
     "PROTOCOL_MAJOR",
     "PROTOCOL_MINOR",
+    "AckTimeoutError",
     "CommandResult",
     "FrameFramer",
     "LinkClient",

@@ -14,6 +14,7 @@ from collections import deque
 import pytest
 from arlobot.gen import codec
 from arlobot.link import (
+    AckTimeoutError,
     LinkClient,
     LinkFaultError,
     LinkLost,
@@ -206,6 +207,30 @@ class TestCommand:
         with pytest.raises(LinkFaultError):
             client.command(int(codec.MsgId.SET_MODE), b"\x00")
         # 1 initial send + 3 retries (§3.2 "≤ 3"), then report.
+        assert len(transport.written) == 1 + codec.TIMING_COMMAND_RETRIES
+
+    def test_ack_timeout_is_a_link_fault(self) -> None:
+        # Callers that only catch LinkFaultError keep working unchanged.
+        assert issubclass(AckTimeoutError, LinkFaultError)
+
+    def test_retries_override_sends_a_single_attempt(self) -> None:
+        # A latency-first caller (teleop CMD_VEL, console session) trades
+        # the retry budget for speed: one send, then AckTimeoutError.
+        client, transport = make_client([TIMEOUT] * 99)
+        with pytest.raises(AckTimeoutError):
+            client.command(int(codec.MsgId.CMD_VEL), b"\x00" * 8, retries=0)
+        assert len(transport.written) == 1
+
+    def test_retries_override_still_awaits_an_arriving_ack(self) -> None:
+        client, _ = make_client([ack_bytes(int(codec.MsgId.CMD_VEL), 0)])
+        assert client.command(int(codec.MsgId.CMD_VEL), b"\x00" * 8, retries=0).ok
+
+    def test_retries_override_is_capped_at_the_spec_budget(self) -> None:
+        # §3.2 caps retries at 3: an override above the cap cannot widen
+        # the frozen budget.
+        client, transport = make_client([TIMEOUT] * 99)
+        with pytest.raises(LinkFaultError):
+            client.command(int(codec.MsgId.SET_MODE), b"\x00", retries=9)
         assert len(transport.written) == 1 + codec.TIMING_COMMAND_RETRIES
 
     def test_telemetry_interleaved_before_ack(self) -> None:

@@ -27,7 +27,7 @@ pytest.importorskip("pytest_textual_snapshot")
 
 from arlobot.console import ConsoleEvent, ConsoleEventKind, ConsoleSession
 from arlobot.gen import codec
-from arlobot.link import CommandResult, TcpTransport
+from arlobot.link import CommandResult, LinkLost, TcpTransport
 from arlobot.tui.app import ConsoleApp, LinkFailedMessage, main
 from arlobot.tui.repl import ReplPane
 from arlobot.tui.status import StatusPane
@@ -275,6 +275,48 @@ async def _connect_failure_reported_in_header():
 
 def test_connect_failure_reported_in_header():
     asyncio.run(_connect_failure_reported_in_header())
+
+
+async def _reconnect_key_reopens_dead_link():
+    """'c' after a link death tears the dead session down and retries
+    the link (bead arlobot-82ta: arrows were dead until TUI restart)."""
+    setup = Setup()
+    async with setup.app.run_test() as pilot:
+        await connected(setup, pilot)
+        setup.transport.script.append(LinkLost("peer gone"))
+        await wait_for(lambda: not setup.session.connected, "reader exit")
+        await pilot.pause()
+        header = plain(setup.app.query_one("#conn-id", Static))
+        assert "disconnected" in header
+        await pilot.press("escape")  # blur the REPL input: 'c' is a hotkey
+        await pilot.press("c")
+        assert len(setup.transports) == 2  # a fresh transport was opened
+        assert setup.transports[0].closed
+        await wait_for(lambda: setup.session.connected, "reconnect")
+        await wait_for(
+            lambda: "disconnected"
+            not in plain(setup.app.query_one("#conn-id", Static)),
+            "connected header after reconnect",
+        )
+
+
+def test_reconnect_key_reopens_dead_link():
+    asyncio.run(_reconnect_key_reopens_dead_link())
+
+
+async def _reconnect_key_noop_while_connected():
+    setup = Setup()
+    async with setup.app.run_test() as pilot:
+        await connected(setup, pilot)
+        await pilot.press("escape")
+        await pilot.press("c")
+        await pilot.pause()
+        assert len(setup.transports) == 1  # nothing re-opened
+        assert setup.session.connected
+
+
+def test_reconnect_key_noop_while_connected():
+    asyncio.run(_reconnect_key_noop_while_connected())
 
 
 async def _app_exit_shuts_down_session():

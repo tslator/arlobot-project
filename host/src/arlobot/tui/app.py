@@ -147,6 +147,7 @@ class ConsoleApp(App[None]):
         ("2", "select_preset('2')", "preset 2"),
         ("3", "select_preset('3')", "preset 3"),
         ("g", "toggle_arm", "arm"),
+        ("c", "reconnect", "reconnect"),
         # Safety bindings must beat every focused widget: the command-line
         # Input binds ctrl+e itself (cursor-to-end), and priority bindings
         # are checked at the App before the key is forwarded to the focus.
@@ -186,6 +187,9 @@ class ConsoleApp(App[None]):
         self._teleop_last = Velocity(0.0, 0.0)
         # ESTOP-clear two-press confirm (a4u.9): stamp of the first press.
         self._estop_confirm_at: float | None = None
+        #: a link connect attempt is in flight (worker thread); guards
+        #: ``action_reconnect`` against double-connecting.
+        self._link_pending = False
         # ESTOP latch state (a4u.9): the MCU's ESTOP_LATCHED flag is the
         # truth; the optimistic flag bridges the gap between sending an
         # ESTOP and the first STATUS that reflects it (frames already in
@@ -229,7 +233,7 @@ class ConsoleApp(App[None]):
         # Reader-thread callbacks marshal in via post_message (thread-safe).
         self.session.subscribe(self._forward_event)
         if self._auto_connect:
-            self._connect_link()
+            self._start_connect()
 
     def on_unmount(self) -> None:
         # Stop new callbacks before shutting down the session. Messages
@@ -245,6 +249,17 @@ class ConsoleApp(App[None]):
             self.session.connect()
         except Exception as exc:  # noqa: BLE001 — report any connect failure
             self.post_message(LinkFailedMessage(str(exc)))
+
+    def _start_connect(self) -> None:
+        """Kick a link connect attempt on the worker (UI thread entry).
+
+        The pending flag is set here, before the worker is dispatched,
+        so a second keypress cannot double-connect while ``connect()``
+        (HELLO gate included) is still in flight. It clears in the two
+        UI-thread handlers that report the attempt's outcome.
+        """
+        self._link_pending = True
+        self._connect_link()
 
     def _forward_event(self, event: ConsoleEvent) -> None:
         """Session callback: runs on the reader thread, posts to the UI."""
@@ -293,13 +308,17 @@ class ConsoleApp(App[None]):
     def on_link_failed_message(self, message: LinkFailedMessage) -> None:
         if not self.is_running:
             return
+        self._link_pending = False
         self.query_one("#conn-id", Static).update(
-            f"[bold red]connect failed[/] {self._endpoint_text()}"
+            f"[bold red]connect failed[/] {self._endpoint_text()} · "
+            f"press {kbd('c')} to retry"
         )
         self._log(f"connect failed: {message.reason}")
+        self._refresh_keymap()
 
     def _on_connected(self, ack: object) -> None:
         assert isinstance(ack, codec.HelloAckFields)
+        self._link_pending = False
         self.query_one("#conn-id", Static).update(
             f"[green]connected[/] {self._endpoint_text()}"
         )
@@ -308,6 +327,7 @@ class ConsoleApp(App[None]):
             f"{ack.fw_patch} · board 0x{ack.board_id:08X} · git {ack.git_hash}"
         )
         self._log("HELLO ok")
+        self._refresh_keymap()
 
     def _on_link_lost(self) -> None:
         """Silence detected: surface it in the status pane immediately.
@@ -346,9 +366,11 @@ class ConsoleApp(App[None]):
         # trying to send zero/IDLE (the MCU link-loss path covers it).
         self._teardown_drive_silently()
         self.query_one("#conn-id", Static).update(
-            f"[bold red]disconnected[/] {self._endpoint_text()}"
+            f"[bold red]disconnected[/] {self._endpoint_text()} · "
+            f"press {kbd('c')} to reconnect"
         )
         self._log(f"disconnected: {reason}")
+        self._refresh_keymap()
         self.query_one("#status", StatusPane).refresh_view()
 
     # -- widgets helpers --------------------------------------------------------
@@ -384,11 +406,13 @@ class ConsoleApp(App[None]):
     def _keymap_text(self) -> str:
         arm = "[bold green]ARMED[/]" if self.armed else "[dim]disarmed[/]"
         drive = "[bold cyan]DRIVE[/]" if self.drive_active else "[dim]drive[/]"
+        reconnect = "" if self.session.connected else f"{kbd('c')} reconnect · "
         return (
             f"{kbd('esc')} leave input · {kbd('d')} drive · "
             f"{kbd('up')}{kbd('down')}{kbd('left')}{kbd('right')} steer · "
             f"{kbd('1')}/{kbd('2')}/{kbd('3')} preset · {kbd('g')} arm · "
-            f"{kbd('r')} reset pose · {kbd('t')} scale · {kbd('q')} quit · "
+            f"{kbd('r')} reset pose · {kbd('t')} scale · {reconnect}"
+            f"{kbd('q')} quit · "
             f"arm: {arm} · {drive}"
         )
 
@@ -412,6 +436,22 @@ class ConsoleApp(App[None]):
             keymap.first(Static).update(self._keymap_text())
 
     # -- actions -------------------------------------------------------------
+
+    def action_reconnect(self) -> None:
+        """Retry the link after a drop or a failed connect (the 'c' key).
+
+        After a link death the session still holds the dead client, so
+        shut it down first (idempotent, and it publishes nothing once
+        the link already died), then run the same worker the initial
+        connect used. The MCU-side failsafes (CMD_VEL timeout, link-loss
+        zero) already covered the robot when the link dropped, so a
+        silent teardown here is safe.
+        """
+        if self.session.connected or self._link_pending:
+            return
+        self.session.shutdown()
+        self._log("reconnecting…")
+        self._start_connect()
 
     def action_leave_input(self) -> None:
         """Esc: blur the input so printable hotkeys reach the bindings."""
@@ -520,6 +560,10 @@ class ConsoleApp(App[None]):
         if not command.is_zero:
             self._teleop_sending = True
             self._send_vel(command)
+        # Repaint now: the pane otherwise only re-renders on the next
+        # STATUS frame, so the held indicator and command readout would
+        # lag the keypress by up to a STATUS period (worse on slow links).
+        self._refresh_teleop_status()
 
     def action_select_preset(self, key: str) -> None:
         """1/2/3: pick the (v, w) magnitude preset for the held set."""
@@ -529,6 +573,7 @@ class ConsoleApp(App[None]):
         )
         if self.drive_active and self._teleop.held:
             self._send_vel(self._teleop.command())
+        self._refresh_teleop_status()
 
     def _teleop_tick(self) -> None:
         """10 Hz: expire the held set, refresh CMD_VEL (latest-value)."""
@@ -543,6 +588,17 @@ class ConsoleApp(App[None]):
             # in protocol §5.2 stays the backstop, not the mechanism).
             self._teleop_sending = False
             self._send_vel(ZERO)
+            self._refresh_teleop_status()
+
+    def _refresh_teleop_status(self) -> None:
+        """Re-render the status pane's teleop row on the UI thread.
+
+        The pane's held-key and v_cmd/w_cmd fields come from
+        ``teleop_readout()`` at repaint time, and repaints otherwise
+        happen only when a STATUS frame arrives (or the 1 Hz age tick).
+        Keypresses must not wait for that cadence to be shown.
+        """
+        self.query_one("#status", StatusPane).refresh_view()
 
     def _send_vel(self, velocity: Velocity) -> None:
         """Push one command through the session's latest-value slot."""

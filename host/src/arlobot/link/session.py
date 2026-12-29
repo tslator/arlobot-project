@@ -67,6 +67,15 @@ class LinkFaultError(LinkError):
     """Command retries exhausted (§3.2: "≤ 3, then report link fault")."""
 
 
+class AckTimeoutError(LinkFaultError):
+    """No ACK/NACK arrived within the retry budget (§3.2).
+
+    A subclass of :class:`LinkFaultError` so existing fault handling is
+    unchanged; callers that trade retries for latency (teleop ``CMD_VEL``)
+    catch this to treat a single missed ACK as a drop rather than a fault.
+    """
+
+
 @dataclass(frozen=True)
 class CommandResult:
     """Outcome of one windowed command exchange (§3.1)."""
@@ -149,15 +158,21 @@ class LinkClient:
         self.hello_ack = ack
         return ack
 
-    def command(self, msg_id: int, body: bytes = b"") -> CommandResult:
+    def command(
+        self, msg_id: int, body: bytes = b"", *, retries: int | None = None
+    ) -> CommandResult:
         """Send one ACKed command under window-1 and await ACK/NACK.
 
         Retries the identical frame ≤ 3 times on timeout (§3.1/§3.2),
-        then raises :class:`LinkFaultError`. A ``NACK`` is a result, not
+        then raises :class:`AckTimeoutError`. A ``NACK`` is a result, not
         an exception: check :attr:`CommandResult.ok`.
+
+        ``retries`` overrides the frozen ≤ 3 budget for callers that
+        prefer latency over redundancy (never above 3, which §3.2 caps);
+        a stale setpoint is worth fewer attempts than a config write.
         """
         slow = msg_id in _SLOW_ACK_MSG_IDS
-        result, _frame = self._exchange(msg_id, body, slow=slow)
+        result, _frame = self._exchange(msg_id, body, slow=slow, retries=retries)
         return result
 
     def send_unacked(self, msg_id: int, body: bytes = b"") -> int:
@@ -217,25 +232,31 @@ class LinkClient:
         *,
         expect: int | None = None,
         slow: bool = False,
+        retries: int | None = None,
     ) -> tuple[CommandResult, Frame | None]:
         """Window-1 send + await; returns (result, expected frame or None).
 
         ``expect=None`` completes on the matching ACK/NACK; ``expect``
-        set (HELLO) completes on that msg id.
+        set (HELLO) completes on that msg id. ``retries`` (never above
+        the frozen §3.2 cap) overrides the retry budget for latency-
+        sensitive callers; ``None`` keeps the frozen default.
         """
         timeout = (
             codec.TIMING_ACK_EXPECTED_SLOW_MS if slow else codec.TIMING_ACK_EXPECTED_MS
         ) / 1000.0
+        attempts = 1 + min(
+            codec.TIMING_COMMAND_RETRIES if retries is None else retries,
+            codec.TIMING_COMMAND_RETRIES,
+        )
         seq = self._next_seq()
         frame = codec.frame_encode(msg_id, seq, body)
-        for _attempt in range(codec.TIMING_COMMAND_RETRIES + 1):
+        for _attempt in range(attempts):
             self._transport.write(frame)
             outcome = self._await_ack(msg_id, seq, timeout, expect)
             if outcome is not None:
                 return outcome
-        raise LinkFaultError(
-            f"msg 0x{msg_id:02x} seq {seq}: no ACK after "
-            f"{codec.TIMING_COMMAND_RETRIES} retries"
+        raise AckTimeoutError(
+            f"msg 0x{msg_id:02x} seq {seq}: no ACK after {attempts - 1} retries"
         )
 
     def _await_ack(

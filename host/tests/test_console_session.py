@@ -29,6 +29,7 @@ from arlobot.console import (
     ConsoleSession,
     TelemetryStore,
 )
+from arlobot.console.session import CMD_VEL_ACK_TIMEOUT_LIMIT
 from arlobot.gen import codec
 from arlobot.link import LinkLost, ReadTimeout, VersionMismatchError
 from bridge_fakes import (
@@ -352,6 +353,116 @@ class TestCommandPaths:
         gate.release.set()
         wait_until(lambda: session.store.last_pong_rtt_s is not None, what="PONG RTT")
         assert session.store.last_pong_rtt_s == pytest.approx(0.025)
+
+
+class TestCmdVelAckTimeout:
+    """Held-key resilience (bead arlobot-82ta): a slow ACK must cost one
+    drop, not the retry budget, and only sustained silence kills the
+    link — the frozen §3.2 half-second, reached via the command path."""
+
+    class SilentCmdVelTransport(FakeTransport):
+        """MCU twin that goes silent for CMD_VEL only (``ack_cmd_vel``
+        toggles the stall): every other command keeps auto-ACKing."""
+
+        def __init__(self, **kwargs: object) -> None:
+            super().__init__(**kwargs)
+            self.ack_cmd_vel = True
+
+        def respond(self, frame: codec.Frame) -> None:
+            if frame.msg_id == int(codec.MsgId.CMD_VEL) and not self.ack_cmd_vel:
+                return
+            super().respond(frame)
+
+    def _env(self) -> tuple[FakeClock, SilentCmdVelTransport, EventRecorder, object]:
+        clock = FakeClock()
+        transport = self.SilentCmdVelTransport()
+        session, recorder = make_session(transport, clock)
+        session.connect()
+        transport.ack_cmd_vel = False
+        return clock, transport, recorder, session
+
+    def test_single_timeout_is_a_drop_not_a_fault(self) -> None:
+        _clock, _transport, recorder, session = self._env()
+        session.send_cmd_vel(0.1, 0.0)
+        # The un-ACKed send counts as a drop…
+        wait_until(lambda: session.cmd_vel_drops >= 1, what="ACK-timeout drop")
+        # …but the link lives: no fault, no teardown.
+        assert session.connected
+        assert recorder.count(ConsoleEventKind.DISCONNECTED) == 0
+        session.shutdown()
+
+    class SlowSilentTransport(SilentCmdVelTransport):
+        """Silent for CMD_VEL *and* slow: an empty read costs 300 ms of
+        wall time, modelling a link whose ACK latency exceeds the
+        100 ms budget — the condition under which the reader never
+        idles between held-key commands."""
+
+        def read(self, timeout: float) -> bytes:
+            try:
+                return super().read(timeout)
+            except ReadTimeout:
+                time.sleep(0.3)
+                raise
+
+    def test_status_flows_while_cmd_vel_slot_saturates(self) -> None:
+        # Held-key world (bead arlobot-yoqe): sends outrun drains, the
+        # slot never empties, and the reader never idles into its poll
+        # budget. STATUS frames queued during a CMD_VEL ACK wait must
+        # still reach the store — otherwise the v_meas readout freezes
+        # while the keys are held.
+        transport = self.SlowSilentTransport()
+        session, _recorder = make_session(transport, time.monotonic)
+        session.connect()
+        transport.ack_cmd_vel = False
+        transport.script.append(status_bytes(packet_number=7))
+        deadline = time.monotonic() + 2.0
+        ingested_while_saturated = False
+        while time.monotonic() < deadline:
+            session.send_cmd_vel(0.1, 0.0)  # the 10 Hz tick, amplified
+            time.sleep(0.005)
+            if session.store.latest_status is not None:
+                ingested_while_saturated = True
+                break
+        assert ingested_while_saturated
+        assert session.connected
+        session.shutdown()
+
+    def test_sustained_silence_kills_the_link(self) -> None:
+        _clock, _transport, recorder, session = self._env()
+        for i in range(CMD_VEL_ACK_TIMEOUT_LIMIT):
+            session.send_cmd_vel(0.1 * (i + 1), 0.0)
+            wait_until(
+                lambda i=i: session.cmd_vel_drops >= i + 1,
+                what=f"CMD_VEL timeout {i + 1}",
+            )
+        recorder.wait_count(ConsoleEventKind.DISCONNECTED, 1)
+        assert not session.connected
+        assert "CMD_VEL" in str(recorder.of(ConsoleEventKind.DISCONNECTED)[0].payload)
+        session.shutdown()
+
+    def test_arriving_ack_resets_the_streak(self) -> None:
+        _clock, transport, recorder, session = self._env()
+        for i in range(CMD_VEL_ACK_TIMEOUT_LIMIT - 1):  # one short of death
+            session.send_cmd_vel(0.1 * (i + 1), 0.0)
+            wait_until(
+                lambda i=i: session.cmd_vel_drops >= i + 1,
+                what=f"CMD_VEL timeout {i + 1}",
+            )
+        transport.ack_cmd_vel = True  # the robot answers again
+        session.send_cmd_vel(1.0, 0.0)
+        recorder.wait_count(ConsoleEventKind.COMMAND_RESULT, 1)
+        transport.ack_cmd_vel = False
+        for i in range(CMD_VEL_ACK_TIMEOUT_LIMIT - 1):  # same streak, reset
+            session.send_cmd_vel(0.2 * (i + 1), 0.0)
+            wait_until(
+                lambda i=i: session.cmd_vel_drops >= CMD_VEL_ACK_TIMEOUT_LIMIT + i,
+                what=f"post-reset timeout {i + 1}",
+            )
+        assert session.connected
+        assert recorder.count(ConsoleEventKind.DISCONNECTED) == 0
+        session.send_cmd_vel(0.9, 0.0)  # and now the streak completes
+        recorder.wait_count(ConsoleEventKind.DISCONNECTED, 1)
+        session.shutdown()
 
 
 class TestTelemetryStore:

@@ -38,6 +38,7 @@ from dataclasses import dataclass
 from arlobot.gen import codec
 from arlobot.gen.codec import Frame
 from arlobot.link import (
+    AckTimeoutError,
     CommandResult,
     LinkClient,
     LinkFaultError,
@@ -52,6 +53,13 @@ from .telemetry import TelemetryStore, is_telemetry
 # Per-poll budget for the reader thread: bounds shutdown latency and the
 # staleness of the store without busy-spinning a real transport.
 DEFAULT_POLL_TIMEOUT_S = 0.02
+
+#: Consecutive un-ACKed ``CMD_VEL`` sends that count as link death.
+#: Teleop sends with ``retries=0`` (see :meth:`ConsoleSession._execute`),
+#: so this is ~5 x the frozen 100 ms ACK budget — the same half-second
+#: silence §3.2 treats as link loss, reached through the command path
+#: instead of the starved poll path.
+CMD_VEL_ACK_TIMEOUT_LIMIT = 5
 
 
 class ConsoleNotConnectedError(RuntimeError):
@@ -102,6 +110,7 @@ class ConsoleSession:
         self._priority: _Command | None = None  # ESTOP: one slot, latest wins
         self._cmd_vel: _Command | None = None  # teleop: latest value only
         self._cmd_vel_drops = 0  # intermediates overwritten before send
+        self._cmd_vel_ack_timeouts = 0  # consecutive CMD_VEL sends with no ACK
         self._ping_sent_at: float | None = None
         self._close_lock = threading.Lock()
         self._transport_closed = True
@@ -193,7 +202,9 @@ class ConsoleSession:
 
     @property
     def cmd_vel_drops(self) -> int:
-        """How many CMD_VEL intermediates the latest-value slot dropped."""
+        """How many ``CMD_VEL`` the session dropped: intermediates the
+        latest-value slot overwrote before the reader took them, plus
+        sends the robot never ACKed (see :meth:`_execute`)."""
         with self._slot_lock:
             return self._cmd_vel_drops
 
@@ -225,12 +236,20 @@ class ConsoleSession:
         try:
             while not self._stop.is_set():
                 command = self._take_command()
-                if command is not None:
-                    if not self._execute(command):
-                        return  # link died; disconnected already published
-                    continue
                 try:
-                    frames = self._client.poll(self._poll_timeout)
+                    if command is not None:
+                        if not self._execute(command):
+                            return  # link died; disconnected already published
+                        # Telemetry that arrived during the command's
+                        # ACK wait sits in the client's queue; drain it
+                        # after every command. A held teleop key refills
+                        # the CMD_VEL slot faster than the loop cycles,
+                        # so polling only in the idle gaps starves STATUS
+                        # ingestion (frozen v_meas readout) and the
+                        # store's link-loss check (bead arlobot-yoqe).
+                        frames = self._client.poll(0.0)
+                    else:
+                        frames = self._client.poll(self._poll_timeout)
                 except (LinkLost, LinkFaultError, TransportError) as exc:
                     self._die(f"link fault: {exc}")
                     return
@@ -258,6 +277,7 @@ class ConsoleSession:
     def _execute(self, command: _Command) -> bool:
         """Run one command on the (thread-owned) client; False = link died."""
         assert self._client is not None
+        result: CommandResult
         try:
             if command.is_ping:
                 # Fire-and-forget like ``arlo ping``: the committed sim
@@ -269,10 +289,36 @@ class ConsoleSession:
                     command.msg_id, codec.ping_encode(codec.PingFields(t_ms=t_ms))
                 )
                 return True
-            result: CommandResult = self._client.command(command.msg_id, command.body)
+            if command.msg_id == int(codec.MsgId.CMD_VEL):
+                # Teleop is state, not a stream: a slow ACK must never
+                # burn the full retry budget here, because a held key
+                # refills the slot faster than a stalled link drains it
+                # and the blocked reader starves the poll (and the
+                # link-loss check) behind it. One attempt; a single
+                # timeout is just another drop, and only sustained
+                # silence — CMD_VEL_ACK_TIMEOUT_LIMIT in a row — is a
+                # fault. The MCU's own CMD_VEL timeout covers the robot.
+                try:
+                    result = self._client.command(
+                        command.msg_id, command.body, retries=0
+                    )
+                except AckTimeoutError:
+                    self._cmd_vel_ack_timeouts += 1
+                    with self._slot_lock:
+                        self._cmd_vel_drops += 1
+                    if self._cmd_vel_ack_timeouts >= CMD_VEL_ACK_TIMEOUT_LIMIT:
+                        self._die(
+                            f"no ACK for {self._cmd_vel_ack_timeouts} "
+                            "consecutive CMD_VEL"
+                        )
+                        return False
+                    return True
+            else:
+                result = self._client.command(command.msg_id, command.body)
         except (LinkLost, LinkFaultError, TransportError) as exc:
             self._die(f"link fault during command 0x{command.msg_id:02x}: {exc}")
             return False
+        self._cmd_vel_ack_timeouts = 0
         self.events.publish(ConsoleEvent(ConsoleEventKind.COMMAND_RESULT, result))
         return True
 

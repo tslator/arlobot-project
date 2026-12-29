@@ -461,6 +461,35 @@ def test_status_pane_shows_teleop_row_only_while_driving():
     asyncio.run(_status_pane_shows_teleop_row_only_while_driving())
 
 
+async def _teleop_press_repaints_status_without_a_status_frame():
+    """The held indicator must track the keypress, not the STATUS cadence.
+
+    The fake transport pushes no STATUS frames here, so any repaint of the
+    teleop row can only come from the keypress (or the expiry tick)
+    itself. Before the fix the row lagged the next STATUS frame by up to
+    a full STATUS period, which on a slow link looked like the arrow
+    "not registering".
+    """
+    setup = TeleopSetup()
+    async with setup.app.run_test() as pilot:
+        await arm_and_drive(setup, pilot)
+        pane = setup.app.query_one("#status", StatusPane)
+
+        await pilot.press("up")  # preset 1: v = 0.05 m/s
+        text = plain(pane)
+        assert "held up" in text
+        assert "v +0.05→" in text  # command readout, not just the key
+
+        setup.clock.advance(HELD_DEADLINE_S + 0.01)
+        setup.app._teleop_tick()  # expiry repaints too (held → —, v → 0)
+        assert "held —" in plain(pane)
+        assert "v +0.00→" in plain(pane)
+
+
+def test_teleop_press_repaints_status_without_a_status_frame():
+    asyncio.run(_teleop_press_repaints_status_without_a_status_frame())
+
+
 # -- snapshot --------------------------------------------------------------------
 
 
