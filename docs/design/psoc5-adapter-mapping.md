@@ -560,29 +560,20 @@ range −32768…+32767). The top 16 bits live in software (`…_count32SoftPart
 2. **`INVALID_IN` diagnostics go through the ISR, not polling.** Invalid A/B
    transitions (missed edges = encoder too fast / bad signal) are the one
    event worth surfacing. Enable the `INVALID_IN` interrupt bit via
-   `…_SetInterruptMask()` and add user code at the
-   `#START …_ISR_START` marker in `…_INT.c` (Creator preserves marker content
-   across codegen): the generated ISR reads the status into its local
-   `swStatus` *before* the marker, so user code there can test
-   `swStatus & …_INVALID_IN` and increment a `volatile uint32_t` counter with
-   no race. In v0 the STATUS codec is frozen and carries no bit for this, so
-   it lands as an F4 diagnostic counter (same bucket as the Q9 diag-pin
-   question).
+   `…_SetInterruptMask()` and use the hook at the
+   `#START …_ISR_END` marker in `…_INT.c`. The generated ISR reads the status
+   into its local `swStatus` before that marker, so the hook can test
+   `swStatus & …_INVALID_IN` and increment a `volatile uint32_t` counter.
+   In v0 the STATUS codec is frozen and carries no bit for this, so it lands
+   as an F4 diagnostic counter (same bucket as the Q9 diag-pin question).
 
-**Canonical marker content (restore source).** `Generated_Source/` is gitignored
-in this repo (`firmware/adapters/psoc5/.gitignore`), so the marker body below is
-the canonical restore source after a fresh clone or a marker-wiping
-regeneration; paste it between the `#START …_ISR_START` and `#END` markers of
-`Left_QuadDec_INT.c` and Creator preserves it across normal codegen from then
-on. The body as it appears inside the `Left_QuadDec_INT.c` marker:
+**Tracked ISR hooks.** The two `…_QuadDec_INT.c` files are exceptions to the
+`Generated_Source/` ignore rule. Creator normally preserves user-marker
+content across codegen; after regeneration, check the tracked files for
+unexpected changes and confirm the hooks remain. The body inside the
+`Left_QuadDec_ISR_END` marker is:
 
 ```c
-    /* INVALID_IN diagnostic (bead arlobot-v1o.2.2, mapping §10.5 rule
-     * 2): swStatus was latched from the clear-on-read status register
-     * above, so consuming a bit here steals nothing from the overflow/
-     * underflow logic below. encoder_hw_isr_note() (adapters/
-     * encoder_hw.c) counts invalid A/B transitions; nothing outside
-     * this ISR may read the status register. */
     #include "encoder_hw.h"
     encoder_hw_isr_note(ENCODER_LEFT, Left_QuadDec_swStatus);
 ```
