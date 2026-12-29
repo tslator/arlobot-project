@@ -76,6 +76,11 @@ from .repl import DRIVE_STREAM_WINDOW_S, ReplPane
 
 #: how long the first ESTOP-clear confirmation press stays valid
 ESTOP_CONFIRM_WINDOW_S = 5.0
+# While DRIVE idles, a zero-velocity CMD_VEL goes out at least this often
+# so the sim's PID command timeout (ARLO_PID_CMD_TIMEOUT_MS, 2 s) never
+# fires between maneuvers. Keep well under 2 s: the last keepalive must
+# land before the timeout can arm.
+DRIVE_KEEPALIVE_S = 1.0
 from .status import StatusPane
 from .teleop import (
     PRESETS,
@@ -185,6 +190,10 @@ class ConsoleApp(App[None]):
         self._teleop_tick_interval = teleop_tick_interval
         self._teleop_ticker = None
         self._teleop_sending = False  # a nonzero command is live on the MCU
+        # True once STATUS has reported PID mode since DRIVE was enabled.
+        # Gates the mode-desync exit (see _sync_drive_mode) so the frame
+        # still in flight after SET_MODE(pid) cannot end the drive.
+        self._drive_pid_seen = False
         self._teleop_sends: deque[float] = deque(maxlen=64)  # send stamps, 1 Hz window
         self._teleop_last = Velocity(0.0, 0.0)
         # ESTOP-clear two-press confirm (a4u.9): stamp of the first press.
@@ -285,6 +294,8 @@ class ConsoleApp(App[None]):
             pose = self._estimator.update(status.v_meas, status.w_meas)
             self.query_one("#topdown", TopDownPane).note_pose(pose, status.v_meas)
             self._update_estop_banner()
+            if self.drive_active:
+                self._sync_drive_mode(int(status.mode))
         elif event.kind is ConsoleEventKind.LINK_LOST:
             self._on_link_lost()
         elif event.kind is ConsoleEventKind.DISCONNECTED:
@@ -551,6 +562,8 @@ class ConsoleApp(App[None]):
         )
         self.drive_active = True
         self._teleop_sending = False
+        self._drive_pid_seen = False
+        self._last_drive_send = self._clock()  # first keepalive due after one period
         self._teleop_ticker = self.set_interval(
             self._teleop_tick_interval, self._teleop_tick
         )
@@ -620,6 +633,14 @@ class ConsoleApp(App[None]):
             self._teleop_sending = False
             self._send_vel(ZERO)
             self._refresh_teleop_status()
+        elif self._clock() - (self._last_drive_send or 0.0) >= DRIVE_KEEPALIVE_S:
+            # Idle in DRIVE: keep the sim's PID command timeout fed with a
+            # zero-velocity keepalive, so pausing between maneuvers never
+            # drops the robot out of PID (the sim would ramp to zero and
+            # exit, leaving the TUI claiming a dead DRIVE). If this host
+            # dies the keepalive dies with it and the sim's timeout still
+            # brakes the robot — the safety backstop is unchanged.
+            self._send_vel(ZERO)
 
     def _refresh_teleop_status(self) -> None:
         """Re-render the status pane's teleop row on the UI thread.
@@ -641,8 +662,14 @@ class ConsoleApp(App[None]):
         self._teleop_last = velocity
         self._last_drive_send = now  # keeps the ReplPane drive-stream notice
 
-    def _exit_drive(self, reason: str) -> None:
-        """Leave DRIVE: stop the ticker, zero the command, back to IDLE."""
+    def _exit_drive(self, reason: str, *, stop_commands: bool = True) -> None:
+        """Leave DRIVE: stop the ticker, zero the command, back to IDLE.
+
+        ``stop_commands=False`` skips the zero CMD_VEL and SET_MODE(IDLE)
+        for the one path where the sim is already out of PID (mode
+        desync, see :meth:`_sync_drive_mode`): re-sending there is at
+        best a no-op and at worst WRONG_MODE NACK noise.
+        """
         was_active = self.drive_active
         self.drive_active = False
         if self._teleop_ticker is not None:
@@ -650,7 +677,7 @@ class ConsoleApp(App[None]):
             self._teleop_ticker = None
         self._teleop.clear()
         self._teleop_sending = False
-        if was_active and self.session.connected:
+        if was_active and stop_commands and self.session.connected:
             self._send_vel(ZERO)
             self.session.submit(
                 int(codec.MsgId.SET_MODE),
@@ -658,6 +685,26 @@ class ConsoleApp(App[None]):
             )
         if was_active:
             self._log(f"DRIVE off ({reason})")
+
+    def _sync_drive_mode(self, mode: int) -> None:
+        """End DRIVE when the sim has left PID on its own.
+
+        The sim exits PID → IDLE by itself after ARLO_PID_CMD_TIMEOUT_MS
+        (2 s) without an accepted CMD_VEL, and ESTOP drops it too, but
+        ``drive_active`` is a local toggle: without this sync a paused
+        drive silently froze — arrows kept pushing CMD_VEL the sim
+        rejected (WRONG_MODE), while the footer still claimed DRIVE.
+        The ``_drive_pid_seen`` gate ignores the IDLE frames still in
+        flight right after SET_MODE(pid), so drive-on cannot be undone
+        by its own echo.
+        """
+        if mode == int(codec.Mode.PID):
+            self._drive_pid_seen = True
+        elif self._drive_pid_seen:
+            self._exit_drive(
+                "sim left PID mode (command timeout or estop)",
+                stop_commands=False,
+            )
 
     def abort_teleop(self, reason: str) -> None:
         """ESTOP seam for a4u.9: kill the drive stream immediately.

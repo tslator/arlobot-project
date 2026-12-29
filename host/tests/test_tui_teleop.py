@@ -330,6 +330,85 @@ def test_exit_drive_sends_zero_and_idle():
     asyncio.run(_exit_drive_sends_zero_and_idle())
 
 
+async def _sim_leaving_pid_ends_drive():
+    """Mode desync (the >2 s pause bug): the sim auto-exits PID, and the
+    TUI must drop DRIVE instead of pushing CMD_VEL into WRONG_MODE."""
+    setup = TeleopSetup()
+    async with setup.app.run_test() as pilot:
+        await arm_and_drive(setup, pilot)
+        setup.push_status(status_frame(mode=int(codec.Mode.PID)))
+        await wait_for(lambda: setup.app._drive_pid_seen, "PID reported")
+        setup.push_status(status_frame(mode=int(codec.Mode.IDLE)))
+        await wait_for(lambda: not setup.app.drive_active, "drive exit on desync")
+        lines = "\n".join(setup.app.query_one(ReplPane).lines)
+        assert "sim left PID mode" in lines
+        # The sim already left PID: no redundant zero CMD_VEL / SET_MODE
+        # on the wire (they would only earn NACKs).
+        assert not written_msgs(setup.transport, CMD_VEL)
+        assert modes(setup.transport) == [int(codec.Mode.PID)]
+
+
+def test_sim_leaving_pid_ends_drive():
+    asyncio.run(_sim_leaving_pid_ends_drive())
+
+
+async def _idle_status_echo_does_not_end_fresh_drive():
+    """An IDLE STATUS still in flight when SET_MODE(pid) goes out must
+    not undo the drive it precedes (only a PID→IDLE *transition* ends it)."""
+    setup = TeleopSetup()
+    async with setup.app.run_test() as pilot:
+        await arm_and_drive(setup, pilot)
+        setup.push_status(status_frame(mode=int(codec.Mode.IDLE)))  # stale echo
+        setup.push_status(status_frame(mode=int(codec.Mode.PID)))
+        await wait_for(lambda: setup.app._drive_pid_seen, "PID reported")
+        assert setup.app.drive_active
+
+
+def test_idle_status_echo_does_not_end_fresh_drive():
+    asyncio.run(_idle_status_echo_does_not_end_fresh_drive())
+
+
+async def _idle_drive_sends_zero_keepalive():
+    """An idle DRIVE stream keeps the sim's 2 s PID timeout fed with a
+    zero CMD_VEL once per DRIVE_KEEPALIVE_S — not once per tick."""
+
+    async def beat(setup: TeleopSetup) -> None:
+        """One ingested STATUS: keeps the §3.2 RX-silence link check from
+        tripping over the fake-clock jumps this test must make."""
+        setup.push_status(status_frame(mode=int(codec.Mode.PID)))
+        await wait_for(
+            lambda: setup.session.store.snapshot().last_frame_time
+            == setup.app._clock(),
+            "STATUS ingested",
+        )
+
+    setup = TeleopSetup()
+    async with setup.app.run_test() as pilot:
+        await arm_and_drive(setup, pilot)
+        assert not written_msgs(setup.transport, CMD_VEL)
+        await beat(setup)
+        setup.clock.advance(1.0)
+        setup.app._teleop_tick()
+        await wait_for(
+            lambda: len(cmd_vels(setup.transport)) == 1, "keepalive zero on the wire"
+        )
+        vels = cmd_vels(setup.transport)
+        assert (vels[0].v_m_s, vels[0].w_rad_s) == (0.0, 0.0)
+        setup.app._teleop_tick()  # same period: no repeat
+        assert len(cmd_vels(setup.transport)) == 1
+        await beat(setup)
+        setup.clock.advance(1.0)
+        setup.app._teleop_tick()
+        await wait_for(
+            lambda: len(cmd_vels(setup.transport)) == 2, "second keepalive on the wire"
+        )
+        assert setup.app.drive_active
+
+
+def test_idle_drive_sends_zero_keepalive():
+    asyncio.run(_idle_drive_sends_zero_keepalive())
+
+
 async def _disarm_exits_drive():
     setup = TeleopSetup()
     async with setup.app.run_test() as pilot:
