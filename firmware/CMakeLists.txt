@@ -18,6 +18,8 @@
 cmake_minimum_required(VERSION 3.28)
 project(arlobot LANGUAGES C)
 
+set(CMAKE_EXPORT_COMPILE_COMMANDS ON)
+
 # Vendored test frameworks (unity, cmock targets) — see vendor/VENDORS.md.
 add_subdirectory(vendor)
 

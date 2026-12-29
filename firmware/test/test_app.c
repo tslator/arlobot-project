@@ -18,7 +18,6 @@
 #include "arlobot_codec.h"
 #include "encoder.h"
 #include "fault.h"
-#include "link.h"
 #include "motor.h"
 #include "nvm.h"
 #include "time.h"
