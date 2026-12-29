@@ -33,7 +33,9 @@ _SPARK_MID = _SPARK_BLOCKS[len(_SPARK_BLOCKS) // 2]
 #: Near-zero samples in full-scale mode render as this instead of the mid
 #: block: a run of mid blocks reads as one solid filled bar, which looks
 #: like a broken graph when the robot is parked (live-teleop feedback).
-_SPARK_ZERO = "·"
+#: A horizontal rule keeps the parked trace readable as a flat graph
+#: line; a dot is too faint to read as "the graph" at all.
+_SPARK_ZERO = "─"
 
 # Fixed sparkline axes: the fastest preset magnitudes, so a steady drive
 # speed draws a steady off-centre bar instead of a flat mid line.
@@ -65,9 +67,10 @@ def sparkline(
     values fall below, and out-of-range values clip at the ends. This is
     what makes a *steady* value readable (live-teleop feedback: a flat
     autoscaled window draws as a flat middle line for 0 and -0.3 alike).
-    Samples within ``deadband`` of zero render as a dot instead of the
-    mid block: a solid run of mid blocks reads as a filled bar and looks
-    like a broken graph when the robot is parked. ``deadband`` defaults
+    Samples within ``deadband`` of zero render as a horizontal rule
+    instead of the mid block: a solid run of mid blocks reads as a
+    filled bar and looks like a broken graph when the robot is parked,
+    while a flat rule reads as a flat graph line. ``deadband`` defaults
     to 1% of ``full_scale`` (v: ±0.002 m/s, w: ±0.01 rad/s — parked
     noise, well under the slowest preset).
 
