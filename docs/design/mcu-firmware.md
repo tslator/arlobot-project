@@ -218,7 +218,7 @@ block M1–M3; each names its gate.
 
 | # | Open point | Status / gate |
 |---|---|---|
-| D1 | PSoC adapter implementations (CDC buffering, PWM/encoder ISR layout, LVD wiring) | **U** [E126] — implementation gated on bead arlobot-v1o.2 (F2, host-buildable, parked 2026-12-23 with revised scope); on-target confirmation at F4; design here fixes only the port contracts |
+| D1 | PSoC adapter implementations (CDC buffering, PWM/encoder ISR layout, LVD wiring) | **In progress** [E126] — bead arlobot-v1o.2 (F2, host-buildable) un-parked 2026-12-27; adapters landed under `firmware/adapters/psoc5/adapters/` and confirmed linked in the 2026-12-29 Creator build ([f3-flash-ram-measurement §7](../reports/f3-flash-ram-measurement.md)); WDT-integration follow-up arlobot-j8og open; on-target confirmation at F4; design here fixes only the port contracts |
 | D2 | Flash/RAM byte budget for the PSoC image | **Resolved 2026-12-29** — frozen rule: no cap below the silicon ceilings (256 KB flash / 64 KB RAM), measured Release baseline **27,424 B flash / 5,544 B RAM** (10.5 % / 8.5 %), re-measure each release; floor figures of 2026-12-27 superseded — [f3-flash-ram-measurement §7](../reports/f3-flash-ram-measurement.md) |
 | D3 | Superloop-vs-interrupt placement of link RX on hardware (the [E131] single-thread assumption at the adapter level) | **A** — design assumes superloop; revisit only if F4 timing evidence contradicts it |
 | D4 | Physical e-stop interlock and motor-driver overcurrent cutoff | **U** — frozen as F4 hardware requirements R1/R2 (safety §8.1), not firmware scope [E101], [E102] |
