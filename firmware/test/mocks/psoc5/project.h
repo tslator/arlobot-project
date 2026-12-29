@@ -57,10 +57,9 @@ void Right_QuadDec_SetCounter(int32 value);
 void Right_QuadDec_SetInterruptMask(uint8 mask);
 
 /* System WDT + voltage detector + reset status — the subset fault_wdt.c
- * calls (bead arlobot-j8og). Header-only mirror for -fsyntax-only
- * checks: no mock_psoc5.c implementations yet, so linking fault_wdt.c
- * into a host test needs stubs added there first. CY_NOINIT is empty on
- * the host (no warm-reset semantics to model). Values mirror CyLib.h. */
+ * calls (bead arlobot-j8og). Implementations live in mock_psoc5.c and
+ * record/inject state (L2 layer). CY_NOINIT is empty on the host (no
+ * warm-reset semantics to model). Values mirror CyLib.h. */
 #define CY_NOINIT
 
 #define CYWDT_128_TICKS (0x2u)
@@ -81,5 +80,12 @@ extern uint8 CyResetStatus;
 #define CY_RESET_SW (0x20u)
 #define CY_RESET_GPIO0 (0x40u)
 #define CY_RESET_GPIO1 (0x80u)
+
+/* Exception-vector plumbing fault_wdt.c uses (real definitions in
+ * cytypes.h / Cm3Start.c): CY_ISR is a plain function on PSoC 5LP, and
+ * the RAM vector table the NVIC points at before main(). */
+#define CY_ISR(FuncName) void FuncName(void)
+typedef void (*cyisraddress)(void);
+extern cyisraddress CyRamVectors[];
 
 #endif /* MOCK_PSOC5_PROJECT_H */

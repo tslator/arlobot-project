@@ -9,6 +9,8 @@
 #ifndef MOCK_PSOC5_H
 #define MOCK_PSOC5_H
 
+#include "project.h" /* mock Creator header: uint8, cyisraddress */
+
 /* Recorded event kinds — one per mocked generated API. */
 enum {
     MOCK_PSOC_LEFT_PWM_START = 1,
@@ -54,6 +56,19 @@ extern int mock_psoc_right_counter;
  * written after reset). */
 extern int mock_psoc_left_int_mask;
 extern int mock_psoc_right_int_mask;
+
+/* System-API state for fault_wdt.c (bead arlobot-b8eo): WDT start/clear
+ * counts, the DLVI enable args (0xFF = never called), the injectable
+ * sticky-status value CyVdStickyStatus returns-and-clears, and the RESC
+ * latch to inject before a decode. The RAM vector table is exposed as
+ * the real symbol name (extern cyisraddress CyRamVectors[]) — tests
+ * assert on the slots fault_wdt_boot() installs. */
+extern unsigned mock_psoc_wdt_start_count;
+extern unsigned mock_psoc_wdt_clear_count;
+extern unsigned mock_psoc_ilo_start_count;
+extern uint8 mock_psoc_vd_reset_arg;
+extern uint8 mock_psoc_vd_threshold_arg;
+extern uint8 mock_psoc_vd_sticky_pending;
 
 /* Clears the log and resets all recorded state. */
 void mock_psoc_reset(void);

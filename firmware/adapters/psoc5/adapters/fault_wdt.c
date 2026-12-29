@@ -21,6 +21,13 @@
  *    pends vector 0, so the QuadDec ISR runs one extra (harmless — it
  *    re-reads the hardware counter) time per event.
  *
+ * Hard-fault path (safety §2): fault_wdt_boot() installs
+ * arlo_fault_handler into RAM vector slots 2/3 (NMI/HardFault); it sets
+ * the .noinit marker and spins unfed so the WDT resets the device and
+ * the next boot reports §5 code 3. Boot-code priority is marker-first
+ * (fault_wdt_boot_code) because that pattern always co-produces a WDT
+ * reset and the marker.
+ *
  * Debug safety (owner requirement): the WDT cannot be disabled or
  * reconfigured once CyWdtStart has run, so a live WDT would reset the
  * chip mid-single-step. fault_wdt_boot() therefore reads the ARM DHCSR
@@ -41,6 +48,7 @@
 #include "project.h"
 
 #include "fault.h"
+#include "safety.h"
 
 #include "fault_wdt.h"
 
@@ -55,6 +63,12 @@
  * standalone boot reads 0 and arms the WDT. */
 #define ARLO_DHCSR (*(volatile uint32_t *)0xE000EDF0u)
 #define ARLO_DHCSR_C_DEBUGEN 0x00000001u
+
+/* RAM vector table defined by the generated Cm3Start.c; the NVIC is
+ * pointed at it before main() (Cm3Start.c:483), so overwriting entries
+ * here is how user code claims exception slots the ROM table hard-codes
+ * to IntDefaultHandler (generated files must not be edited). */
+extern cyisraddress CyRamVectors[];
 
 /* .noinit marker channel (safety §2): two words survive every warm
  * reset because the startup code never touches .noinit (cm3gcc.ld
@@ -110,6 +124,43 @@ bool fault_lvd_event(void) {
     return CyVdStickyStatus(CY_VD_LVID) != 0u;
 }
 
+/* Safety §2 hard-fault pattern: record the marker, then spin without
+ * feeding — the armed WDT resets the chip and the next boot reports
+ * fw_fault(hard_fault) (§5 code 3). Installed by fault_wdt_boot() into
+ * RAM vector slots 2 (NMI) and 3 (HardFault), which the ROM table
+ * otherwise pins to the spin-only IntDefaultHandler. fault_marker_set is
+ * ISR-safe per ports/fault.h (one write to pre-assigned .noinit RAM).
+ * Debugger caveat: when the WDT was debug-skipped this spin never ends;
+ * the debugger simply halts in the handler with the marker set. */
+CY_ISR(arlo_fault_handler) {
+    fault_marker_set(FAULT_MARKER_HARD_FAULT);
+    for (;;) {
+        /* Spin without feeding: the WDT window (256–384 ms) expires
+         * and resets the device. */
+    }
+}
+
+uint16_t fault_wdt_boot_code(reset_cause_t cause, bool marker_hard, bool marker_nvm) {
+    /* Marker-first priority per safety §2/§5: the §2 hard-fault pattern
+     * (write marker → spin unfed → WDT reset) always produces a WDT
+     * reset AND the marker together, so the marker must own the code —
+     * otherwise every hard fault is misreported as a bare wdt_reset.
+     * §5: code 3's trigger is unconditionally "marker present at boot";
+     * code 2 is the fallback for a WDT boot with no marker. The code-6
+     * erase-failure path reboots by software (§4 C21), so it never
+     * co-occurs with a WDT cause, but marker-first is consistent. */
+    if (marker_hard) {
+        return ARLO_FAULT_HARD_FAULT;
+    }
+    if (marker_nvm) {
+        return ARLO_FAULT_NVM_ERASE_FAILED;
+    }
+    if (cause == RESET_CAUSE_WDT) {
+        return ARLO_FAULT_WDT_RESET;
+    }
+    return 0u;
+}
+
 static reset_cause_t decode_reset_cause(uint8_t raw) {
     /* RESC bit map from CyLib.h (CY_RESET_*). Order matters: a WDT reset
      * can coexist with supply bits if the droop caused the stall, and
@@ -141,6 +192,14 @@ void fault_wdt_boot(void) {
     /* 2. Marker channel: deliberately NOT touched — a warm reset must
      * carry the marker through. Invalid magic already reads as "no
      * marker" (see set/take). */
+
+    /* 2b. Exception vectors: claim NMI (slot 2) and HardFault (slot 3)
+     * for arlo_fault_handler (safety §2 hard-fault pattern). Installed
+     * before the WDT is armed so a fault immediately after arming is
+     * still marked, and unconditionally — the handler is harmless under
+     * a debugger (see its caveat above). */
+    CyRamVectors[2] = arlo_fault_handler;
+    CyRamVectors[3] = arlo_fault_handler;
 
     /* 3. DLVI: interrupt-mode (reset=0) digital LVI at ≈2.95 V, per the
      * frozen §2 config. The call also clears any stale sticky bit so a

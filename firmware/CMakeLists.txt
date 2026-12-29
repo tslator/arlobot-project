@@ -353,6 +353,26 @@ target_link_libraries(test_motor_hw PRIVATE unity)
 target_compile_options(test_motor_hw PRIVATE -std=c11 -Wall -Wextra -Werror)
 add_test(NAME test_motor_hw COMMAND test_motor_hw)
 
+# test_fault_wdt — Unity suite for the PSoC 5LP fault/watchdog adapter
+# (bead arlobot-b8eo.2): adapters/psoc5/adapters/fault_wdt.c compiled on
+# the host against test/mocks/psoc5/ (L2 layer). Pins the marker-first
+# boot-code priority (WDT cause + hard-fault marker → code 3, the §2
+# hard-fault pattern) and marker take-once semantics.
+add_executable(test_fault_wdt
+    test/test_fault_wdt.c
+    adapters/psoc5/adapters/fault_wdt.c
+    test/mocks/psoc5/mock_psoc5.c
+)
+target_include_directories(test_fault_wdt PRIVATE
+    ${CMAKE_CURRENT_SOURCE_DIR}/ports
+    ${CMAKE_CURRENT_SOURCE_DIR}/core
+    ${CMAKE_CURRENT_SOURCE_DIR}/adapters/psoc5/adapters
+    ${CMAKE_CURRENT_SOURCE_DIR}/test/mocks/psoc5
+)
+target_link_libraries(test_fault_wdt PRIVATE unity)
+target_compile_options(test_fault_wdt PRIVATE -std=c11 -Wall -Wextra -Werror)
+add_test(NAME test_fault_wdt COMMAND test_fault_wdt)
+
 # test_encoder_hw — Unity suite for the PSoC 5LP encoder adapter (bead
 # arlobot-v1o.2.2): adapters/psoc5/adapters/encoder_hw.c compiled on the
 # host against the mocked Creator APIs in test/mocks/psoc5/ (L2 layer,

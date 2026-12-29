@@ -158,26 +158,21 @@ int main(void) {
         arlo_app_init(&s_app, &cfg);
     }
 
-    /* Boot-cause classification (safety §2/§5, bead arlobot-j8og): the
-     * fault seam booted before the app, so translate what it learned
-     * into the one boot code the core latches — WDT reset (code 2) wins
-     * over markers (hard fault 3, post-ACK erase failure 6), matching
-     * the sim's boot-latch pattern (arlo_safety_boot_latch + modectl
-     * mirror so the rebooted app stays IDLE-blocked). Markers are taken
-     * unconditionally so each reports on exactly one boot even when a
-     * higher-priority cause owns the code. A brownout cause has no v0
-     * fault code (§5 taxonomy stops at 4/6) and boots clean. */
+    /* Boot-cause classification (safety §2/§5): the fault seam booted
+     * before the app, so translate what it learned into the one boot
+     * code the core latches (arlo_safety_boot_latch + modectl mirror so
+     * the rebooted app stays IDLE-blocked). Priority is marker-first
+     * via fault_wdt_boot_code(): the §2 hard-fault pattern always
+     * produces a WDT reset AND the hard-fault marker together, so the
+     * marker owns the code (3) and only a bare WDT boot reports 2.
+     * Markers are taken unconditionally so each reports on exactly one
+     * boot. A brownout cause has no v0 fault code (§5 taxonomy stops at
+     * 4/6) and boots clean. */
     {
         const bool marker_hard = fault_marker_take(FAULT_MARKER_HARD_FAULT);
         const bool marker_nvm = fault_marker_take(FAULT_MARKER_NVM_ERASE_FAILED);
-        uint16_t cause_code = 0U;
-        if (fault_reset_cause() == RESET_CAUSE_WDT) {
-            cause_code = ARLO_FAULT_WDT_RESET;
-        } else if (marker_hard) {
-            cause_code = ARLO_FAULT_HARD_FAULT;
-        } else if (marker_nvm) {
-            cause_code = ARLO_FAULT_NVM_ERASE_FAILED;
-        }
+        const uint16_t cause_code =
+            fault_wdt_boot_code(fault_reset_cause(), marker_hard, marker_nvm);
         if (cause_code != 0U) {
             arlo_safety_boot_latch(&s_app.safety, cause_code);
             arlo_modectl_set_fw_fault(&s_app.modectl, 1U);

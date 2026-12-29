@@ -19,6 +19,20 @@ int mock_psoc_right_counter = 0;
 int mock_psoc_left_int_mask = 0xFFFF;
 int mock_psoc_right_int_mask = 0xFFFF;
 
+unsigned mock_psoc_wdt_start_count = 0u;
+unsigned mock_psoc_wdt_clear_count = 0u;
+unsigned mock_psoc_ilo_start_count = 0u;
+uint8 mock_psoc_vd_reset_arg = 0xFF;
+uint8 mock_psoc_vd_threshold_arg = 0xFF;
+uint8 mock_psoc_vd_sticky_pending = 0u;
+
+/* Backs the extern CyRamVectors[] that fault_wdt.c installs the
+ * HardFault/NMI handler into (real one: generated Cm3Start.c). */
+cyisraddress CyRamVectors[16];
+
+/* RESC latch the Creator startup code would have written before main(). */
+uint8 CyResetStatus = 0u;
+
 static void record(int event, int value) {
     assert(mock_psoc_log_len < MOCK_PSOC_LOG_MAX && "mock log overflow");
     mock_psoc_log[mock_psoc_log_len].event = event;
@@ -36,6 +50,16 @@ void mock_psoc_reset(void) {
     mock_psoc_right_counter = 0;
     mock_psoc_left_int_mask = 0xFFFF;
     mock_psoc_right_int_mask = 0xFFFF;
+    mock_psoc_wdt_start_count = 0u;
+    mock_psoc_wdt_clear_count = 0u;
+    mock_psoc_ilo_start_count = 0u;
+    mock_psoc_vd_reset_arg = 0xFF;
+    mock_psoc_vd_threshold_arg = 0xFF;
+    mock_psoc_vd_sticky_pending = 0u;
+    CyResetStatus = 0u;
+    for (unsigned i = 0; i < 16u; i++) {
+        CyRamVectors[i] = (cyisraddress)0;
+    }
 }
 
 void Left_HB25_PWM_Start(void) {
@@ -118,4 +142,33 @@ void Right_QuadDec_SetCounter(int32 value) {
 void Right_QuadDec_SetInterruptMask(uint8 mask) {
     mock_psoc_right_int_mask = (int)mask;
     record(MOCK_PSOC_RIGHT_QUADDEC_SET_INT_MASK, (int)mask);
+}
+
+/* System APIs fault_wdt.c calls (bead arlobot-b8eo). Counts only — the
+ * mock has no timing to model; CyVdStickyStatus returns-and-clears the
+ * injectable pending byte, mirroring the real read-and-clear latch. */
+void CyWdtStart(uint8 ticks, uint8 lpMode) {
+    (void)ticks;
+    (void)lpMode;
+    mock_psoc_wdt_start_count++;
+}
+
+void CyWdtClear(void) {
+    mock_psoc_wdt_clear_count++;
+}
+
+void CyILO_Start1K(void) {
+    mock_psoc_ilo_start_count++;
+}
+
+void CyVdLvDigitEnable(uint8 reset, uint8 threshold) {
+    mock_psoc_vd_reset_arg = reset;
+    mock_psoc_vd_threshold_arg = threshold;
+    mock_psoc_vd_sticky_pending = 0u; /* enabling clears a stale latch */
+}
+
+uint8 CyVdStickyStatus(uint8 mask) {
+    const uint8 hit = (uint8)(mock_psoc_vd_sticky_pending & mask);
+    mock_psoc_vd_sticky_pending = (uint8)(mock_psoc_vd_sticky_pending & (uint8)~mask);
+    return hit;
 }
