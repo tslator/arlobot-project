@@ -28,7 +28,7 @@ from arlobot.console import ConsoleSession
 from arlobot.gen import codec
 from arlobot.link import LinkLost
 from arlobot.tui.app import ConsoleApp
-from arlobot.tui.repl import ReplPane
+from arlobot.tui.repl import ReplInput, ReplPane
 from arlobot.tui.status import StatusPane
 from arlobot.tui.teleop import (
     HELD_DEADLINE_S,
@@ -488,6 +488,80 @@ async def _teleop_press_repaints_status_without_a_status_frame():
 
 def test_teleop_press_repaints_status_without_a_status_frame():
     asyncio.run(_teleop_press_repaints_status_without_a_status_frame())
+
+
+# -- focus traps (arrows must reach teleop whatever has focus) -----------------
+#
+# Both focusable panes swallow arrows before any app binding is consulted:
+# ReplInput binds up/down to history (Input binds left/right to the
+# cursor), and RichLog inherits ScrollView's four-way scroll bindings as
+# soon as it is clicked. The drive-on claim of priority arrow bindings
+# (ConsoleApp._watch_drive_active) must beat both; drive-off must not.
+
+
+async def _arrows_drive_while_command_line_focused():
+    setup = TeleopSetup()
+    async with setup.app.run_test() as pilot:
+        await arm_and_drive(setup, pilot)
+        setup.app.query_one(ReplInput).focus()
+        await pilot.pause()
+        await pilot.press("up")
+        assert "up" in setup.app._teleop.held
+        vels = cmd_vels(setup.transport)
+        assert vels and vels[-1].v_m_s == pytest.approx(0.05)
+
+
+def test_arrows_drive_while_command_line_focused():
+    asyncio.run(_arrows_drive_while_command_line_focused())
+
+
+async def _arrows_drive_while_console_log_focused():
+    setup = TeleopSetup()
+    async with setup.app.run_test() as pilot:
+        await arm_and_drive(setup, pilot)
+        setup.app.query_one("#console-log").focus()
+        await pilot.pause()
+        await pilot.press("left")
+        assert "left" in setup.app._teleop.held
+        vels = cmd_vels(setup.transport)
+        assert vels and vels[-1].w_rad_s == pytest.approx(0.3)
+
+
+def test_arrows_drive_while_console_log_focused():
+    asyncio.run(_arrows_drive_while_console_log_focused())
+
+
+async def _arrows_return_to_input_history_when_drive_off():
+    """Drive-off releases the claim: the input keeps up/down history."""
+    setup = TeleopSetup()
+    async with setup.app.run_test() as pilot:
+        await connected(setup, pilot)
+        inp = setup.app.query_one(ReplInput)
+        inp.focus()
+        inp.push_history("status")
+        await pilot.pause()
+        await pilot.press("up")
+        assert setup.app._teleop.held == ()
+        assert inp.value == "status"
+
+
+def test_arrows_return_to_input_history_when_drive_off():
+    asyncio.run(_arrows_return_to_input_history_when_drive_off())
+
+
+async def _escape_blurs_the_console_log():
+    """Esc releases any focus, not just the command line (log-scroll trap)."""
+    setup = TeleopSetup()
+    async with setup.app.run_test() as pilot:
+        await connected(setup, pilot)
+        setup.app.query_one("#console-log").focus()
+        await pilot.pause()
+        await pilot.press("escape")
+        assert setup.app.focused is None
+
+
+def test_escape_blurs_the_console_log():
+    asyncio.run(_escape_blurs_the_console_log())
 
 
 # -- snapshot --------------------------------------------------------------------

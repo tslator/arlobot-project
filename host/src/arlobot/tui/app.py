@@ -19,9 +19,12 @@ The non-blocking command paths (``send_estop`` / ``send_cmd_vel`` /
 binding action is safe by the session's own contract.
 
 Focus model (tmux-style): ``Input`` swallows printable keys while focused
-(spike finding), so ``Esc`` blurs the input line and only then do the
-``d``/``g``/``r``/``t`` hotkeys and the teleop arrows reach the app
-bindings — see :mod:`arlobot.tui.keys`.
+(spike finding), so ``Esc`` blurs focus (input *or* console log) and only
+then do the ``d``/``g``/``r``/``t`` hotkeys reach the app bindings — see
+:mod:`arlobot.tui.keys`. The teleop arrows are the exception: while DRIVE
+is live they are claimed as app-level priority bindings and drive the
+robot whatever has focus (the input and the console log both otherwise
+eat them; see :meth:`ConsoleApp._watch_drive_active`).
 
 Teleop (a4u.7): ``d`` toggles DRIVE (requires ARM; auto ``SET_MODE pid``,
 back to IDLE on exit). Arrow keys feed the :class:`TeleopModel` held-key
@@ -51,7 +54,7 @@ from textual.binding import Binding
 from textual.containers import Horizontal, Vertical
 from textual.message import Message
 from textual.reactive import reactive
-from textual.widgets import Input, Static
+from textual.widgets import Static
 
 from arlobot.cli.main import (
     DEFAULT_CONNECT_TIMEOUT_S,
@@ -139,10 +142,9 @@ class ConsoleApp(App[None]):
         ("q", "quit", "quit"),
         ("escape", "leave_input", "leave input"),
         ("d", "toggle_drive", "drive"),
-        ("up", "teleop_key('up')", ""),
-        ("down", "teleop_key('down')", ""),
-        ("left", "teleop_key('left')", ""),
-        ("right", "teleop_key('right')", ""),
+        # The teleop arrow bindings are claimed dynamically while DRIVE is
+        # live (see _watch_drive_active): static app bindings lose to the
+        # focused widget, and both focusable panes swallow arrows.
         ("1", "select_preset('1')", "preset 1"),
         ("2", "select_preset('2')", "preset 2"),
         ("3", "select_preset('3')", "preset 3"),
@@ -454,9 +456,12 @@ class ConsoleApp(App[None]):
         self._start_connect()
 
     def action_leave_input(self) -> None:
-        """Esc: blur the input so printable hotkeys reach the bindings."""
-        if isinstance(self.focused, Input):
-            self.set_focus(None)
+        """Esc: blur whatever holds focus so printable hotkeys reach bindings.
+
+        Not just the command line: clicking the console log focuses it, and
+        it scrolls on the arrows, so Esc must be able to release that too.
+        """
+        self.set_focus(None)
 
     def action_estop(self) -> None:
         """Ctrl-E: emergency stop, out-of-band ahead of the command queue.
@@ -550,6 +555,32 @@ class ConsoleApp(App[None]):
             self._teleop_tick_interval, self._teleop_tick
         )
         self._log("DRIVE on (SET_MODE pid) — arrows drive, d exits")
+
+    def _watch_drive_active(self, active: bool) -> None:
+        """Claim or release the arrow keys as the drive stream starts/stops.
+
+        While DRIVE is live the arrows are the control stick and must
+        reach :meth:`action_teleop_key` whatever has focus. Both focus
+        panes otherwise eat them before any app binding is consulted:
+        the command line binds up/down to history and left/right to
+        cursor motion, and the console log (RichLog) inherits
+        ScrollView's four-way scroll bindings the moment it is clicked.
+        Textual has no conditional bindings, so the claim is added on
+        drive-on and dropped on drive-off via the reactive watcher (all
+        drive-off paths — toggle, ESTOP, link loss — flip the reactive).
+
+        Priority bindings are checked from the App down *before* the
+        key is forwarded to the focus, so this beats every widget; the
+        arrows are deliberately not claimed while DRIVE is off, so the
+        input keeps its history and cursor editing.
+        """
+        for key in ("up", "down", "left", "right"):
+            if active:
+                self._bindings.bind(
+                    key, f"teleop_key({key!r})", show=False, priority=True
+                )
+            else:
+                self._bindings.key_to_bindings.pop(key, None)
 
     def action_teleop_key(self, key: str) -> None:
         """Arrow binding: refresh the held-set stamp, send immediately."""
