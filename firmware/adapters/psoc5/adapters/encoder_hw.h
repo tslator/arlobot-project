@@ -9,7 +9,7 @@
  * This header carries the boot-table entry (so psoc_main.c, the
  * composition root, can sequence it without pulling in the generated
  * QuadDec/clock APIs itself) and the INVALID_IN diagnostic counters that
- * each generated decode ISR increments from its `#START ..._ISR_START`
+ * each generated decode ISR increments from its `#START ..._ISR_END`
  * user-code marker (docs/design/psoc5-adapter-mapping.md §10.5 rule 2).
  */
 #ifndef ARLO_PSOC5_ENCODER_HW_H
@@ -37,7 +37,7 @@ void encoder_hw_boot(void);
 extern volatile uint32_t encoder_hw_invalid_in_left;
 extern volatile uint32_t encoder_hw_invalid_in_right;
 
-/* Decode-ISR hook: called from the `#START ..._ISR_START` user-code
+/* Decode-ISR hook: called from the `#START ..._ISR_END` user-code
  * marker of Left/Right_QuadDec_INT.c with the status byte the generated
  * ISR already latched from the clear-on-read status register. Tests the
  * INVALID_IN bit and bumps the matching counter above. ISR-safe (no

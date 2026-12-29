@@ -10,7 +10,7 @@
  * zeroes only the selected wheel; boot order (Encoder_Clock_Start
  * exactly once before both QuadDec_Start calls, then both INVALID_IN
  * masks); the ISR-marker INVALID_IN counter (encoder_hw_isr_note, the
- * code the generated ..._ISR_START markers call) increments only when
+ * code the generated ..._ISR_END markers call) increments only when
  * the injected ISR status carries the INVALID_IN bit.
  */
 #include "encoder.h"
@@ -111,7 +111,7 @@ static void test_clear_right_only(void) {
 
 /* --- INVALID_IN ISR-marker counter ----------------------------------------- */
 
-/* The generated ..._ISR_START markers call encoder_hw_isr_note with the
+/* The generated ..._ISR_END markers call encoder_hw_isr_note with the
  * status byte the ISR latched from the clear-on-read register. Only a
  * status carrying INVALID_IN (bit 3) increments the matching wheel's
  * counter; overflow-only, underflow-only, and zero statuses do not, and
