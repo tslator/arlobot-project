@@ -25,11 +25,17 @@ from textual.widgets import Static
 from arlobot.console import TelemetrySnapshot, TelemetryStore
 from arlobot.gen import codec
 
-from .teleop import TeleopReadout
+from .teleop import PRESETS, TeleopReadout
 
 # Block glyphs for the sparklines, bottom to top.
 _SPARK_BLOCKS = "▁▂▃▄▅▆▇█"
 _SPARK_MID = _SPARK_BLOCKS[len(_SPARK_BLOCKS) // 2]
+
+# Fixed sparkline axes: the fastest preset magnitudes, so a steady drive
+# speed draws a steady off-centre bar instead of a flat mid line.
+# Faster-than-preset values clip at the ends (live-teleop feedback).
+_V_FULL_SCALE = max(abs(p.v_m_s) for p in PRESETS.values())
+_W_FULL_SCALE = max(abs(p.w_rad_s) for p in PRESETS.values())
 
 
 def mode_name(mode: int) -> str:
@@ -40,20 +46,41 @@ def mode_name(mode: int) -> str:
         return f"mode {mode}"
 
 
-def sparkline(values: Iterable[float], width: int = 24) -> str:
+def sparkline(
+    values: Iterable[float], width: int = 24, *, full_scale: float | None = None
+) -> str:
     """Render the last ``width`` values as a one-line block sparkline.
 
-    Values are normalized to the window's own min/max; a flat (or empty)
-    window renders as the mid glyph so the line never disappears.
+    With ``full_scale`` the axis is fixed and centred on zero: the window
+    maps [-full_scale, +full_scale] onto the glyph range, so the middle
+    glyph always means zero, positive values rise above it, negative
+    values fall below, and out-of-range values clip at the ends. This is
+    what makes a *steady* value readable (live-teleop feedback: a flat
+    autoscaled window draws as a flat middle line for 0 and -0.3 alike).
+
+    Without it, values are normalized to the window's own min/max; a
+    flat (or empty) window renders as the mid glyph so the line never
+    disappears.
     """
     window = list(values)[-width:]
     if not window:
         return ""
+    top = len(_SPARK_BLOCKS) - 1
+    if full_scale is not None and full_scale > 0.0:
+        span = 2.0 * full_scale
+        return "".join(
+            _SPARK_BLOCKS[
+                int(
+                    (min(max(v, -full_scale), full_scale) + full_scale) / span * top
+                    + 0.5
+                )
+            ]
+            for v in window
+        )
     lo, hi = min(window), max(window)
     span = hi - lo
     if span <= 0.0:
         return _SPARK_MID * len(window)
-    top = len(_SPARK_BLOCKS) - 1
     return "".join(_SPARK_BLOCKS[int((v - lo) / span * top + 0.5)] for v in window)
 
 
@@ -113,8 +140,14 @@ class StatusPane(Static):
             lines += ["v  —", "w  —", "up —  pkt —  resync —"]
         else:
             lines += [
-                f"v {sparkline(self._v)} {status.v_meas:+.2f} m/s",
-                f"w {sparkline(self._w)} {status.w_meas:+.2f} rad/s",
+                (
+                    f"v {sparkline(self._v, full_scale=_V_FULL_SCALE)} "
+                    f"{status.v_meas:+.2f} m/s"
+                ),
+                (
+                    f"w {sparkline(self._w, full_scale=_W_FULL_SCALE)} "
+                    f"{status.w_meas:+.2f} rad/s"
+                ),
                 (
                     f"up {_fmt_uptime(status.uptime_ms)}  "
                     f"pkt {status.packet_number}  resync {status.resync_count}"

@@ -58,3 +58,22 @@ def test_sparkline_flat_and_empty():
 
 def test_sparkline_truncates_to_width():
     assert len(sparkline(range(100), width=10)) == 10
+
+
+def test_sparkline_full_scale_is_zero_centred():
+    """Fixed ±S axis: zero is the mid glyph, sign moves off centre."""
+    mid = "▅"
+    assert sparkline([0.0, 0.0], full_scale=1.0) == mid * 2
+    line = sparkline([-1.0, -0.5, 0.0, 0.5, 1.0], full_scale=1.0)
+    assert line[0] == "▁"  # -S → bottom
+    assert line[-1] == "█"  # +S → top
+    assert line.index(mid) == 2  # 0 → middle
+    # A steady value is a steady off-centre bar, not a flat mid line.
+    steady = sparkline([0.3] * 5, full_scale=1.0)
+    assert steady == steady[0] * 5
+    assert steady[0] != mid
+
+
+def test_sparkline_full_scale_clips_outliers():
+    line = sparkline([-5.0, 5.0], full_scale=1.0)
+    assert line == "▁█"

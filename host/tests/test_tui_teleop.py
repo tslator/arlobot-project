@@ -31,6 +31,7 @@ from arlobot.tui.app import ConsoleApp
 from arlobot.tui.repl import ReplInput, ReplPane
 from arlobot.tui.status import StatusPane
 from arlobot.tui.teleop import (
+    FIRST_REPEAT_GRACE_S,
     HELD_DEADLINE_S,
     PRESETS,
     ZERO,
@@ -87,11 +88,36 @@ class TestTeleopModel:
         clock = FakeClock()
         model = self.model(clock)
         model.press("up")
+        model.press("up")  # first repeat confirms the hold → tight deadline
         clock.advance(HELD_DEADLINE_S - 0.1)
         assert model.expire() == []  # still held within the deadline
         clock.advance(0.2)  # now past 0.4 s without a repeat event
         assert model.expire() == ["up"]
         assert model.command() == ZERO
+
+    def test_first_repeat_grace_survives_the_auto_repeat_delay(self) -> None:
+        """A fresh press must not expire before desktop auto-repeat starts.
+
+        Desktops wait ~0.5–0.66 s after the first press before repeating;
+        a flat 0.4 s deadline made every held arrow stutter off then on.
+        """
+        clock = FakeClock()
+        model = self.model(clock)
+        model.press("up")
+        clock.advance(HELD_DEADLINE_S + 0.1)  # past the tight deadline…
+        assert model.expire() == []  # …but inside the first-repeat grace
+        clock.advance(FIRST_REPEAT_GRACE_S - HELD_DEADLINE_S - 0.1 + 0.01)
+        assert model.expire() == ["up"]  # a bare tap stops after the grace
+        assert model.command() == ZERO
+
+    def test_repeat_inside_grace_tightens_the_deadline(self) -> None:
+        clock = FakeClock()
+        model = self.model(clock)
+        model.press("up")
+        clock.advance(0.5)  # typical auto-repeat delay
+        model.press("up")  # repeat confirms the hold
+        clock.advance(HELD_DEADLINE_S + 0.01)
+        assert model.expire() == ["up"]
 
     def test_repeat_event_refreshes_the_deadline(self) -> None:
         clock = FakeClock()
@@ -231,7 +257,9 @@ async def _held_key_sends_preset_then_zero_on_expiry():
         assert len(vels) == 1
         assert (vels[0].v_m_s, vels[0].w_rad_s) == pytest.approx((0.05, 0.0))
 
-        setup.clock.advance(HELD_DEADLINE_S + 0.01)
+        # Bare tap (no repeat): drives through the first-repeat grace,
+        # then the expiry tick sends the explicit zero.
+        setup.clock.advance(FIRST_REPEAT_GRACE_S + 0.01)
         setup.app._teleop_tick()  # release detection: deadline passed
         # The zero rides the latest-value slot: wait for the reader to flush.
         await wait_for(
@@ -480,7 +508,7 @@ async def _teleop_press_repaints_status_without_a_status_frame():
         assert "held up" in text
         assert "v +0.05→" in text  # command readout, not just the key
 
-        setup.clock.advance(HELD_DEADLINE_S + 0.01)
+        setup.clock.advance(FIRST_REPEAT_GRACE_S + 0.01)
         setup.app._teleop_tick()  # expiry repaints too (held → —, v → 0)
         assert "held —" in plain(pane)
         assert "v +0.00→" in plain(pane)
