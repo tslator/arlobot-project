@@ -72,6 +72,7 @@ static uint16_t s_tx_head;
 static uint16_t s_tx_tail;
 static volatile uint32_t s_rx_drops; /* RX ring-full packet drops */
 static bool s_cdc_ready;             /* CDC_Init has run for this config */
+static bool s_tx_stalled;            /* last flush hit the cap: host not consuming IN */
 
 uint32_t link_usbuart_rx_drop_count(void) {
     return s_rx_drops;
@@ -184,6 +185,7 @@ link_usbuart_event_t link_usbuart_service(void) {
              * init the CDC layer, go ready. */
             rx_reset();
             tx_reset();
+            s_tx_stalled = false; /* fresh session: host is present */
             (void)USBUART_CDC_Init();
             s_cdc_ready = true;
             return LINK_USBUART_UP;
@@ -231,7 +233,7 @@ bool link_write_all(const uint8_t *data, uint16_t len) {
 
 /* Flush: run the TX pump until the ring is empty, bounded by a 50 ms
  * wall-clock cap; on cap expiry the backlog is DISCARDED (decision (c):
- * undelivered bytes are lost, never re-queued). Two rules keep the
+ * undelivered bytes are lost, never re-queued). Three rules keep the
  * superloop's tick cadence intact (safety §4 loop_overrun):
  *  - An EMPTY ring returns immediately — never wait on CDCIsReady() with
  *    nothing to send. A host that stopped polling IN (serial port closed
@@ -242,12 +244,29 @@ bool link_write_all(const uint8_t *data, uint16_t len) {
  *  - The cap break must DROP the ring, not just exit: leaving the bytes
  *    made every following flush spin the full cap again (permanent 50 ms
  *    iterations). One bounded stall, one drop, then fast iterations.
+ *  - The drop is STICKY (s_tx_stalled). The core refills the TX ring with
+ *    telemetry every tick, so a single drop is not enough: the very next
+ *    flush sees a non-empty ring and would spin the full 50 ms cap again,
+ *    re-stalling every iteration → loop_overrun (bench: LOOP_OVERRUN still
+ *    latched ~350 ms after port-close even with the drop fix). Once the cap
+ *    is hit, later flushes drop the incoming backlog FAST (no cap spin)
+ *    until CDCIsReady() shows the host has resumed polling IN, which clears
+ *    the flag and restores the bounded drain. A host that just sent a
+ *    command is by definition polling IN, so the C21 flush-then-reset ACK
+ *    still gets its full bounded drain.
  * 50 ms ≪ the 200 ms WDT window, so no feed is needed inside (safety §3
  * C21 flush-then-reset primitive). Wrap-safe two's-complement delta per
  * ports/time.h. */
 void link_flush(void) {
-    if (!s_cdc_ready) {
-        return; /* nothing in flight: TX ring is empty while down */
+    if (!s_cdc_ready || tx_count() == 0u) {
+        return; /* nothing in flight: down, or empty ring — never wait */
+    }
+    if (s_tx_stalled) {
+        if (USBUART_CDCIsReady() == 0u) {
+            tx_reset(); /* host still gone: drop the refill fast, no cap spin */
+            return;
+        }
+        s_tx_stalled = false; /* host resumed polling IN: bounded drain again */
     }
     uint32_t start = time_ms();
     while (tx_count() > 0u) {
@@ -256,7 +275,8 @@ void link_flush(void) {
             break; /* delivered: done (no CDCIsReady() wait — see above) */
         }
         if ((uint32_t)(time_ms() - start) >= LINK_FLUSH_CAP_MS) {
-            tx_reset(); /* host gone mid-drain: backlog lost (decision (c)) */
+            tx_reset();          /* host gone mid-drain: backlog lost (decision (c)) */
+            s_tx_stalled = true; /* sticky: later flushes drop the refill fast */
             break;
         }
     }

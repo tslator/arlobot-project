@@ -528,3 +528,28 @@ observation, deviations.
   `arlo_wdt_enabled=0` and survives single-stepping; standalone
   superloop stall produces a WDT reset whose next boot latches fault
   code 2; supply droop below ≈2.95 V sets the LVD latch.
+- 2026-12-29, `arlobot-j8og` reflash re-run — **the previous entry's
+  diagnosis was wrong**. The maintainer reflashed with firmware
+  containing `9384f25`; board re-enumerated as `/dev/ttyACM1`. `gate`
+  ALL PASS on the fresh boot (`active=0 latched=0` at `t=323603ms`,
+  553/553 CRC-OK, flags OR=0x0000, resync_max=0), but the port-close
+  check **still FAILED**: `fault` re-query after ≥10 s closed showed
+  `latched=0x0001[LOOP_OVERRUN(1)] ev=1 near=0 t=370110ms`. The fix
+  was flashed and is still insufficient: the core refills the TX ring
+  with telemetry every tick, so after one cap drop the very next
+  `link_flush` sees a non-empty ring and spins the full 50 ms cap
+  again — every iteration stalls ~50 ms → five >20 ms tick gaps →
+  `loop_overrun` latches ≈350 ms after every port-close. The
+  empty-ring early return only covered the idle case. Fix (this
+  commit): the cap-expiry drop is now STICKY (`s_tx_stalled`) in
+  `link_flush` — while the host is not polling IN, later flushes drop
+  the incoming backlog fast (zero stall) until `CDCIsReady()` shows
+  the host returned, which clears the flag and restores the bounded
+  drain (C21 flush-then-reset unaffected: a host that just sent a
+  command is polling). Config-UP edge clears the flag. Tests: new
+  `test_flush_refill_after_cap_drops_fast` (regression: fails against
+  the pre-sticky code — second flush must advance the clock by zero)
+  and `test_flush_sticky_clears_when_host_returns`. `make quick`
+  PASS (24/24 ctest, 319/319 pytest, format clean). Action: reflash
+  with this fix, protocol RESET to clear the latch, re-run `gate` +
+  the ≥10 s port-close `fault` re-query; expect `active=0 latched=0`.

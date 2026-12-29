@@ -8,7 +8,9 @@
  * multi-packet, ring-full drop with the endpoint still drained, TX ≤ 64 B
  * chunking and stall behavior, link_write_all all-or-nothing, link_flush
  * completion vs the 50 ms cap with backlog drop (steppable clock — no
- * wall-clock sleeps) and the empty-ring no-wait rule, RX
+ * wall-clock sleeps), the empty-ring no-wait rule, and the sticky
+ * post-cap fast drop that keeps tick cadence while the core keeps
+ * refilling the ring, RX
  * survival across link_down, TX discard across edges, no ZLP, and GetChar
  * never called. This is L2 evidence only: it proves adapter logic against
  * mocks, never silicon behavior (L3/F4 not discharged here).
@@ -366,6 +368,57 @@ static void test_flush_idle_empty_ring_never_waits_on_cdc(void) {
     TEST_ASSERT_EQUAL_UINT(0u, s_now);                /* frozen clock untouched */
 }
 
+/* Regression (bench LOOP_OVERRUN after reflash with 9384f25, bead
+ * arlobot-j8og): the core refills the TX ring with telemetry every tick,
+ * so one cap drop is not enough — the very next flush sees a non-empty
+ * ring and (pre-fix) spun the full 50 ms cap again, re-stalling every
+ * iteration → five >20 ms tick gaps → loop_overrun latched ~350 ms after
+ * every port-close. With the sticky flag the refill is dropped FAST while
+ * IN stays not-ready: the clock must not advance by the cap again. */
+static void test_flush_refill_after_cap_drops_fast(void) {
+    uint8_t tx[100];
+    fill_pattern(tx, sizeof tx);
+    s_step = 1u; /* 1 ms per time_ms() call: the cap is reachable */
+    TEST_ASSERT_TRUE(link_write_all(tx, sizeof tx));
+    link_flush(); /* first stall: bounded by the cap */
+    TEST_ASSERT_TRUE(s_now >= 50u);
+    uint32_t after_first = s_now;
+    /* Telemetry refills the ring; the host is still gone (IN not ready). */
+    TEST_ASSERT_TRUE(link_write_all(tx, sizeof tx));
+    mock_usbuart_clear_log();
+    link_flush(); /* must NOT spin the cap again: sticky fast drop */
+    TEST_ASSERT_EQUAL_UINT(0u, s_now - after_first); /* zero clock advance */
+    TEST_ASSERT_EQUAL_UINT(0u, count_event(MOCK_USB_PUT_DATA));
+    /* The refill was dropped, not queued: when the host returns the
+     * stale bytes never reach the wire (decision (c)). */
+    s_step = 0u;
+    mock_usbuart_set_in_ready(1);
+    mock_usbuart_set_auto_consume(1);
+    link_usbuart_service();
+    TEST_ASSERT_EQUAL_UINT(0u, mock_usbuart_tx_wire_len);
+}
+
+/* The sticky drop self-clears once the host resumes polling IN: a fresh
+ * flush then delivers normally (bounded drain restored), so C21
+ * flush-then-reset and all post-return traffic still work. */
+static void test_flush_sticky_clears_when_host_returns(void) {
+    uint8_t tx[100];
+    fill_pattern(tx, sizeof tx);
+    s_step = 1u;
+    TEST_ASSERT_TRUE(link_write_all(tx, sizeof tx));
+    link_flush(); /* cap expiry: sticky stall */
+    s_step = 0u;
+    /* Host returns and polls IN: the next flush drains for real. */
+    mock_usbuart_set_in_ready(1);
+    mock_usbuart_set_auto_consume(1);
+    mock_usbuart_clear_log();
+    TEST_ASSERT_TRUE(link_write_all(tx, sizeof tx));
+    link_flush();
+    static const int expected[] = {64, 36};
+    assert_putdata_chunks(expected, 2);
+    TEST_ASSERT_EQUAL_UINT(100u, mock_usbuart_tx_wire_len);
+}
+
 /* The cap must use wrap-safe two's-complement deltas: start the clock 4 ms
  * before the u32 wrap and prove the full 50 ms budget is used (a naive
  * now-vs-then comparison would exit early or spin). */
@@ -443,6 +496,8 @@ int main(void) {
     RUN_TEST(test_flush_completes_on_consumption);
     RUN_TEST(test_flush_returns_at_cap_when_host_gone);
     RUN_TEST(test_flush_idle_empty_ring_never_waits_on_cdc);
+    RUN_TEST(test_flush_refill_after_cap_drops_fast);
+    RUN_TEST(test_flush_sticky_clears_when_host_returns);
     RUN_TEST(test_flush_cap_wrap_safe);
     RUN_TEST(test_flush_noop_when_down);
     RUN_TEST(test_no_zlp_on_exact_multiple);
