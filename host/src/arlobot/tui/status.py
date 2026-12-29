@@ -30,6 +30,10 @@ from .teleop import PRESETS, TeleopReadout
 # Block glyphs for the sparklines, bottom to top.
 _SPARK_BLOCKS = "▁▂▃▄▅▆▇█"
 _SPARK_MID = _SPARK_BLOCKS[len(_SPARK_BLOCKS) // 2]
+#: Near-zero samples in full-scale mode render as this instead of the mid
+#: block: a run of mid blocks reads as one solid filled bar, which looks
+#: like a broken graph when the robot is parked (live-teleop feedback).
+_SPARK_ZERO = "·"
 
 # Fixed sparkline axes: the fastest preset magnitudes, so a steady drive
 # speed draws a steady off-centre bar instead of a flat mid line.
@@ -47,7 +51,11 @@ def mode_name(mode: int) -> str:
 
 
 def sparkline(
-    values: Iterable[float], width: int = 24, *, full_scale: float | None = None
+    values: Iterable[float],
+    width: int = 24,
+    *,
+    full_scale: float | None = None,
+    deadband: float | None = None,
 ) -> str:
     """Render the last ``width`` values as a one-line block sparkline.
 
@@ -57,6 +65,11 @@ def sparkline(
     values fall below, and out-of-range values clip at the ends. This is
     what makes a *steady* value readable (live-teleop feedback: a flat
     autoscaled window draws as a flat middle line for 0 and -0.3 alike).
+    Samples within ``deadband`` of zero render as a dot instead of the
+    mid block: a solid run of mid blocks reads as a filled bar and looks
+    like a broken graph when the robot is parked. ``deadband`` defaults
+    to 1% of ``full_scale`` (v: ±0.002 m/s, w: ±0.01 rad/s — parked
+    noise, well under the slowest preset).
 
     Without it, values are normalized to the window's own min/max; a
     flat (or empty) window renders as the mid glyph so the line never
@@ -68,15 +81,15 @@ def sparkline(
     top = len(_SPARK_BLOCKS) - 1
     if full_scale is not None and full_scale > 0.0:
         span = 2.0 * full_scale
-        return "".join(
-            _SPARK_BLOCKS[
-                int(
-                    (min(max(v, -full_scale), full_scale) + full_scale) / span * top
-                    + 0.5
-                )
-            ]
-            for v in window
-        )
+        band = deadband if deadband is not None else 0.01 * full_scale
+
+        def glyph(v: float) -> str:
+            if abs(v) < band:
+                return _SPARK_ZERO
+            clipped = min(max(v, -full_scale), full_scale)
+            return _SPARK_BLOCKS[int((clipped + full_scale) / span * top + 0.5)]
+
+        return "".join(glyph(v) for v in window)
     lo, hi = min(window), max(window)
     span = hi - lo
     if span <= 0.0:

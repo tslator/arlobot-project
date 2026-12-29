@@ -61,17 +61,30 @@ def test_sparkline_truncates_to_width():
 
 
 def test_sparkline_full_scale_is_zero_centred():
-    """Fixed ±S axis: zero is the mid glyph, sign moves off centre."""
-    mid = "▅"
-    assert sparkline([0.0, 0.0], full_scale=1.0) == mid * 2
+    """Fixed ±S axis: zero is a dot, sign moves off centre."""
+    zero = "·"
+    assert sparkline([0.0, 0.0], full_scale=1.0) == zero * 2
     line = sparkline([-1.0, -0.5, 0.0, 0.5, 1.0], full_scale=1.0)
     assert line[0] == "▁"  # -S → bottom
     assert line[-1] == "█"  # +S → top
-    assert line.index(mid) == 2  # 0 → middle
+    assert line[2] == zero  # 0 → dot
     # A steady value is a steady off-centre bar, not a flat mid line.
     steady = sparkline([0.3] * 5, full_scale=1.0)
     assert steady == steady[0] * 5
-    assert steady[0] != mid
+    assert steady[0] not in "·▅"
+
+
+def test_sparkline_full_scale_deadband():
+    """Near-zero samples (parked noise floor) render as dots, not bars."""
+    dot = "·"
+    # Default deadband is 1% of full_scale.
+    assert sparkline([0.005, -0.005], full_scale=1.0) == dot * 2
+    assert sparkline([0.02], full_scale=1.0) != dot  # outside the band
+    # Explicit deadband overrides the default.
+    assert sparkline([0.2], full_scale=1.0, deadband=0.3) == dot
+    assert sparkline([0.4], full_scale=1.0, deadband=0.3) != dot
+    # deadband=0 keeps the mid block for exact zero.
+    assert sparkline([0.0], full_scale=1.0, deadband=0.0) == "▅"
 
 
 def test_sparkline_full_scale_clips_outliers():
