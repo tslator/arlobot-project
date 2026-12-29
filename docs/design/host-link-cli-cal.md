@@ -96,7 +96,15 @@ an abort cannot race a concurrent writer.
   (step-response FOPDT fit → ZN PI proposal; `apply` is two-gated —
   reviewed `proposal.json` + `--confirm` — refuses out-of-bounds proposals
   before touching the link, and `--rollback` restores the capture's config
-  snapshot). Exit-code conventions follow cal §9 across the CLI.
+  snapshot). Exit-code conventions follow cal §9 across the CLI, plus
+  `6 = validation fail` for the X2 verbs.
+- **`arlo validate run|report`** (X2) — six fixed motion profiles (straight
+  fwd/bwd, rotate cw/ccw, one-wheel cps sweep) whose measured metrics are
+  gated against a committed sim-derived baseline
+  (`host/src/arlobot/validate/baseline/`). `run` requires PID mode, clamps
+  every command to `lim.v_max`/`lim.w_max`, refreshes `CMD_VEL` at more than
+  twice the `tmo.cmd_s` rate, and clears odometry per profile. `report` is
+  offline.
 - **Calibration run artifacts** — one JSONL per run (audit trail, per-point
   records, gate verdicts, final table, readback + spin results; cal §9) and
   the frozen exit-code table (0/1/2/3/4/5).
@@ -105,6 +113,10 @@ an abort cannot race a concurrent writer.
   then raw SAMPLE records), `proposal.json` (the sole input to `apply` —
   apply never re-fits, so what was reviewed is what is written), and
   `apply.json` (proposal/rollback audit). `report` is fully offline.
+- **Validation run artifacts** (X2) — one run dir per run: `NN-<profile>.jsonl`
+  (header = plan + config snapshot, then every STATUS/ODOM/SAMPLE frame) and
+  `summary.json` (per-metric measured/threshold/verdict plus the overall
+  verdict), which `report` re-renders offline.
 - **Session hygiene guarantees** callers can rely on: every exit path leaves
   the board IDLE and restores config the tool raised (cal §4 session rules);
   no tool ever sends `CFG_SAVE` implicitly [E53].

@@ -51,6 +51,8 @@
 # containers share the host loopback. Run `make build` first.
 #   sim                 foreground simulator on 127.0.0.1:5760 (Ctrl+C stops)
 #   tui                 arlo-tui against `make sim` (separate terminal)
+#   validate            one-command sim validation (bootstraps + builds its
+#                       container, runs `arlo validate run [PROFILE]`)
 #
 # Environment: ARLBOT_BUILD_DIR (default build-tools — the container's CMake
 # tree, separate from any host tree per ADR-0027 decision 2), plus the
@@ -76,7 +78,7 @@ if [ -z "$cli" ]; then
 fi
 
 usage() {
-  printf 'usage: tools/make.sh [ci|build|test|test-ctest|test-pytest|test-unit|test-integration|test-system|test-area <AREA>|test-changed|quick|test-times|valgrind|plt-scan|sanitize|tsan|codegen|sim|sim-smoke|cal|format|docs|build-clean|toolchain-manifest|image|bridge|shell|tui]\n'
+  printf 'usage: tools/make.sh [ci|build|test|test-ctest|test-pytest|test-unit|test-integration|test-system|test-area <AREA>|test-changed|quick|test-times|valgrind|plt-scan|sanitize|tsan|codegen|sim|sim-smoke|cal|validate|format|docs|build-clean|toolchain-manifest|image|bridge|shell|tui]\n'
   printf 'All gate commands run inside the tools container via tools/run.sh.\n'
 }
 
@@ -152,7 +154,7 @@ cmd=${1:-ci}
 # does not forward ARLBOT_SANITIZE_BUILD_DIR / ARLBOT_TSAN_BUILD_DIR into the
 # container).
 case "$cmd" in
-  ci|container-ci|build|test|valgrind|plt-scan|sim-smoke|cal|test-ctest|test-pytest|test-unit|test-integration|test-system|test-area|test-changed|quick|test-times)
+  ci|container-ci|build|test|valgrind|plt-scan|sim-smoke|cal|validate|test-ctest|test-pytest|test-unit|test-integration|test-system|test-area|test-changed|quick|test-times)
     guard_stale_cache "$ARLBOT_BUILD_DIR" ;;
   sanitize)
     guard_stale_cache "${ARLBOT_BUILD_DIR}-sanitize" ;;
@@ -217,6 +219,15 @@ case "$cmd" in
       build-tools/arlobot_sim --tcp 127.0.0.1:5760 --nvm-file /tmp/arlo-nvm.bin ;;
   tui)
     exec env ARLBOT_NETWORK=host ./tools/run.sh .venv/bin/arlo-tui --port 5760 ;;
+  # One-command motion validation (X2, bead arlobot-5b5.2.2): bootstrap +
+  # build + sim + `arlo validate run` inside a single container, so the
+  # operator never has to juggle container contexts. Extra args go to
+  # `arlo validate run` (e.g. make validate PROFILE=straight-fwd, or
+  # ./tools/make.sh validate straight-fwd --speed-scale 0.5).
+  validate)
+    exec ./tools/run.sh sh -c \
+      'sh tools/bootstrap.sh && ./tools/ci.sh build && sh tools/validate_sim.sh "$@"' \
+      validate "$@" ;;
   -h|--help|help)      usage ;;
   *) echo "ERROR: unknown command '$cmd'" >&2; usage >&2; exit 2 ;;
 esac

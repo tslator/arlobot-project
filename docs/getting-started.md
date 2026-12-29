@@ -55,6 +55,24 @@ All commands run inside the tools container (ADR-0027/0028). From a host
 terminal use `make`; from opencode-container (no make, docker via socket
 mode) use `./tools/make.sh` with the same word:
 
+**Execution-context convention.** Every command block in this guide states
+where it runs. **On the host** means your own terminal: `make`/`tools/run.sh`
+launch a tools container for each command. **Inside the tools container**
+means a `make shell` session — enter those lines only *after* the container
+prompt appears; lines typed while the container is still starting are lost.
+Each `make shell` or `tools/run.sh` call is its own `docker run` container
+with its own loopback, so a sim started in one plain container is unreachable
+from another: sim-and-client flows either run both sides in **one** container
+or set `ARLBOT_NETWORK=host` on both (`make sim`/`make tui` set it
+themselves; plain `make shell` does not).
+
+The repo's host-side `.venv/` directory is **not** a supported entry point.
+It may contain scripts generated in an agent sandbox whose shebangs point at
+paths that do not exist on your machine (`bad interpreter` errors), and the
+tools container never uses it — the container keeps its own `.venv` on a
+named volume. The only sanctioned entry points are `make` /
+`tools/make.sh` and `tools/run.sh`.
+
 ```bash
 make ci            # the ONLY authoritative gate (tools/ci.sh, fail-fast steps below)
 make test          # build + CTest (except sim smoke) + host and codegen tests
@@ -128,11 +146,18 @@ See [specs/repo-plan-v0.md §3.3](specs/repo-plan-v0.md).
 
 ## Running the sim (once M1 lands)
 
+The quick operator loop from the host is `make sim` (foreground sim on
+127.0.0.1:5760) and `make tui` (operator console, second terminal) — see the
+README. To drive the sim with the `arlo` CLI instead, run both sides inside
+**one** tools-container shell (`make shell`, enter the lines after the
+container prompt appears; `export PATH=$PWD/.venv/bin:$PATH` first):
+
 ```bash
-arlobot_sim --tcp 127.0.0.1:PORT --nvm-file PATH   # missing file → 0x00-filled; wrong size → refuses to start
+build-tools/arlobot_sim --tcp 127.0.0.1:PORT --nvm-file PATH &   # missing file → 0x00-filled; wrong size → refuses to start
 arlo hello --tcp 127.0.0.1:PORT                   # session open (flags follow the verb)
 arlo status --tcp 127.0.0.1:PORT                  # STATUS stream
 arlo mode pid --tcp 127.0.0.1:PORT && arlo cmd 0.1 0.0 --tcp 127.0.0.1:PORT
+kill %1
 ```
 
 The sim is a superloop twin: TCP link port, file-backed NVRAM twin (2048 B), first-order
@@ -141,7 +166,10 @@ plant with encoder quantization, watchdog thread with the same gating rule as PS
 ## PID tuning capture (M5 X1)
 
 `arlo tune` identifies each wheel's speed loop from a step response and proposes
-PI gains — no hardware needed, works against the sim:
+PI gains — no hardware needed, works against the sim. Run these **inside the
+tools container** against a sim in the same container (see
+"Running the sim" above for the loop; `--tcp` may be replaced with
+`--port` when the sim is on the default port):
 
 ```bash
 arlo tune capture --tcp 127.0.0.1:PORT        # step → SAMPLE stream → FOPDT fit → ZN PI proposal
@@ -159,6 +187,75 @@ Proposals outside the frozen `pid.*` bounds are refused with exit 4 before
 anything touches the link; `--confirm` is always required to write gains.
 Exit codes follow the cal conventions (0 ok, 3 link abort, 4 board
 rejection/proposal refusal, 5 usage/precondition).
+
+## Motion validation (M5 X2)
+
+`arlo validate` drives the robot through fixed motion profiles and checks what
+the board reported about itself against a committed sim-derived threshold
+baseline.
+
+**On the host — one command (recommended):**
+
+```bash
+make validate                        # all six profiles against a fresh sim
+make validate PROFILE=straight-fwd   # one profile
+```
+
+`make validate` does the whole loop inside a single tools container:
+bootstrap → build → start the sim on a free port → seed the calibration
+table once (the wheel-sweep profiles need a stored `CAL_TABLE`; the NVRAM
+twin at `/tmp/arlobot-validate-nvm.bin` is reused, so seeding is a one-time
+cost) → `arlo validate run` → shut the sim down. It propagates the CLI exit
+class (0 pass, 3 link abort, 4 board NACK, 5 precondition, 6 a metric missed
+its baseline gate), so it drops straight into scripts and gates. Run
+artifacts land in `build-tools/validate-runs/` (gitignored). Knobs:
+`FORCE_CAL=1` re-seeds calibration, `ARLBOT_VALIDATE_NVM` /
+`ARLBOT_VALIDATE_OUT` relocate the NVRAM twin and artifact root. Extra
+`arlo validate run` flags pass through the script directly:
+`./tools/make.sh validate straight-fwd --speed-scale 0.5`.
+
+**Inside the tools container** (`make shell`, enter the lines only after the
+container prompt appears) — the manual loop, useful when iterating without
+restarting a container per run:
+
+```bash
+make shell                                        # tools container shell; repo at /work
+export PATH=$PWD/.venv/bin:$PATH                  # arlo + arlobot_sim live here
+build-tools/arlobot_sim --tcp 127.0.0.1:5760 --nvm-file /tmp/arlo-nvm.bin &
+arlo cal capture --port 5760 --yes                # sweeps need a calibration table
+arlo validate run all --port 5760                 # all six profiles
+arlo validate run straight-fwd --port 5760        # one profile
+arlo validate report RUN_DIR                      # offline: re-render summary.json
+kill %1
+```
+
+To drive a sim started by `make sim` in another terminal instead, give the
+client container host networking too: `ARLBOT_NETWORK=host make shell`
+(`make sim`/`make tui` set this themselves; plain `make shell` does not).
+
+Profiles: `straight-fwd`/`straight-bwd` (0.2 m/s, tracking RMS + heading drift),
+`rotate-cw`/`rotate-ccw` (0.5 rad/s, tracking RMS + hold radius), and
+`wheel-sweep-left`/`wheel-sweep-right` (a seven-step cps staircase across one
+wheel's calibrated bounds, per-step RMS + a fixed stall gate). `--speed-scale`
+only scales commands down, and every command is clamped to `lim.v_max`/`lim.w_max`.
+
+Each run writes a run dir: `NN-<profile>.jsonl` (header with the plan and config
+snapshot, then every STATUS/ODOM/SAMPLE frame) and `summary.json`, which is what
+`report` renders. Metrics are measured in a steady window that skips the accel
+ramp plus the plant's settle, so a profile started from a still-coasting robot
+does not get charged the previous run's motion. Without a baseline the run is
+`MEASURED` (exit 0, no gates); `run` requires the committed baseline in
+`host/src/arlobot/validate/baseline/`, and `report` exits 6 if any metric FAILs.
+Regenerate the baseline after any change to the sim plant, PID defaults, or
+metric definitions. **On the host** (the command launches its own tools
+container; needs network access for the first bootstrap):
+
+```bash
+tools/run.sh sh -c 'sh tools/bootstrap.sh && .venv/bin/python tools/gen_validate_baseline.py'
+```
+
+Exit codes follow the cal conventions (0 ok, 3 link abort, 4 board rejection,
+5 usage/precondition, 6 validation fail).
 
 ## ROS2 bridge (M3)
 

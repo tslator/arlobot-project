@@ -38,8 +38,10 @@ mode, `OPENCODE_CONTAINER_CONTAINERS=socket`).
   drift is a hard gate error.
 
 * Nothing else. The container bootstraps its own pinned `.venv` (pytest,
-  ruff, black, clang-format, the `arlo` CLI) on a named volume — host `uv`
-  is only needed if you additionally want a host-side `.venv`.
+  ruff, black, clang-format, the `arlo` CLI) on a named volume. A host-side
+  `.venv` is **not** a supported entry point — the sanctioned entry points
+  are `make`/`tools/make.sh` and `tools/run.sh`, and a host `.venv` (if one
+  exists) can carry stale sandbox paths and fail with `bad interpreter`.
 
 ### 1. Build and test the sim (tools container)
 
@@ -107,11 +109,13 @@ the script fails at import with `ModuleNotFoundError: No module named
 networking because sim and client share that container's loopback. Build
 artifacts are under `build-tools/` and the `arlo` CLI lives in the
 container's `.venv` (seeded by any `make build`/`make ci` run, which
-bootstraps it on the named volume). Start the sim in the background, then
-drive it from the same shell — each verb opens its own HELLO-gated session:
+bootstraps it on the named volume). Start the shell first and wait for its
+`$` prompt — lines typed while the container is still starting are lost —
+then start the sim in the background and drive it from the same shell; each
+verb opens its own HELLO-gated session:
 
 ```bash
-make shell
+make shell                                  # wait for the container $ prompt, then:
 build-tools/arlobot_sim --tcp 127.0.0.1:5760 --nvm-file /tmp/arlo-nvm.bin &
 export PATH=$PWD/.venv/bin:$PATH
 arlo hello --port 5760                      # handshake; prints board identity
@@ -134,6 +138,14 @@ namespace (which is exactly why the two-terminal flow above sets
 `ARLBOT_NETWORK=host`), so a sim listening in one plain container is
 unreachable from another. The CI sim-smoke passes for the same reason in
 reverse — `tools/ci.sh` runs the sim and the client inside one container.
+
+**Motion validation — one command.** `make validate` (or
+`./tools/make.sh validate [PROFILE]`) runs the full X2 motion-validation
+profile set against the sim inside a single container — bootstrap, build,
+sim, calibration seeding, and `arlo validate run` — and propagates the
+validation exit code. See
+[getting-started.md](docs/getting-started.md#motion-validation-m5-x2) for
+the manual loop and knobs.
 
 ### 3. The gate
 

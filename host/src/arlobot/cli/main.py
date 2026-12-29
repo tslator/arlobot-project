@@ -12,7 +12,9 @@ Exit-code classes (cal §9, applied CLI-wide by design R4):
   reply (PONG/STATUS stream);
 * 4 MCU rejection — the board NACKed a command;
 * 5 usage/precondition — bad flags, connect failure, port busy, protocol
-  version mismatch.
+  version mismatch;
+* 6 validation failure — a ``validate`` run completed cleanly but at
+  least one profile missed its baseline threshold (X2, arlobot-5b5.2.2).
 """
 
 from __future__ import annotations
@@ -33,6 +35,7 @@ from arlobot.link import (
 
 from . import cal as cal_verb
 from . import tune as tune_verb
+from . import validate as validate_verb
 from . import verbs
 from .verbs import NackRejection, NoReply
 
@@ -40,6 +43,7 @@ EXIT_OK = 0
 EXIT_ABORT = 3
 EXIT_REJECTED = 4
 EXIT_PRECONDITION = 5
+EXIT_VALIDATION_FAIL = 6
 
 DEFAULT_CONNECT_TIMEOUT_S = 5.0
 
@@ -185,6 +189,31 @@ def build_parser() -> argparse.ArgumentParser:
         action="store_true",
         help="restore this capture's pre-capture snapshot instead of the proposal",
     )
+
+    p_val = sub.add_parser("validate", help="motion validation profiles (X2)")
+    val_sub = p_val.add_subparsers(dest="validate_command", required=True)
+    p_vrun = val_sub.add_parser(
+        "run", parents=[common], help="run motion-validation profiles"
+    )
+    p_vrun.add_argument(
+        "profile",
+        choices=("all", *validate_verb.PROFILE_NAMES),
+        help="one profile or the full set",
+    )
+    p_vrun.add_argument(
+        "--out", metavar="DIR", help="run dir (default validate-<board>-<utc>/)"
+    )
+    p_vrun.add_argument(
+        "--speed-scale",
+        type=float,
+        default=1.0,
+        metavar="F",
+        help="scale commands down only, F in (0,1] (default 1)",
+    )
+    p_vrep = val_sub.add_parser(
+        "report", help="print a run dir's summary table (offline, no link)"
+    )
+    p_vrep.add_argument("run_dir", metavar="RUN_DIR")
     return parser
 
 
@@ -253,6 +282,10 @@ def dispatch(args: argparse.Namespace, client: LinkClient) -> int:
                 rollback=args.rollback,
             )
         raise UsageError(f"unknown tune command {args.tune_command!r}")
+    if args.verb == "validate":
+        if args.validate_command == "run":
+            return validate_verb.run(client, args.profile, args.out, args.speed_scale)
+        raise UsageError(f"unknown validate command {args.validate_command!r}")
     raise UsageError(f"unknown verb {args.verb!r}")  # pragma: no cover
 
 
@@ -261,6 +294,8 @@ def main(argv: Sequence[str] | None = None) -> int:
     args = build_parser().parse_args(argv)
     if args.verb == "tune" and args.tune_command == "report":
         return tune_verb.report(args.run_dir)  # offline verb: no link
+    if args.verb == "validate" and args.validate_command == "report":
+        return validate_verb.report(args.run_dir)  # offline verb: no link
     try:
         host, port = resolve_endpoint(args)
     except UsageError as exc:

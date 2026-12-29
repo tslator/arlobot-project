@@ -5,7 +5,7 @@
 #
 # NOTE: recipe lines below must be indented with TABs, not spaces.
 
-.PHONY: ci container-ci build test test-ctest test-pytest test-unit test-integration test-system test-area test-changed quick test-times valgrind plt-scan sanitize tsan codegen sim sim-smoke tui cal format docs build-clean toolchain-manifest image bridge shell help
+.PHONY: ci container-ci build test test-ctest test-pytest test-unit test-integration test-system test-area test-changed quick test-times valgrind plt-scan sanitize tsan codegen sim sim-smoke tui cal validate format docs build-clean toolchain-manifest image bridge shell help
 .DEFAULT_GOAL := ci
 
 ## ci: full §3.3 gate in the tools container (tools/make.sh)
@@ -95,6 +95,10 @@ sim-smoke:
 ## tui: arlo-tui console against `make sim` (run in a separate terminal)
 tui:
 	./tools/make.sh tui
+
+## validate: one-command sim motion validation (bootstraps + builds; extra args go to `arlo validate run`, e.g. make validate PROFILE=straight-fwd)
+validate:
+	./tools/make.sh validate $(PROFILE)
 
 ## cal: cal-capture headless acceptance in the tools container
 cal:
