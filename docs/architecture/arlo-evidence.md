@@ -91,7 +91,7 @@ the same IDs.
 | E49 | Settle hold: 500 ms compile-time constant after relay energizes blocks off-center PWM (deliberately not a config key) | F | safety §3 |
 | E50 | Latched `fw_fault` (`loop_overrun`, `wdt_reset`, `hard_fault`, `encoder_implausible`) forces IDLE (zero PWM, relay off) and blocks mode entry with `NACK(FW_FAULT)` | F | safety §4, §5 |
 | E51 | No libm in core: odometry heading trig uses core-internal `arlo_sincos` (float, 7th-order odd minimax, max abs error ≤ 5e-7 per component) | F | plan §3.1 (A6), ADR-0013 |
-| E131 | Core runs as a single-threaded superloop: control tick, link RX, watchdog feeding, and NVRAM writes are sequential steps — no preemption inside the core (the 1 kHz timer ISR only increments a tick counter) | A | plan §2 (`app.c` superloop; core "no OS/libc deps"); safety §4 (tick-delta health design); nvram §1 B10 (blocking commit stalls the control tick) — implied by the single-loop timing budgets, not stated as a requirement |
+| E131 | Core runs as a single-threaded superloop: control tick, link RX, watchdog feeding, and NVRAM writes are sequential steps — no preemption inside the core (the 1 kHz timer ISR only increments a tick counter) | A | plan §2 (`app.c` superloop; core "no OS/libc deps"); safety §4 (tick-delta health design); nvram §1 B10 (blocking commit stalls the control tick) — implied by the single-loop timing budgets, not stated as a requirement; **confirmed on hardware 2026-12-29** — [f4-link-rx-timing](../reports/f4-link-rx-timing.md) |
 
 ## Configuration model
 
@@ -225,7 +225,8 @@ diagrams mark those elements with dashed borders and the `<<A>>` / `<<U>>`
 stereotypes. Summary:
 
 - **Assumptions (A):** E4 (operator persona),
-  E131 (single-threaded superloop execution model),
+  E131 (single-threaded superloop execution model — hardware-confirmed
+  2026-12-29, [f4-link-rx-timing](../reports/f4-link-rx-timing.md)),
   E141 (off-board-host deployment assumed for M1–M4/F4 rig) — plausible,
   derived from spec intent, but not literally stated.
 - **Unknowns (U):** E71 (deadband temperature drift), E101 (physical e-stop

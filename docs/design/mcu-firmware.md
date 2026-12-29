@@ -125,6 +125,9 @@ and NVRAM writes are sequential steps with no preemption inside the core.
 This is an **assumption** [E131] (implied by the frozen timing budgets, not
 stated); the design commits to it because every frozen timeout analysis
 (500 ms save ACKs, ≈120/200 ms commit stalls) assumes no interleaving.
+**Hardware-confirmed 2026-12-29** on the CY8C5888LTI-LP097 board: every
+frozen budget held with link RX polled in the superloop, including across
+the NVRAM commit stall ([f4-link-rx-timing](../reports/f4-link-rx-timing.md)).
 
 Ordering inside one iteration (design choice within the frozen budget):
 drain link RX → dispatch window-1 command → run 50 Hz control if due →
@@ -220,7 +223,7 @@ block M1–M3; each names its gate.
 |---|---|---|
 | D1 | PSoC adapter implementations (CDC buffering, PWM/encoder ISR layout, LVD wiring) | **In progress** [E126] — bead arlobot-v1o.2 (F2, host-buildable) un-parked 2026-12-27; adapters landed under `firmware/adapters/psoc5/adapters/` and confirmed linked in the 2026-12-29 Creator build ([f3-flash-ram-measurement §7](../reports/f3-flash-ram-measurement.md)); WDT-integration follow-up arlobot-j8og open; on-target confirmation at F4; design here fixes only the port contracts |
 | D2 | Flash/RAM byte budget for the PSoC image | **Resolved 2026-12-29** — frozen rule: no cap below the silicon ceilings (256 KB flash / 64 KB RAM), measured Release baseline **27,424 B flash / 5,544 B RAM** (10.5 % / 8.5 %), re-measure each release; floor figures of 2026-12-27 superseded — [f3-flash-ram-measurement §7](../reports/f3-flash-ram-measurement.md) |
-| D3 | Superloop-vs-interrupt placement of link RX on hardware (the [E131] single-thread assumption at the adapter level) | **A** — design assumes superloop; revisit only if F4 timing evidence contradicts it |
+| D3 | Superloop-vs-interrupt placement of link RX on hardware (the [E131] single-thread assumption at the adapter level) | **Resolved 2026-12-29** — superloop link RX confirmed on hardware: worst commit-stall ACK 97.6 ms, load PING max 7.9 ms, zero lost frames; no ADR-0016 interrupt redesign opened — [f4-link-rx-timing](../reports/f4-link-rx-timing.md) |
 | D4 | Physical e-stop interlock and motor-driver overcurrent cutoff | **U** — frozen as F4 hardware requirements R1/R2 (safety §8.1), not firmware scope [E101], [E102] |
 | D5 | Fault-log persistence across resets | **U** — latch is RAM-only today [E105]; parked with reason: no frozen requirement and no v0 consumer of cross-reset fault history; revisit at M5 scoping or if field debugging demands it |
 | D6 | Onboard-SBC deployment effects on the F4 rig | **U** — rides the open A-vs-B decision in [ADR-0025](../adr/0025-robot-deployment-topology.md) [E142] |
