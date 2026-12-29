@@ -66,13 +66,13 @@
  * 12 unique-ID bytes in word order, LSB of each word first. That is all
  * §2 requires: stable per board, distinct across boards. */
 static uint32_t psoc_board_id(void) {
-    uint32_t uid[3];
+    uint32 uid[3];
     uint32_t crc = 0xFFFFFFFFU;
     size_t w;
     size_t b;
     unsigned bit;
 
-    CyGetUniqueId(uid);
+    CyGetUniqueId(&uid[0]);
     for (w = 0U; w < 3U; w++) {
         for (b = 0U; b < 4U; b++) {
             crc ^= (uid[w] >> (8U * b)) & 0xFFU;
