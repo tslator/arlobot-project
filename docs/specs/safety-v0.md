@@ -79,6 +79,24 @@ guard ahead of the mode gate, `firmware/adapters/sim/main.c`); moving the guard
 into the core command path is tracked as follow-up work. Mirrored in the
 protocol spec as amendment **v0.8** (§4, §5.2). No protocol, format, or
 firmware-behavior change.
+**Amendment C23 (2026-12-29):** PSoC 5LP hardware-realizability corrections ([ADR-0044](../adr/0044-psoc5lp-wdt-window-and-dlvi-interim.md), owner-accepted 2026-12-28, bead arlobot-v1o.3):
+(1) The §2 WDT timeout **200 ms is not realizable** on the PSoC 5LP — the WDT
+offers only four fixed windows (4–6, 32–48, 256–384, 2048–3072 ms,
+`CYWDT_*_TICKS`). The frozen nominal is amended to **`CYWDT_128_TICKS`
+(256–384 ms)**, the closest window above spec; the safety invariant it
+protects is unchanged and re-argued with margin in §2 (row-write gap ≤ 20 ms
+≤ 7.8 % of the 256 ms floor). §8.2 **V4** is re-targeted to the datasheet
+window (the ±10 %-of-200 ms criterion is retired as unrealizable; the
+≥ 10× row-write condition is kept and holds at the window floor). §1 layer-5
+latency becomes 256–384 ms. The software RAW-mode 200 ms watchdog (layer 3)
+is a different mechanism and is **not** affected; the sim twin keeps 200 ms
+as a conservative floor. (2) The §2 DLVI "interrupt, not reset" requirement
+is **unchanged**, but its F2 implementation is an interim **poll** of the
+sticky `CY_VD_LVID` bit (the droop interrupt is hard-wired to vector 0, which
+Creator assigns to `Left_QuadDec_isr`); the literal interrupt wiring returns
+with bead arlobot-437s, and **§8.2 V6's ISR-entry evidence can only be
+produced after that fix**. Item (1) is a semantic correction to the frozen
+value; item (2) records implementation status, not a requirement change.
 **Companions:** `arlobot-protocol-v0.md` (frozen), `nvram-blob-v0.md` (frozen,
 incl. A1 datasheet corrections: erased state 0x00, row write 10/20 ms, 500 ms
 save-ACK timeout, reset-during-write prohibition).
@@ -97,7 +115,7 @@ modes including IDLE (protocol §5.2; §8 below). No framing or key changes.
 | 2 | PID cmd timeout → ramp to zero (frozen) | 2 s | host silence, frozen bridge |
 | 3 | RAW watchdog → zero + IDLE (frozen) | 200 ms | RAW-mode host loss |
 | 4 | Software loop-health monitor → `fw_fault` → force IDLE | ~100 ms | control-task starvation |
-| 5 | PSoC WDT → warm reset → HW initial pin states (relay open) | 200 ms | full CPU hang, hard fault |
+| 5 | PSoC WDT → warm reset → HW initial pin states (relay open) | 200 ms (C23: 256–384 ms) | full CPU hang, hard fault |
 | 6 | Relay de-energized = motor power cut | ms | physical backstop for all of the above |
 
 Layer 4 fires before layer 5 deliberately: a recoverable overrun is reported on the
@@ -152,6 +170,25 @@ wire instead of silently resetting.
   for 200 ms; enable/lock-bit semantics; reset-status register identity. The
   prescaler check is discharged on-target as a **measured** timeout per §8.2 V4
   (C17) — a desk calculation is not sufficient.
+
+> **Amendment C23 (2026-12-29) — hardware-realizability record ([ADR-0044](../adr/0044-psoc5lp-wdt-window-and-dlvi-interim.md)).**
+> The 200 ms nominal above is not realizable on the PSoC 5LP: the WDT counter
+> runs from a fixed 32.768 kHz LFIL0 with only four selectable divide windows
+> — 4–6, 32–48, 256–384, 2048–3072 ms (`CYWDT_*_TICKS`, CyLib.h). The amended
+> configured window is **`CYWDT_128_TICKS` = 256–384 ms** (owner-accepted
+> 2026-12-28; implemented in `firmware/adapters/psoc5/adapters/fault_wdt.c`).
+> The safety argument above is preserved with margin: the gap the WDT sees
+> during NVRAM commits/erases is ≤ 20 ms per row (nvram §4), i.e. ≤ 7.8 % of
+> the 256 ms floor, and 256 ms ≥ 12.8× the worst-case row write — inter-row
+> feeding is unchanged and easier to meet, not harder. The sim twin keeps its
+> 200 ms timeout as a conservative floor (it fires no later than the hardware
+> window in every case); the binding gating rule (control-task liveness) is
+> identical on both targets. The DLVI configuration above is unchanged; until
+> bead arlobot-437s moves `Left_QuadDec_isr` off interrupt vector 0, the F2
+> adapter **polls** the sticky `CyVdStickyStatus(CY_VD_LVID)` bit instead of
+> taking the interrupt — no event is missed (the bit persists until read), but
+> §8.2 V6's ISR-entry evidence requires the 437s fix before it can be
+> produced.
 
 ## 3. Boot / power-on state table
 
@@ -454,7 +491,7 @@ allowed.
 | V1 | NVRAM golden-blob parity (nvram §10 T14) | Run one documented command sequence (config saves + cal-table writes) on the sim file backend and on PSoC EEPROM with the same firmware core. Report: the exact command sequence, both full blob images (or SHA-256 of each), and the byte-diff result. Pass = byte-identical images. |
 | V2 | Reset-during-write guard (nvram §10 T16) | Trigger each disturbance source — POR, WDT reset, `RESET` command, or LVD event (which must present as an **interrupt** per §2) — during an in-flight row write, ≥ 3 repetitions per source. The LVD row runs under the §2 frozen DLVI configuration and records, per repetition, that the event presented as an interrupt (unchanged reset-cause register, no reboot) — cross-reference V6. Report per source: trigger timing, post-boot slot state, and confirmation that no torn row was accepted (per §4 req. 7 / nvram T7 rules). Pass = no torn-row acceptance from any source. |
 | V3 | `RESET` while driving, on-target (this doc §9 S15) | With motor-rail and encoder instrumentation, `RESET` while PID driving at speed. Report: ACK received, reboot latency, measured relay-open time (≤ 100 ms, consistent with R3), boot-state-table hold, and raw trace. Pass = S15 observable behavior holds on hardware. |
-| V4 | WDT prescaler accuracy — **measured** (this doc §2) | Instrument and measure the **actual** WDT timeout (e.g. stop feeding, timestamp the reset via boot log or pin toggle) at the configured nominal (200 ms design value). Report: measurement method, measured timeout per repetition (≥ 3), and the configured prescaler/match values. Pass = measured timeout within **±10%** of the configured nominal **and** ≥ 10× the measured worst-case row-write time. A desk calculation of prescaler math is not sufficient. |
+| V4 | WDT prescaler accuracy — **measured** (this doc §2) | Instrument and measure the **actual** WDT timeout (e.g. stop feeding, timestamp the reset via boot log or pin toggle) at the configured nominal (200 ms design value). Report: measurement method, measured timeout per repetition (≥ 3), and the configured prescaler/match values. Pass = measured timeout within **±10%** of the configured nominal **and** ≥ 10× the measured worst-case row-write time. A desk calculation of prescaler math is not sufficient. **(C23 re-target:** the configured nominal is the amended `CYWDT_128_TICKS` window; pass = measured timeout **inside the datasheet window 256–384 ms** and ≥ 10× the measured worst-case row-write time. The ±10 %-of-200 ms criterion is retired as unrealizable on this silicon — no WDT configuration can produce 180–220 ms.**)** |
 | V5 | Real motor and encoder behavior | Drive the real motors in RAW and PID at moderate duty in both directions. Report: commanded vs measured encoder counts (sign, proportionality), peak cps against the frozen 8000 cps plausibility bound, any `enc_spike_count`/`encoder_implausible` events (pass = none spurious), and odom vs measured travel over a straight run. A gap (e.g. direction inversion, implausible counts) is a **DOCUMENTED GAP** requiring a named disposition before further on-target work. |
 | V6 | LVD configuration and behavior (§2 frozen DLVI config; nvram §4 req. 7) | With the board in an active mode and the motor rail energized, ramp the **PSoC supply rail feeding VDDD** slowly through the frozen DLVI threshold (≤ 0.1 V/s near the threshold) while recording the **motor rail** voltage on a separate channel throughout — the two rails are distinct: the motor rail de-energizes only because firmware forces IDLE and opens the relay, not because the DLVI trip cuts it. Report: the configured `LVI_D_SEL` code and its Table 11-73 min/typ/max window; the **measured** trip voltage for **≥ 3 descending ramps** and whether every trip fell within the Table 11-73 window; evidence each event was handled as an **interrupt** and **not** a reset (LVD ISR counter increment with an unchanged reset-cause register and no reboot); a **common timestamped trace per event** marking (a) threshold crossing, (b) ISR entry, (c) IDLE state assignment, (d) relay GPIO command, and optionally (e) motor-rail opening — the ISR counter alone proves interrupt delivery, not prompt IDLE forcing, so the IDLE/relay timestamps are required, not optional; the measured trip-to-IDLE and trip-to-relay-command times; and confirmation the motor rail de-energizes ≤ 100 ms after trip and stays open until mode entry (cross-reference the R3 LVD row). Pass = every trip within the Table 11-73 window of the frozen code, interrupt-not-reset classification holds on every trip, and IDLE is forced on every trip. Classification: threshold misconfiguration (any trip outside the window) = **DOCUMENTED GAP** with named disposition; correct threshold but interrupt-not-reset classification **not proven** = **F4 close blocked** until proven; a trip that **resets** the device = **UNSAFE / CREWED USE PROHIBITED** (invalidates the nvram §4 req. 7 mid-write guard — see V2 and the close rule below). The part specifies no LVI hysteresis, so no ascending-ramp pass criterion is defined; one ascending ramp is recorded as informational only. |
 
@@ -496,7 +533,8 @@ these reports (ADR-0011).
 
 ## 10. Frozen decisions of record
 
-200 ms WDT, reset mode, adapter-fed gated on control liveness, NVRAM commit the
+200 ms WDT (C23: amended to the hardware-realizable `CYWDT_128_TICKS`
+256–384 ms fixed window, ADR-0044; DLVI poll interim until arlobot-437s), reset mode, adapter-fed gated on control liveness, NVRAM commit the
 only other feeder (between rows, gap ≤ 20 ms ≪ 200 ms); LVD → interrupt not reset,
 LVD interrupt forces IDLE (C18: frozen DLVI-on-VDDD config, `LVI_D_SEL = 0101b`,
 trip window 2.87/2.95/3.04 V, §2); unlocked; reset-cause + `.noinit` hard-fault reporting

@@ -152,7 +152,13 @@ Each item states what to investigate, why it matters, and where the answer lands
   `fault.h` exist only as the §4.1 design table; the sim implements those roles
   ad hoc in `adapters/sim/main.c`. Extract them so sim and PSoC bindings are
   symmetric and the seam is reviewable. *Lands in: a pre-F2 refactor bead (or
-  early F2 slice); update mcu-firmware §4.1 bindings column.*
+  early F2 slice); update mcu-firmware §4.1 bindings column.* Recorded
+  (2026-12-29, bead arlobot-m09): all five headers plus `nvm.h` are
+  contract-complete under `firmware/ports/` (spec-cited, zero implementation),
+  CMock-parseability gated by `tools/check_port_mocks.py`; the sim rebinds
+  symmetrically through `adapters/sim/sim_ports.c` (+ `nvm_file.c`,
+  `link_tcp.c`, `wdt.c`) and the PSoC side binds via
+  `firmware/adapters/psoc5/adapters/`.
 - **Q3 — WDT/DLVI/reset-cause bring-up.** No legacy precedent. Investigate the
   PSoC5LP register path (WDT in the low-voltage domain, `CySysWdt` APIs, RESC
   reset-cause bits, DLVI interrupt routing) and pin it to safety §2's frozen
@@ -208,7 +214,12 @@ Each item states what to investigate, why it matters, and where the answer lands
   whether the PSoC `time.h` port is the same SysTick-callback pattern (simplest,
   matches `CySysTickSetCallback` slot availability) and where the 20 ms tick
   deadline check lives (core `safety.c` already owns overrun). *Lands in: F2
-  time adapter.*
+  time adapter.* Recorded (2026-12-29, bead arlobot-9ate): `time_tick.c`
+  implements the SysTick-callback pattern — `CySysTickStart()` then owned
+  callback slot 0 increments a volatile ms counter exposed through the
+  `time.h` port (single load/store in ISR context, no timing policy in the
+  adapter; the callback must be registered AFTER Start because Init wipes the
+  table). The 20 ms control-tick deadline check stays in core `safety.c`.
 - **Q9 — `.noinit` hard-fault marker + fault handlers.** Legacy has none
   (`assertion.c` is console-level). F2 must add a HardFault handler that writes
   the `.noinit` marker and loops until WDT reset (safety §2), plus the linker

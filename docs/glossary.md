@@ -33,7 +33,7 @@ commit messages. Section citations point into [specs/](README.md#specs--specs-so
 | **`.noinit` marker** | Magic word written to non-initialized RAM by the hard-fault/NMI handler before reset; presence at boot ⇒ `hard_fault` latch (safety §2). |
 | **boot table** | The HW-safe initial state after any reset (relay open, PWM center): the state a WDT reset returns the robot to (safety §2, S5). |
 | **LVD** | Low-voltage detect: interrupt (not reset) forces IDLE (safety §2). |
-| **WDT** | PSoC hardware watchdog, ~200 ms: last-resort warm reset with relay de-energized (safety layer 5). |
+| **WDT** | PSoC hardware watchdog, 256–384 ms fixed window (safety §2 C23; was the unrealizable 200 ms design value): last-resort warm reset with relay de-energized (safety layer 5). |
 
 ## NVRAM (`nvram-blob-v0`)
 

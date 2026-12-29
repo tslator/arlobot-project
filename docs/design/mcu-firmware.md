@@ -145,7 +145,8 @@ Consequences:
 Timing budgets the loop must fit (all frozen; see
 [arlo-runtime.md](../architecture/arlo-runtime.md) for the full table):
 50 Hz control tick (`dt` = 20 ms fixed), RAW watchdog 200 ms (ROM-bounded
-[50, 500] [E103]), PID command timeout 2 s, WDT 200 ms reset-mode [E95].
+[50, 500] [E103]), PID command timeout 2 s, WDT reset-mode 256–384 ms fixed
+window (safety §2 C23, ADR-0044) [E95].
 
 Mode/FSM behavior is specified in [arlo-state-machines.md](../architecture/arlo-state-machines.md)
 and the frozen protocol §5.2 / safety §3; this design adds nothing to it.
