@@ -553,3 +553,20 @@ observation, deviations.
   PASS (24/24 ctest, 319/319 pytest, format clean). Action: reflash
   with this fix, protocol RESET to clear the latch, re-run `gate` +
   the ≥10 s port-close `fault` re-query; expect `active=0 latched=0`.
+- 2026-12-29, `arlobot-j8og` sticky-fix bench verification — **both
+  automatable gate items now PASS on silicon**. Board reflashed with
+  `c9be3b0` (fresh boot, `latched=0x0000` at `t=96920ms`, no RESET
+  needed). On `/dev/ttyACM0`: `gate` **ALL PASS** (`t=106110ms`, 250
+  ODOM + 25 STATUS, median gap 20 ms, 553/553 CRC-OK, flags OR=0x0000,
+  resync_max=0). Port-close check **PASS**: `fault` re-query after
+  ≈27 s closed → `active=0x0000[-] latched=0x0000[-] ev=0 near=0`
+  (`t=133360ms`) — the check that failed within ~350 ms of every
+  port-close before the sticky drop. Second cycle confirms
+  reproducibility and host-return recovery: `gate` **ALL PASS** again
+  (`t=142231ms`, telemetry flowing after the host came back, so the
+  sticky flag cleared correctly) and a second ≥10 s port-close re-query
+  stayed clean (`t=163472ms`). Remaining for this bead: the three
+  human-gated Windows-bench items only — debugger attach shows
+  `arlo_wdt_enabled=0` and survives single-stepping; standalone
+  superloop stall produces a WDT reset whose next boot latches fault
+  code 2; supply droop below ≈2.95 V sets the LVD latch.
