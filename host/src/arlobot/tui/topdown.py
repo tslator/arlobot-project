@@ -3,8 +3,9 @@
 :class:`TopDownPane` draws the host-side DR estimate on a Braille-dot
 canvas (each cell is 2×4 dots, so the plot is ~2× the horizontal and 4×
 the vertical resolution of the cell grid). The pane renders a faint
-grid, a fading trail of recent poses (older = dimmer), a robot glyph
-chosen from an 8-direction arrow set by yaw, and velocity dots ahead of
+grid, a fading trail of recent poses (older = dimmer), a robot sprite
+(a filled circle with a wheel nub on each flank, rotated to the yaw
+octant) drawn as a cluster of Braille dots, and velocity dots ahead of
 the robot along its heading.
 
 The pose is *always* a dead-reckoning estimate: the title line carries
@@ -76,8 +77,61 @@ _V_DOTS_MAX = 3
 #   7 8
 _DOT_BITS = {(x, y): (y + 3 * x if y < 3 else 6 + x) for x in (0, 1) for y in range(4)}
 
-# Robot glyphs by yaw octant (yaw CCW from +x, and +x is screen-up).
-_YAW_GLYPHS = ("↑", "↖", "←", "↙", "↓", "↘", "→", "↗")
+# -- robot sprite -----------------------------------------------------------------
+#
+# The robot is drawn as a cluster of Braille dots around its pose dot: a
+# filled circle (the round body, as seen from above) with a short bar on
+# each flank (the two wheels of the differential drive). Dot coordinates
+# are (dx, dy) in dot units, x right and y up on screen, relative to the
+# pose dot; the base shape faces screen-up (yaw 0). One variant per yaw
+# octant is precomputed by rotating the base dots (see
+# :func:`_rotate_dots`). The shape mirrors firmware/robot-glyph.png.
+
+#: Body radius in dots; a dot at (x, y) is body if x*x + y*y <= this.
+_BODY_R2 = 9
+
+#: Half-width of the wheel bars in dots (bars sit just outside the body).
+_WHEEL_X = 4
+
+#: Wheel bar half-height in dots (bars span -_WHEEL_Y .. +_WHEEL_Y).
+_WHEEL_Y = 1
+
+
+def _base_robot_dots() -> frozenset[tuple[int, int]]:
+    """Body + wheel dots for the yaw-0 (facing screen-up) sprite."""
+    radius = math.isqrt(_BODY_R2)
+    body = {
+        (x, y)
+        for x in range(-radius, radius + 1)
+        for y in range(-radius, radius + 1)
+        if x * x + y * y <= _BODY_R2
+    }
+    wheels = {
+        (x, y) for y in range(-_WHEEL_Y, _WHEEL_Y + 1) for x in (-_WHEEL_X, _WHEEL_X)
+    }
+    return frozenset(body | wheels)
+
+
+def _rotate_dots(
+    dots: frozenset[tuple[int, int]], octant: int
+) -> frozenset[tuple[int, int]]:
+    """Rotate a dot set by ``octant`` * 45° CCW, rounding to dot centers.
+
+    Dots are ~square on the Braille canvas, so rotating the integer dot
+    offsets directly (with rounding) keeps the silhouette true at every
+    octant; the circle is rotation-invariant and only the wheels move.
+    """
+    if octant == 0:
+        return dots
+    angle = octant * math.pi / 4.0
+    cos_t, sin_t = math.cos(angle), math.sin(angle)
+    return frozenset(
+        (round(x * cos_t - y * sin_t), round(x * sin_t + y * cos_t)) for x, y in dots
+    )
+
+
+#: Sprite dot sets by yaw octant (yaw CCW from +x, and +x is screen-up).
+_ROBOT_SPRITES = tuple(_rotate_dots(_base_robot_dots(), octant) for octant in range(8))
 
 # Trail fade buckets, oldest (dimmest) to newest (brightest).
 _TRAIL_STYLES = (
@@ -275,31 +329,43 @@ class TopDownPane(Widget):
     ) -> dict[tuple[int, int], list]:
         """Compose the cell buffer: grid, fading trail, velocity dots, robot.
 
-        Keyed by cell (col, row); each entry is ``[bits, style, glyph]``
-        (glyph is ``None`` for Braille cells). Later writers win over
-        earlier ones (grid < trail < velocity < robot); dots landing in
-        an already-drawn cell merge their bit into that cell.
+        Keyed by cell (col, row); each entry is ``[bits, style]``. Later
+        writers win over earlier ones (grid < trail < velocity < robot);
+        dots landing in an already-drawn cell merge their bit into that
+        cell, except the robot sprite, which *replaces* the cell it
+        covers so nothing renders underneath the robot.
         """
 
-        def put(dot_col: int, dot_row: int, style: Style, glyph: str | None) -> None:
+        def put(dot_col: int, dot_row: int, style: Style) -> None:
             if not (0 <= dot_col < 2 * cols and 0 <= dot_row < 4 * rows):
                 return
             key = (dot_col // 2, dot_row // 4)
             entry = cells.get(key)
             bit = 1 << _DOT_BITS[(dot_col % 2, dot_row % 4)]
-            if entry is not None and entry[2] is not None:
-                return  # a glyph cell is never overwritten
             if entry is None:
-                cells[key] = [bit, style, glyph]
+                cells[key] = [bit, style]
             else:
-                entry[0] |= bit if glyph is None else 0
+                entry[0] |= bit
                 entry[1] = style
-                entry[2] = glyph
+
+        def put_robot(dot_col: int, dot_row: int) -> None:
+            """Stamp one robot-sprite dot, claiming its whole cell."""
+            if not (0 <= dot_col < 2 * cols and 0 <= dot_row < 4 * rows):
+                return
+            key = (dot_col // 2, dot_row // 4)
+            bit = 1 << _DOT_BITS[(dot_col % 2, dot_row % 4)]
+            entry = cells.get(key)
+            if entry is None or key not in robot_cells:
+                cells[key] = [bit, _ROBOT_STYLE]
+                robot_cells.add(key)
+            else:
+                entry[0] |= bit
 
         cells: dict[tuple[int, int], list] = {}
+        robot_cells: set[tuple[int, int]] = set()
         for dot_col in range(0, 2 * cols, GRID_DOTS_X):
             for dot_row in range(0, 4 * rows, GRID_DOTS_Y):
-                put(dot_col, dot_row, _GRID_STYLE, None)
+                put(dot_col, dot_row, _GRID_STYLE)
         n = len(self._trail)
         for rank, (pose, _) in enumerate(self._trail):
             style = _TRAIL_STYLES[
@@ -308,7 +374,6 @@ class TopDownPane(Widget):
             put(
                 *self._dot_of(pose.x, pose.y, m_per_dot, center, rows, cols),
                 style,
-                None,
             )
         scale = 2.0 * m_per_dot
         for k in range(1, self._velocity_dots() + 1):
@@ -323,14 +388,14 @@ class TopDownPane(Widget):
                     cols,
                 ),
                 _VEL_STYLE,
-                None,
             )
         octant = round(self._pose.yaw / (math.pi / 4.0)) % 8
-        put(
-            *self._dot_of(self._pose.x, self._pose.y, m_per_dot, center, rows, cols),
-            _ROBOT_STYLE,
-            _YAW_GLYPHS[octant],
+        center_col, center_row = self._dot_of(
+            self._pose.x, self._pose.y, m_per_dot, center, rows, cols
         )
+        for dx, dy in _ROBOT_SPRITES[octant]:
+            # Sprite y is up on screen; dot rows increase downward.
+            put_robot(center_col + dx, center_row - dy)
         return cells
 
     def _velocity_dots(self) -> int:
@@ -351,7 +416,6 @@ class TopDownPane(Widget):
             if entry is None:
                 segments.append(Segment(" "))
             else:
-                bits, style, glyph = entry
-                text = glyph if glyph is not None else chr(0x2800 + bits)
-                segments.append(Segment(text, style))
+                bits, style = entry
+                segments.append(Segment(chr(0x2800 + bits), style))
         return Strip(segments, width)
