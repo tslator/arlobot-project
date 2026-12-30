@@ -13,7 +13,9 @@ Each profile is a short open-loop-commanded, closed-loop-measured motion:
 ``--speed-scale`` only scales commands *down* (the CLI refuses f > 1);
 planned commands are additionally clamped to the board's own lim.v_max /
 lim.w_max from the config snapshot, so a board configured below the
-profile defaults degrades instead of being NACKed.
+profile defaults degrades instead of being NACKed. For sweeps the clamp
+applies to the one-wheel speed (|s| ≤ min(2·v_max, w_max·track)), which
+keeps the wheel-isolation ratio intact.
 
 The sweep bounds come from the stored CAL_TABLE (per-side cps min/max of
 the populated entries), so the sweep exercises exactly the range the
@@ -76,7 +78,9 @@ class ProfileParams:
     segments: tuple[tuple[float, float], ...]
     segment_s: float  # duration of each segment
     wheel: str | None = None  # sweeps only: "left" | "right"
-    sweep_cps: tuple[float, ...] = ()  # sweeps only: cps target per step
+    # sweeps only: commanded cps per step (post board-limit clamp, so it
+    # always matches ``segments``)
+    sweep_cps: tuple[float, ...] = ()
 
     @property
     def duration_s(self) -> float:
@@ -188,11 +192,26 @@ def plan_profiles(
                 )
             lo, hi = bounds
             mpc = mps_per_cps(radius, cpr)
-            cps_steps = sweep_targets(lo, hi)
-            segs = tuple(
-                wheel_speed_to_cmd(c * mpc * speed_scale, side, track)
-                for c in cps_steps
-            )
+            # One-wheel kinematics: speed s commands CMD_VEL(s/2, ±s/track),
+            # so honoring lim.v_max AND lim.w_max means |s| ≤ s_cap =
+            # min(2·v_max, w_max·track). Clamp the one-wheel speed itself
+            # (not v and w separately) so the wheel-isolation ratio
+            # |w|/|v| = 2/track survives the clamp. The sign is kept:
+            # calibration ranges can be negative.
+            s_cap = min(2.0 * v_max, w_max * track)
+            clamped_cps: list[float] = []
+            seg_list: list[tuple[float, float]] = []
+            for c in sweep_targets(lo, hi):
+                s = c * mpc * speed_scale
+                if abs(s) > s_cap:
+                    # Clamp bites: report the cps equivalent of the clamped
+                    # speed so sweep_cps always matches the segments planned.
+                    s = math.copysign(s_cap, s)
+                    c = s / (mpc * speed_scale)
+                clamped_cps.append(c)
+                seg_list.append(wheel_speed_to_cmd(s, side, track))
+            cps_steps = tuple(clamped_cps)
+            segs = tuple(seg_list)
             plans.append(
                 ProfileParams(
                     name,

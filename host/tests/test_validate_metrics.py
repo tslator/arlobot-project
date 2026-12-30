@@ -22,6 +22,7 @@ from arlobot.validate.profiles import (
     PROFILE_NAMES,
     STEADY_SETTLE_MARGIN_S,
     cal_side_cps_bounds,
+    mps_per_cps,
     plan_profiles,
     steady_skip_s,
     sweep_targets,
@@ -378,6 +379,103 @@ def test_plan_speed_scale_and_board_limits():
     )
     assert plans[0].segments == ((0.05, 0.0),)  # clamped to lim.v_max
     assert plans[1].segments == ((0.0, 0.25),)
+
+
+def _sweep_plan(name, *, v_max=1.0, w_max=3.0, speed_scale=1.0, cps_max=3500):
+    snap = {
+        **SNAPSHOT,
+        int(codec.ConfigKeyId.LIM_V_MAX): v_max,
+        int(codec.ConfigKeyId.LIM_W_MAX): w_max,
+    }
+    return plan_profiles(
+        (name,),
+        speed_scale=speed_scale,
+        snapshot=snap,
+        cal_table=_cal_table(cps_max=cps_max),
+    )[0]
+
+
+def _assert_sweep_honors_limits(plan, v_max, w_max, speed_scale=1.0):
+    """Every segment within lim.v_max/lim.w_max, isolation kept, targets match."""
+    track = SNAPSHOT[int(codec.ConfigKeyId.KIN_TRACK_WIDTH)]
+    mpc = mps_per_cps(
+        SNAPSHOT[int(codec.ConfigKeyId.KIN_WHEEL_RADIUS)],
+        SNAPSHOT[int(codec.ConfigKeyId.KIN_CPR)],
+    )
+    assert len(plan.segments) == len(plan.sweep_cps)
+    for (v, w), cps in zip(plan.segments, plan.sweep_cps):
+        assert abs(v) <= v_max + 1e-12
+        assert abs(w) <= w_max + 1e-12
+        if v != 0.0:
+            # wheel isolation survives the clamp: |w|/|v| == 2/track
+            assert abs(w) / abs(v) == pytest.approx(2.0 / track)
+        # reported cps matches the commanded one-wheel speed (s = 2v)
+        assert 2.0 * abs(v) == pytest.approx(abs(cps) * mpc * speed_scale)
+
+
+@pytest.mark.parametrize("side", ["left", "right"])
+def test_plan_sweep_clamps_to_low_v_max(side):
+    # 2·v_max = 0.6 < w_max·track ≈ 1.19 ⇒ the v limit binds.
+    plan = _sweep_plan(f"wheel-sweep-{side}", v_max=0.3)
+    _assert_sweep_honors_limits(plan, 0.3, 3.0)
+    # The top of the sweep sits exactly at the cap (s = 2·v_max).
+    v, w = plan.segments[-1]
+    assert abs(v) == pytest.approx(0.3)
+    # Sign convention: left ⇒ w negative, right ⇒ w positive.
+    assert (w < 0) if side == "left" else (w > 0)
+    # Clamped targets are reported lowered, staircase stays monotone.
+    assert plan.sweep_cps[-1] < 3500
+    assert all(b >= a for a, b in zip(plan.sweep_cps, plan.sweep_cps[1:]))
+
+
+@pytest.mark.parametrize("side", ["left", "right"])
+def test_plan_sweep_clamps_to_low_w_max(side):
+    # w_max·track ≈ 0.397 < 2·v_max = 2.0 ⇒ the w limit binds.
+    plan = _sweep_plan(f"wheel-sweep-{side}", w_max=1.0)
+    _assert_sweep_honors_limits(plan, 1.0, 1.0)
+    v, w = plan.segments[-1]
+    track = SNAPSHOT[int(codec.ConfigKeyId.KIN_TRACK_WIDTH)]
+    assert abs(w) == pytest.approx(1.0)  # s = w_max·track ⇒ |w| = w_max
+    assert abs(v) == pytest.approx(0.5 * 1.0 * track)
+    assert (w < 0) if side == "left" else (w > 0)
+
+
+def test_plan_sweep_clamp_only_lowers_out_of_range_steps():
+    # With the default limits no clamping occurs (top speed 3500·mpc ≈ 0.85
+    # < min(2·1.0, 3.0·0.3968) ≈ 1.19): the plan matches the raw staircase.
+    plain = _sweep_plan("wheel-sweep-left")
+    mpc = mps_per_cps(
+        SNAPSHOT[int(codec.ConfigKeyId.KIN_WHEEL_RADIUS)],
+        SNAPSHOT[int(codec.ConfigKeyId.KIN_CPR)],
+    )
+    assert plain.sweep_cps == tuple(sweep_targets(0, 3500))
+    assert plain.segments == tuple(
+        wheel_speed_to_cmd(
+            c * mpc, "left", SNAPSHOT[int(codec.ConfigKeyId.KIN_TRACK_WIDTH)]
+        )
+        for c in sweep_targets(0, 3500)
+    )
+    # With a binding v cap, in-range lower steps are unchanged and only the
+    # out-of-range top steps are lowered to the cap.
+    clamped = _sweep_plan("wheel-sweep-left", v_max=0.3)
+    s_cap = 0.6
+    for i, ((v, _), cps) in enumerate(zip(clamped.segments, clamped.sweep_cps)):
+        raw = sweep_targets(0, 3500)[i] * mpc
+        if raw <= s_cap:
+            assert cps == pytest.approx(sweep_targets(0, 3500)[i])
+            assert clamped.segments[i] == plain.segments[i]
+        else:
+            assert abs(v) == pytest.approx(s_cap / 2.0)
+            assert cps == pytest.approx(s_cap / mpc)
+
+
+def test_plan_sweep_speed_scale_and_limits():
+    # --speed-scale applies before the clamp: top raw speed 3500·mpc·0.5 ≈
+    # 0.426 exceeds s_cap = 2·0.2 = 0.4, so the top is clamped to v_max.
+    plan = _sweep_plan("wheel-sweep-right", v_max=0.2, speed_scale=0.5)
+    _assert_sweep_honors_limits(plan, 0.2, 3.0, speed_scale=0.5)
+    assert plan.segments[-1][0] == pytest.approx(0.2)
+    assert plan.sweep_cps[-1] < 3500
 
 
 def test_plan_rejects_bad_inputs():
