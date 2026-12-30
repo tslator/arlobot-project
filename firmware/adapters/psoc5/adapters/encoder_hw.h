@@ -8,9 +8,10 @@
  * calls are declared in ports/encoder.h and defined in encoder_hw.c.
  * This header carries the boot-table entry (so psoc_main.c, the
  * composition root, can sequence it without pulling in the generated
- * QuadDec/clock APIs itself) and the INVALID_IN diagnostic counters that
- * each generated decode ISR increments from its `#START ..._ISR_END`
- * user-code marker (docs/design/psoc5-adapter-mapping.md §10.5 rule 2).
+ * QuadDec/clock APIs itself) and the INVALID_IN diagnostic counter
+ * accessors; each generated decode ISR increments those counters via
+ * encoder_hw_isr_note() from its `#START ..._ISR_END` user-code marker
+ * (docs/design/psoc5-adapter-mapping.md §10.5 rule 2).
  */
 #ifndef ARLO_PSOC5_ENCODER_HW_H
 #define ARLO_PSOC5_ENCODER_HW_H
@@ -32,18 +33,29 @@ void encoder_hw_boot(void);
  * ISR context by encoder_hw_isr_note() whenever the hardware flags an
  * invalid A/B transition (missed edges: encoder driven too fast or a bad
  * signal). In v0 the frozen STATUS codec carries no bit for this, so
- * they are debugger/F4 diagnostics only. Plain volatile counters — a
- * torn read is acceptable for a diagnostic, no snapshot rule applies. */
-extern volatile uint32_t encoder_hw_invalid_in_left;
-extern volatile uint32_t encoder_hw_invalid_in_right;
+ * they are debugger/F4 diagnostics only. Storage is private to
+ * encoder_hw.c; plain volatile counters mean a torn read is acceptable
+ * for a diagnostic, no snapshot rule applies.
+ *
+ * `which` selects ENCODER_LEFT or ENCODER_RIGHT (any other value reads
+ * the right counter, matching encoder_get_counts/encoder_clear). Nonblocking
+ * and ISR-safe, with no locks: returns one counter's value, not a
+ * consistent pair. */
+uint32_t encoder_hw_invalid_in_count(encoder_t which);
+
+/* Zero both INVALID_IN counters. Host-test/diagnostic hook: a reset racing
+ * a decode ISR can lose an increment, and the two writes are not a paired
+ * snapshot. Not intended for superloop use. */
+void encoder_hw_invalid_in_reset(void);
 
 /* Decode-ISR hook: called from the `#START ..._ISR_END` user-code
  * marker of Left/Right_QuadDec_INT.c with the status byte the generated
  * ISR already latched from the clear-on-read status register. Tests the
- * INVALID_IN bit and bumps the matching counter above. ISR-safe (no
- * locks, no blocking); this is the only legal consumer of the latched
- * status outside the component's own overflow/underflow logic — nothing
- * in the superloop may read the status register (§10.5 rule 1). */
+ * INVALID_IN bit and bumps the matching wheel's diagnostic counter.
+ * ISR-safe (no locks, no blocking); this is the only legal consumer of
+ * the latched status outside the component's own overflow/underflow
+ * logic — nothing in the superloop may read the status register
+ * (§10.5 rule 1). */
 void encoder_hw_isr_note(encoder_t which, uint8_t status);
 
 #endif /* ARLO_PSOC5_ENCODER_HW_H */

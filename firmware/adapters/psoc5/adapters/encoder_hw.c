@@ -55,8 +55,11 @@
 #define ENCODER_LEFT_SIGN (+1)
 #define ENCODER_RIGHT_SIGN (+1)
 
-volatile uint32_t encoder_hw_invalid_in_left = 0u;
-volatile uint32_t encoder_hw_invalid_in_right = 0u;
+/* INVALID_IN diagnostic counters (mapping §10.5 rule 2). File-static so
+ * only encoder_hw_isr_note() increments them; host tests and F4 diagnostics
+ * use the accessors declared in encoder_hw.h. */
+static volatile uint32_t invalid_in_left = 0u;
+static volatile uint32_t invalid_in_right = 0u;
 
 void encoder_hw_boot(void) {
     /* Sample clock first: the QuadDec decode and its 3-sample glitch
@@ -109,9 +112,22 @@ void encoder_hw_isr_note(encoder_t which, uint8_t status) {
      * v3.0); the Left constant names the shared bit position. */
     if ((status & Left_QuadDec_INVALID_IN) != 0u) {
         if (which == ENCODER_LEFT) {
-            encoder_hw_invalid_in_left++;
+            invalid_in_left++;
         } else {
-            encoder_hw_invalid_in_right++;
+            invalid_in_right++;
         }
     }
+}
+
+uint32_t encoder_hw_invalid_in_count(encoder_t which) {
+    /* Plain volatile read: a diagnostic torn read is acceptable (§10.5
+     * rule 2), so no ISR masking or snapshot pair is needed. */
+    return (which == ENCODER_LEFT) ? invalid_in_left : invalid_in_right;
+}
+
+void encoder_hw_invalid_in_reset(void) {
+    /* Test/diagnostic hook: a reset racing a decode ISR may lose one
+     * increment; the two writes are not a paired snapshot. */
+    invalid_in_left = 0u;
+    invalid_in_right = 0u;
 }

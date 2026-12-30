@@ -11,7 +11,8 @@
  * exactly once before both QuadDec_Start calls, then both INVALID_IN
  * masks); the ISR-marker INVALID_IN counter (encoder_hw_isr_note, the
  * code the generated ..._ISR_END markers call) increments only when
- * the injected ISR status carries the INVALID_IN bit.
+ * the injected ISR status carries the INVALID_IN bit, and that the
+ * diagnostic reset clears both wheels.
  */
 #include "encoder.h"
 #include "encoder_hw.h"
@@ -21,8 +22,7 @@
 
 void setUp(void) {
     mock_psoc_reset();
-    encoder_hw_invalid_in_left = 0u;
-    encoder_hw_invalid_in_right = 0u;
+    encoder_hw_invalid_in_reset();
 }
 
 void tearDown(void) {}
@@ -114,26 +114,43 @@ static void test_clear_right_only(void) {
 /* The generated ..._ISR_END markers call encoder_hw_isr_note with the
  * status byte the ISR latched from the clear-on-read register. Only a
  * status carrying INVALID_IN (bit 3) increments the matching wheel's
- * counter; overflow-only, underflow-only, and zero statuses do not, and
- * the two wheels never cross-count. */
+ * counter, observed through encoder_hw_invalid_in_count; overflow-only,
+ * underflow-only, and zero statuses do not, and the two wheels never
+ * cross-count. */
 static void test_invalid_in_marker_counts_only_invalid_bit(void) {
     encoder_hw_isr_note(ENCODER_LEFT, Left_QuadDec_INVALID_IN);
-    TEST_ASSERT_EQUAL_UINT32_MESSAGE(1u, encoder_hw_invalid_in_left, "left invalid counted");
-    TEST_ASSERT_EQUAL_UINT32_MESSAGE(0u, encoder_hw_invalid_in_right, "right untouched");
+    TEST_ASSERT_EQUAL_UINT32_MESSAGE(1u, encoder_hw_invalid_in_count(ENCODER_LEFT),
+                                     "left invalid counted");
+    TEST_ASSERT_EQUAL_UINT32_MESSAGE(0u, encoder_hw_invalid_in_count(ENCODER_RIGHT),
+                                     "right untouched");
 
     /* Overflow-only / underflow-only / reset-only / zero: no increment. */
     encoder_hw_isr_note(ENCODER_LEFT, 0x01);
     encoder_hw_isr_note(ENCODER_LEFT, 0x02);
     encoder_hw_isr_note(ENCODER_LEFT, 0x04);
     encoder_hw_isr_note(ENCODER_LEFT, 0x00);
-    TEST_ASSERT_EQUAL_UINT32_MESSAGE(1u, encoder_hw_invalid_in_left,
+    TEST_ASSERT_EQUAL_UINT32_MESSAGE(1u, encoder_hw_invalid_in_count(ENCODER_LEFT),
                                      "non-INVALID statuses ignored");
 
     /* INVALID_IN combined with overflow still counts once, on the right
      * wheel only. */
     encoder_hw_isr_note(ENCODER_RIGHT, Right_QuadDec_INVALID_IN | 0x01);
-    TEST_ASSERT_EQUAL_UINT32_MESSAGE(1u, encoder_hw_invalid_in_right, "right invalid counted");
-    TEST_ASSERT_EQUAL_UINT32_MESSAGE(1u, encoder_hw_invalid_in_left, "left not cross-counted");
+    TEST_ASSERT_EQUAL_UINT32_MESSAGE(1u, encoder_hw_invalid_in_count(ENCODER_RIGHT),
+                                     "right invalid counted");
+    TEST_ASSERT_EQUAL_UINT32_MESSAGE(1u, encoder_hw_invalid_in_count(ENCODER_LEFT),
+                                     "left not cross-counted");
+}
+
+/* The diagnostic reset clears both wheels after INVALID_IN increments,
+ * which is what setUp() relies on between tests. */
+static void test_invalid_in_reset_clears_both(void) {
+    encoder_hw_isr_note(ENCODER_LEFT, Left_QuadDec_INVALID_IN);
+    encoder_hw_isr_note(ENCODER_RIGHT, Right_QuadDec_INVALID_IN);
+    encoder_hw_invalid_in_reset();
+    TEST_ASSERT_EQUAL_UINT32_MESSAGE(0u, encoder_hw_invalid_in_count(ENCODER_LEFT),
+                                     "left cleared");
+    TEST_ASSERT_EQUAL_UINT32_MESSAGE(0u, encoder_hw_invalid_in_count(ENCODER_RIGHT),
+                                     "right cleared");
 }
 
 int main(void) {
@@ -145,5 +162,6 @@ int main(void) {
     RUN_TEST(test_clear_left_only);
     RUN_TEST(test_clear_right_only);
     RUN_TEST(test_invalid_in_marker_counts_only_invalid_bit);
+    RUN_TEST(test_invalid_in_reset_clears_both);
     return (int)UNITY_END();
 }
