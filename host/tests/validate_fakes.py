@@ -69,6 +69,8 @@ class FakePidBoard:
         floor_cps: float = 30.0,
         nack_ids: tuple[int, ...] = (),
         speed_gain: float = 1.0,
+        suppress_odom: bool = False,
+        suppress_sample: bool = False,
     ) -> None:
         self.clock = clock
         self.hello_ack = SimpleNamespace(board_id=0x5EED_0001, max_sample_hz=200)
@@ -86,6 +88,11 @@ class FakePidBoard:
         # the commanded cps, so measured speed sits below the command by a
         # constant offset (models a weak motor / high rolling resistance).
         self.speed_gain = speed_gain
+        # True models a peer that accepts the telem rate write but never
+        # streams that frame kind (tune_fakes.suppress_sample model): the
+        # config store still records the CFG_SET, only the stream is absent.
+        self.suppress_odom = suppress_odom
+        self.suppress_sample = suppress_sample
 
         # Plant state (board units).
         self._v_cmd = 0.0
@@ -286,6 +293,8 @@ class FakePidBoard:
                 ),
             )
         od_hz = self.cfg[int(codec.ConfigKeyId.TELEM_ODOM_HZ)]
+        if self.suppress_odom:
+            od_hz = 0.0
         self._acc_odom += TICK_S
         if od_hz > 0 and self._acc_odom >= 1.0 / od_hz:
             self._acc_odom = 0.0
@@ -305,6 +314,8 @@ class FakePidBoard:
                 ),
             )
         hz = self.cfg[int(codec.ConfigKeyId.TELEM_SAMPLE_HZ)]
+        if self.suppress_sample:
+            hz = 0.0
         if hz > 0:
             self._acc_sample += hz * TICK_S
             while self._acc_sample >= 1.0:

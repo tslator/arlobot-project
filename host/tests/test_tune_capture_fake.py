@@ -239,6 +239,9 @@ class TestExitClasses:
         res = capture(board, clock, tmp_path / "r")
         assert res.exit_code == 5
         assert "SAMPLE" in res.message
+        # arlobot-47w9.11: the refusal lands right after telem.sample_hz was
+        # owned; the finally-guarded cleanup must still restore it.
+        assert board.cfg[int(codec.ConfigKeyId.TELEM_SAMPLE_HZ)] == 0.0
 
 
 class TestReportCli:
@@ -399,3 +402,109 @@ class TestMotionCleanupOnUnexpectedFailure:
             capture_client(client, clock, tmp_path / "r", print_fn=logged.append)
         # the failed IDLE cleanup is explicitly reported
         assert any("IDLE" in line or "cleanup" in line for line in logged)
+
+
+# -- owned telemetry restore on every exit path (arlobot-47w9.11) ---------------
+
+TELEM_KEY = int(codec.ConfigKeyId.TELEM_SAMPLE_HZ)
+
+
+class _ThirdPartyClient:
+    """Wraps a board; a second host rewrites telem.sample_hz once, right as
+    the runner enters PID (i.e. after the runner has owned the key). The
+    guarded restore must then leave the third-party value alone."""
+
+    def __init__(self, board: TuneFakeBoard, value: float) -> None:
+        self.board = board
+        self.value = value
+        self.fired = False
+
+    @property
+    def hello_ack(self):
+        return self.board.hello_ack
+
+    def command(self, msg_id: int, body: bytes = b"") -> CommandResult:
+        msg_id = int(msg_id)
+        if (
+            not self.fired
+            and msg_id == int(codec.MsgId.SET_MODE)
+            and codec.set_mode_decode(body).mode == int(codec.Mode.PID)
+        ):
+            self.fired = True
+            self.board.command(
+                int(codec.MsgId.CFG_SET),
+                codec.cfg_set_encode(
+                    codec.CfgSetFields(key=TELEM_KEY, value=self.value)
+                ),
+            )
+        return self.board.command(msg_id, body)
+
+    def poll(self, timeout: float = 0.0):
+        return self.board.poll(timeout)
+
+    def close(self) -> None:
+        self.board.close()
+
+
+class _RestoreFailingClient:
+    """Wraps a board; NACKs every CFG_SET of telem.sample_hz after the
+    runner's ownership write, so the guarded restore attempt fails and the
+    runner must report it while keeping its original exit class."""
+
+    def __init__(self, board: TuneFakeBoard) -> None:
+        self.board = board
+        self.owned = False
+        self.restore_attempts = 0
+
+    @property
+    def hello_ack(self):
+        return self.board.hello_ack
+
+    def command(self, msg_id: int, body: bytes = b"") -> CommandResult:
+        msg_id = int(msg_id)
+        if msg_id == int(codec.MsgId.CFG_SET):
+            f = codec.cfg_set_decode(body)
+            if f.key == TELEM_KEY:
+                if self.owned:
+                    self.restore_attempts += 1
+                    return CommandResult(
+                        msg_id, 0, nack_code=int(codec.NackCode.BAD_PAYLOAD)
+                    )
+                self.owned = True
+        return self.board.command(msg_id, body)
+
+    def poll(self, timeout: float = 0.0):
+        return self.board.poll(timeout)
+
+    def close(self) -> None:
+        self.board.close()
+
+
+class TestOwnedTelemetryRestore:
+    """arlobot-47w9.11: after the runner owns telem.sample_hz, a concurrent
+    third-party change must not be overwritten (cal ownership rule), and a
+    failed restore must be reported without changing the exit class."""
+
+    def test_third_party_change_not_overwritten(self, tmp_path):
+        clock = VClock()
+        board = TuneFakeBoard(clock)
+        set_gains(board, 100.0, 100.0)
+        client = _ThirdPartyClient(board, 80.0)
+        res = capture_client(client, clock, tmp_path / "r")
+        assert res.exit_code == 0, res.message
+        assert client.fired  # the third-party write really landed mid-run
+        # ownership rule: the key no longer holds our value → leave it alone
+        assert board.cfg[TELEM_KEY] == 80.0
+
+    def test_restore_failure_reported_exit_class_kept(self, tmp_path):
+        clock = VClock()
+        board = TuneFakeBoard(clock)
+        set_gains(board, 100.0, 100.0)
+        client = _RestoreFailingClient(board)
+        logged: list[str] = []
+        res = capture_client(client, clock, tmp_path / "r", print_fn=logged.append)
+        assert res.exit_code == 0, res.message
+        assert client.restore_attempts >= 1  # restore was attempted
+        assert any("restore" in line for line in logged)
+        # the NACKed restore left the owned rate live (no silent success)
+        assert board.cfg[TELEM_KEY] == 100.0
