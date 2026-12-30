@@ -7,6 +7,10 @@
  * explicit flush. The §1.3 desync timing suite adds: the 50 ms
  * byte-gap flush (boundary, wrap, exactly-once counting) and the
  * delimiter-flood threshold that collapses a flood run into one resync.
+ * The COBS encode capacity-edge suite adds: zero-capacity rejection with
+ * destination sentinels (empty, zero-leading, and ordinary input), exact-
+ * capacity successes (incl. the 0xFF split), and insufficient-capacity
+ * failures that never write past the cap.
  */
 #include <stdint.h>
 #include <stdio.h>
@@ -450,6 +454,144 @@ static void test_gap_idle_link_no_resync_then_flood_recovers(void) {
     TEST_ASSERT_EQUAL_UINT_MESSAGE(2, cap.count, "both frames emitted");
 }
 
+/* ------------------------------------- COBS encode capacity edges --- */
+
+/* Regression (arlobot-thlj.11): a zero-capacity destination must return 0
+ * without writing a single byte. Any successful encode needs at least one
+ * byte for the leading code, so dst_cap == 0 can never succeed. The
+ * destination is filled with a sentinel so a stray write is visible even
+ * without sanitizers. */
+#define SENTINEL 0xAAU
+
+static void expect_untouched(const uint8_t *buf, size_t len, const char *where) {
+    size_t i;
+    for (i = 0; i < len; i++) {
+        TEST_ASSERT_EQUAL_UINT8_MESSAGE(SENTINEL, buf[i], where);
+    }
+}
+
+/* The exact repro from the bead: empty input, dst_cap == 0. The old code
+ * fell straight to the final dst[code_idx] write and clobbered dst[0]. */
+static void test_cobs_encode_zero_cap_empty_input(void) {
+    uint8_t buf[16];
+    size_t n;
+    memset(buf, SENTINEL, sizeof buf);
+    n = arlo_cobs_encode((const uint8_t *)"", 0, buf, 0);
+    TEST_ASSERT_EQUAL_UINT_MESSAGE(0, (unsigned)n, "zero cap must fail");
+    expect_untouched(buf, sizeof buf, "no byte may be written at dst_cap == 0");
+}
+
+/* Input beginning with 0x00: the zero-byte branch wrote dst[code_idx]
+ * before its own capacity check. */
+static void test_cobs_encode_zero_cap_leading_zero(void) {
+    static const uint8_t src[] = {0x00, 0x11};
+    uint8_t buf[16];
+    size_t n;
+    memset(buf, SENTINEL, sizeof buf);
+    n = arlo_cobs_encode(src, sizeof src, buf, 0);
+    TEST_ASSERT_EQUAL_UINT_MESSAGE(0, (unsigned)n, "zero cap must fail");
+    expect_untouched(buf, sizeof buf, "no byte may be written at dst_cap == 0");
+}
+
+/* Ordinary nonempty input: same contract, no write, return 0. */
+static void test_cobs_encode_zero_cap_nonempty_input(void) {
+    static const uint8_t src[] = {0x11, 0x22, 0x33};
+    uint8_t buf[16];
+    size_t n;
+    memset(buf, SENTINEL, sizeof buf);
+    n = arlo_cobs_encode(src, sizeof src, buf, 0);
+    TEST_ASSERT_EQUAL_UINT_MESSAGE(0, (unsigned)n, "zero cap must fail");
+    expect_untouched(buf, sizeof buf, "no byte may be written at dst_cap == 0");
+}
+
+/* Same contract with dst one past the end of a sized buffer: any write is
+ * out of bounds, so the sanitizer leg flags it too. */
+static void test_cobs_encode_zero_cap_past_end_of_buffer(void) {
+    uint8_t region[16];
+    size_t n;
+    memset(region, SENTINEL, sizeof region);
+    n = arlo_cobs_encode((const uint8_t *)"", 0, region + sizeof region, 0);
+    TEST_ASSERT_EQUAL_UINT_MESSAGE(0, (unsigned)n, "zero cap must fail");
+    expect_untouched(region, sizeof region, "region before dst must stay untouched");
+}
+
+/* Exact-capacity successes stay green: the minimal encodings fit exactly
+ * (empty input needs 1 byte; each 0x00 forces one extra code byte). */
+static void test_cobs_encode_exact_capacity_minimal(void) {
+    static const uint8_t zeros[] = {0x00, 0x00};
+    uint8_t buf[8];
+    size_t n;
+
+    /* Empty input encodes to exactly one byte: the leading code 0x01. */
+    memset(buf, SENTINEL, sizeof buf);
+    n = arlo_cobs_encode((const uint8_t *)"", 0, buf, 1);
+    TEST_ASSERT_EQUAL_UINT_MESSAGE(1, (unsigned)n, "empty input needs exactly 1 byte");
+    TEST_ASSERT_EQUAL_UINT8_MESSAGE(0x01, buf[0], "leading code");
+    expect_untouched(buf + 1, sizeof buf - 1, "nothing beyond the cap");
+
+    /* {0x00} encodes to {0x01, 0x01}: exactly 2 bytes. */
+    memset(buf, SENTINEL, sizeof buf);
+    n = arlo_cobs_encode(zeros, 1, buf, 2);
+    TEST_ASSERT_EQUAL_UINT_MESSAGE(2, (unsigned)n, "one zero needs exactly 2 bytes");
+    TEST_ASSERT_EQUAL_UINT8_MESSAGE(0x01, buf[0], "first code");
+    TEST_ASSERT_EQUAL_UINT8_MESSAGE(0x01, buf[1], "second code");
+    expect_untouched(buf + 2, sizeof buf - 2, "nothing beyond the cap");
+
+    /* {0x00, 0x00} encodes to {0x01, 0x01, 0x01}: exactly 3 bytes. */
+    memset(buf, SENTINEL, sizeof buf);
+    n = arlo_cobs_encode(zeros, 2, buf, 3);
+    TEST_ASSERT_EQUAL_UINT_MESSAGE(3, (unsigned)n, "two zeros need exactly 3 bytes");
+    TEST_ASSERT_EQUAL_UINT8_MESSAGE(0x01, buf[0], "first code");
+    TEST_ASSERT_EQUAL_UINT8_MESSAGE(0x01, buf[1], "second code");
+    TEST_ASSERT_EQUAL_UINT8_MESSAGE(0x01, buf[2], "third code");
+    expect_untouched(buf + 3, sizeof buf - 3, "nothing beyond the cap");
+}
+
+/* A 255-byte nonzero run forces the 0xFF split: 0xFF code, 254 data
+ * bytes, second code 0x02, tail byte — exactly 257 bytes. */
+static void test_cobs_encode_exact_capacity_ff_split(void) {
+    uint8_t src[255];
+    uint8_t buf[264];
+    size_t i, n;
+    for (i = 0; i < sizeof src; i++) {
+        src[i] = 0x41;
+    }
+    memset(buf, SENTINEL, sizeof buf);
+    n = arlo_cobs_encode(src, sizeof src, buf, 257);
+    TEST_ASSERT_EQUAL_UINT_MESSAGE(257, (unsigned)n, "255-byte run needs exactly 257 bytes");
+    TEST_ASSERT_EQUAL_UINT8_MESSAGE(0xFF, buf[0], "first code is the 0xFF split");
+    for (i = 1; i <= 254; i++) {
+        TEST_ASSERT_EQUAL_UINT8_MESSAGE(0x41, buf[i], "first group data");
+    }
+    TEST_ASSERT_EQUAL_UINT8_MESSAGE(0x02, buf[255], "second code");
+    TEST_ASSERT_EQUAL_UINT8_MESSAGE(0x41, buf[256], "tail byte");
+    expect_untouched(buf + 257, sizeof buf - 257, "nothing beyond the cap");
+}
+
+/* One byte short of the required length must fail; partial writes within
+ * the cap are allowed by the contract, writes beyond it are not. */
+static void test_cobs_encode_insufficient_capacity(void) {
+    static const uint8_t src[] = {0x11, 0x00, 0x22}; /* encodes to 4 bytes */
+    uint8_t big[255];
+    uint8_t buf[264];
+    size_t i, n;
+
+    /* {0x11, 0x00, 0x22} encodes to {0x02, 0x11, 0x02, 0x22}: 4 bytes. */
+    memset(buf, SENTINEL, sizeof buf);
+    n = arlo_cobs_encode(src, sizeof src, buf, 3);
+    TEST_ASSERT_EQUAL_UINT_MESSAGE(0, (unsigned)n, "cap 3 of 4 must fail");
+    expect_untouched(buf + 3, sizeof buf - 3, "no write beyond the cap");
+
+    /* The 255-byte run one byte short of its 257-byte requirement. */
+    for (i = 0; i < sizeof big; i++) {
+        big[i] = 0x41;
+    }
+    memset(buf, SENTINEL, sizeof buf);
+    n = arlo_cobs_encode(big, sizeof big, buf, 256);
+    TEST_ASSERT_EQUAL_UINT_MESSAGE(0, (unsigned)n, "cap 256 of 257 must fail");
+    expect_untouched(buf + 256, sizeof buf - 256, "no write beyond the cap");
+}
+
 /* Unity already defines RUN_TEST; use our own name to avoid the clash. */
 #define RUN_CASE(t) UnityDefaultTestRun(t, #t, __LINE__)
 
@@ -477,5 +619,12 @@ int main(void) {
     RUN_CASE(test_gap_counts_exactly_once_per_event);
     RUN_CASE(test_gap_wraparound);
     RUN_CASE(test_gap_idle_link_no_resync_then_flood_recovers);
+    RUN_CASE(test_cobs_encode_zero_cap_empty_input);
+    RUN_CASE(test_cobs_encode_zero_cap_leading_zero);
+    RUN_CASE(test_cobs_encode_zero_cap_nonempty_input);
+    RUN_CASE(test_cobs_encode_zero_cap_past_end_of_buffer);
+    RUN_CASE(test_cobs_encode_exact_capacity_minimal);
+    RUN_CASE(test_cobs_encode_exact_capacity_ff_split);
+    RUN_CASE(test_cobs_encode_insufficient_capacity);
     return (int)UNITY_END();
 }
