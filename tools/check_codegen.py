@@ -19,8 +19,15 @@ Checks, in order:
      path; a missing, stale, or hand-edited output fails with a per-file
      unified diff. The comparison walks the whole generated tree, so every
      single-file and multi-file output (protocol/vectors/) is gated.
+  4. Obsolete-file detection: every committed file inside a declared
+     multi-file output set (protocol/vectors/) must be produced by the
+     current generator; an extra file (e.g. a vector for a removed opcode)
+     is reported as obsolete. Files outside declared output sets, and
+     hidden files inside them (e.g. .gitkeep), are intentionally
+     unmanaged and never flagged.
 
-Exit 0 = everything in sync. Nonzero = determinism break or drift.
+Exit 0 = everything in sync. Nonzero = determinism break, drift, or an
+obsolete file inside a declared multi-file output set.
 
 Dependencies: stdlib + PyYAML only (D3, via the codegen package).
 
@@ -161,6 +168,27 @@ def main(argv: list[str] | None = None) -> int:
                     for line in diff_lines(
                         read_text(gen), read_text(committed), rel_path
                     )
+                )
+
+    # Check 3: obsolete files inside declared multi-file output sets. Check 2
+    # only walks generator-produced files, so a committed file under a
+    # multi-file output directory that the generator no longer emits (e.g. a
+    # golden vector for a removed opcode) would otherwise survive the gate.
+    # Hidden files (e.g. .gitkeep) are conventional VCS/metadata placeholders,
+    # not generated content, so they stay unmanaged like files outside the
+    # declared sets.
+    for label, _render in MULTI_OUTPUTS:
+        output_dir = repo_root / label
+        if not output_dir.is_dir():
+            continue
+        for path in sorted(output_dir.rglob("*")):
+            if not path.is_file() or path.name.startswith("."):
+                continue
+            rel_path = str(path.relative_to(repo_root))
+            if rel_path not in files_a:
+                failures.append(
+                    f"{rel_path}: OBSOLETE file in generated output set "
+                    "(not produced by the current generator — delete it)"
                 )
 
     if failures:
