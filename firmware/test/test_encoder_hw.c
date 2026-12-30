@@ -147,8 +147,7 @@ static void test_invalid_in_reset_clears_both(void) {
     encoder_hw_isr_note(ENCODER_LEFT, Left_QuadDec_INVALID_IN);
     encoder_hw_isr_note(ENCODER_RIGHT, Right_QuadDec_INVALID_IN);
     encoder_hw_invalid_in_reset();
-    TEST_ASSERT_EQUAL_UINT32_MESSAGE(0u, encoder_hw_invalid_in_count(ENCODER_LEFT),
-                                     "left cleared");
+    TEST_ASSERT_EQUAL_UINT32_MESSAGE(0u, encoder_hw_invalid_in_count(ENCODER_LEFT), "left cleared");
     TEST_ASSERT_EQUAL_UINT32_MESSAGE(0u, encoder_hw_invalid_in_count(ENCODER_RIGHT),
                                      "right cleared");
 }
