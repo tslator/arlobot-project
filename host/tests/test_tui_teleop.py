@@ -163,12 +163,14 @@ class TestTeleopModel:
 class TeleopSetup(Setup):
     """Setup with the wall-clock ticker neutralized (ticks driven by hand)."""
 
-    def __init__(self, *, auto_connect: bool = True) -> None:
+    def __init__(
+        self, *, auto_connect: bool = True, transport_cls: type = QuietTransport
+    ) -> None:
         self.clock = FakeClock()
         self.transports: list[QuietTransport] = []
 
         def factory() -> QuietTransport:
-            transport = QuietTransport()
+            transport = transport_cls()  # type: ignore[call-arg]
             self.transports.append(transport)
             return transport
 
@@ -205,7 +207,12 @@ def modes(transport: QuietTransport) -> list[int]:
 
 
 async def arm_and_drive(setup: TeleopSetup, pilot) -> None:
-    """Connected → armed → DRIVE, waiting for the SET_MODE(pid) on the wire."""
+    """Connected → armed → DRIVE, with the sim's PID entry confirmed.
+
+    The real sim answers SET_MODE(pid) with STATUS.mode=PID; the entry
+    gate (arlobot-47w9.15) holds steering back until that confirmation,
+    so scripted tests must supply it like the sim would.
+    """
     await connected(setup, pilot)
     await pilot.press("escape")  # blur the input so printables reach bindings
     await pilot.press("g")
@@ -215,6 +222,8 @@ async def arm_and_drive(setup: TeleopSetup, pilot) -> None:
         lambda: modes(setup.transport) == [int(codec.Mode.PID)],
         "SET_MODE pid on the wire",
     )
+    setup.push_status(status_frame(mode=int(codec.Mode.PID)))
+    await wait_for(lambda: setup.app._drive_pid_seen, "PID confirmed via STATUS")
 
 
 # -- app behavior tests ----------------------------------------------------------
@@ -357,7 +366,14 @@ async def _idle_status_echo_does_not_end_fresh_drive():
     not undo the drive it precedes (only a PID→IDLE *transition* ends it)."""
     setup = TeleopSetup()
     async with setup.app.run_test() as pilot:
-        await arm_and_drive(setup, pilot)
+        await connected(setup, pilot)
+        await pilot.press("escape")
+        await pilot.press("g")
+        await pilot.press("d")
+        await wait_for(
+            lambda: modes(setup.transport) == [int(codec.Mode.PID)],
+            "SET_MODE pid on the wire",
+        )
         setup.push_status(status_frame(mode=int(codec.Mode.IDLE)))  # stale echo
         setup.push_status(status_frame(mode=int(codec.Mode.PID)))
         await wait_for(lambda: setup.app._drive_pid_seen, "PID reported")
@@ -366,6 +382,97 @@ async def _idle_status_echo_does_not_end_fresh_drive():
 
 def test_idle_status_echo_does_not_end_fresh_drive():
     asyncio.run(_idle_status_echo_does_not_end_fresh_drive())
+
+
+async def _steering_holds_until_pid_confirmed():
+    """Steering must not jump the queued SET_MODE(pid): the CMD_VEL slot
+    outranks the FIFO, so an early press would reach a still-IDLE sim as
+    WRONG_MODE (arlobot-47w9.15 AC 1). The held key drives as soon as
+    STATUS confirms PID."""
+    setup = TeleopSetup()
+    async with setup.app.run_test() as pilot:
+        await connected(setup, pilot)
+        await pilot.press("escape")
+        await pilot.press("g")
+        await pilot.press("d")
+        await wait_for(
+            lambda: modes(setup.transport) == [int(codec.Mode.PID)],
+            "SET_MODE pid on the wire",
+        )
+        await pilot.press("up")
+        assert not written_msgs(setup.transport, CMD_VEL)  # held back
+        setup.push_status(status_frame(mode=int(codec.Mode.PID)))
+        await wait_for(lambda: setup.app._drive_pid_seen, "PID confirmed")
+        setup.app._teleop_tick()  # the still-held key now drives
+        await wait_for(
+            lambda: bool(cmd_vels(setup.transport)), "CMD_VEL after confirmation"
+        )
+        assert cmd_vels(setup.transport)[0].v_m_s > 0.0
+
+
+def test_steering_holds_until_pid_confirmed():
+    asyncio.run(_steering_holds_until_pid_confirmed())
+
+
+class PidNackTransport(QuietTransport):
+    """MCU twin that refuses every SET_MODE (models not-armed/ESTOP at entry)."""
+
+    def respond(self, frame: codec.Frame) -> None:
+        if frame.msg_id == SET_MODE:
+            body = codec.nack_encode(
+                codec.NackFields(
+                    ref_id=frame.msg_id,
+                    ref_seq=frame.seq,
+                    err_code=int(codec.NackCode.WRONG_MODE),
+                )
+            )
+            self.pending.append(codec.frame_encode(int(codec.MsgId.NACK), 0, body))
+            return
+        super().respond(frame)
+
+
+async def _pid_entry_nack_ends_drive():
+    """A rejected PID transition must leave DRIVE inactive with a clear
+    reason on screen (arlobot-47w9.15 AC 2), not a silently dead stick."""
+    setup = TeleopSetup(transport_cls=PidNackTransport)
+    async with setup.app.run_test() as pilot:
+        await connected(setup, pilot)
+        await pilot.press("escape")
+        await pilot.press("g")
+        await pilot.press("d")
+        await wait_for(lambda: not setup.app.drive_active, "DRIVE off after NACK")
+        lines = "\n".join(setup.app.query_one(ReplPane).lines)
+        assert "rejected PID" in lines
+
+
+def test_pid_entry_nack_ends_drive():
+    asyncio.run(_pid_entry_nack_ends_drive())
+
+
+async def _teardown_before_pid_confirmed():
+    """Toggling DRIVE off inside the entry window leaves no motion behind:
+    no CMD_VEL at all (nothing nonzero ever went out, and the sim never
+    entered PID), and the IDLE request still goes out as the catch-all
+    (arlobot-47w9.15 AC 4)."""
+    setup = TeleopSetup()
+    async with setup.app.run_test() as pilot:
+        await connected(setup, pilot)
+        await pilot.press("escape")
+        await pilot.press("g")
+        await pilot.press("d")
+        await wait_for(
+            lambda: modes(setup.transport) == [int(codec.Mode.PID)],
+            "SET_MODE pid on the wire",
+        )
+        await pilot.press("up")  # held back by the entry gate
+        await pilot.press("d")  # toggle off before confirmation
+        assert not setup.app.drive_active
+        assert not written_msgs(setup.transport, CMD_VEL)
+        assert modes(setup.transport) == [int(codec.Mode.PID), int(codec.Mode.IDLE)]
+
+
+def test_teardown_before_pid_confirmed():
+    asyncio.run(_teardown_before_pid_confirmed())
 
 
 async def _idle_drive_sends_zero_keepalive():
@@ -501,9 +608,10 @@ async def _link_loss_event_drops_drive_and_surfaces():
         await pilot.press("up")
         await wait_for(lambda: cmd_vels(setup.transport), "first CMD_VEL")
         setup.push_status(status_frame(mode=1))
-        await wait_for(
-            lambda: setup.session.store.latest_status is not None, "STATUS ingest"
-        )
+        # arm_and_drive already confirmed PID, so latest_status is set;
+        # wait for *this* beat to leave the script instead, or it lands
+        # after the clock jump and re-arms the loss window.
+        await wait_for(lambda: not setup.transport.script, "STATUS consumed")
         # Freeze the wire: advance past the host link-loss window so the
         # reader's check_link_loss publishes LINK_LOST.
         setup.clock.advance(5.0)

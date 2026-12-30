@@ -336,6 +336,10 @@ async def _drive_stream_notice_behind_steering():
         await pilot.press("g")
         assert setup.app.armed
         await pilot.press("d")
+        # The entry gate (arlobot-47w9.15) holds steering until STATUS
+        # confirms PID, so mirror the sim's confirmation before driving.
+        setup.push_status(status_frame(mode=int(codec.Mode.PID)))
+        await wait_for(lambda: setup.app._drive_pid_seen, "PID confirmed")
         await pilot.press("up")
         await wait_for(
             lambda: any(

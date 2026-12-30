@@ -314,6 +314,17 @@ class ConsoleApp(App[None]):
                 # accepted the clear, sooner than the next STATUS flag.
                 self._estop_optimistic = False
                 self._update_estop_banner()
+            elif (
+                not result.ok
+                and result.msg_id == int(codec.MsgId.SET_MODE)
+                and self.drive_active
+                and not self._drive_pid_seen
+            ):
+                # DRIVE entry was rejected (arlobot-47w9.15): the sim
+                # refused PID (not armed, ESTOP, …), so the stick would
+                # only ever earn WRONG_MODE NACKs. Drop DRIVE with the
+                # reason instead of silently dead arrows.
+                self._exit_drive("sim rejected PID mode", stop_commands=False)
             # The REPL pane owns command results: it resolves the pending
             # marker with the shared CLI wording (ACK/NACK).
             self.query_one(ReplPane).note_command_result(result)
@@ -601,7 +612,11 @@ class ConsoleApp(App[None]):
             return
         self._teleop.press(key)
         command = self._teleop.command()
-        if not command.is_zero:
+        # Entry gate (arlobot-47w9.15): the session's CMD_VEL slot
+        # outranks the FIFO, so steering sent before STATUS confirms PID
+        # would overtake SET_MODE(pid) and hit a still-IDLE sim. The
+        # held set keeps the key; the next tick after confirmation sends.
+        if not command.is_zero and self._drive_pid_seen:
             self._teleop_sending = True
             self._send_vel(command)
         # Repaint now: the pane otherwise only re-renders on the next
@@ -625,15 +640,18 @@ class ConsoleApp(App[None]):
             return
         self._teleop.expire()
         if self._teleop.held:
-            self._teleop_sending = True
-            self._send_vel(self._teleop.command())
+            if self._drive_pid_seen:  # entry gate, see action_teleop_key
+                self._teleop_sending = True
+                self._send_vel(self._teleop.command())
         elif self._teleop_sending:
             # Held-set just went empty: one explicit zero (MCU 2 s timeout
             # in protocol §5.2 stays the backstop, not the mechanism).
             self._teleop_sending = False
             self._send_vel(ZERO)
             self._refresh_teleop_status()
-        elif self._clock() - (self._last_drive_send or 0.0) >= DRIVE_KEEPALIVE_S:
+        elif self._drive_pid_seen and self._clock() - (
+            self._last_drive_send or 0.0
+        ) >= (DRIVE_KEEPALIVE_S):
             # Idle in DRIVE: keep the sim's PID command timeout fed with a
             # zero-velocity keepalive, so pausing between maneuvers never
             # drops the robot out of PID (the sim would ramp to zero and
@@ -678,7 +696,11 @@ class ConsoleApp(App[None]):
         self._teleop.clear()
         self._teleop_sending = False
         if was_active and stop_commands and self.session.connected:
-            self._send_vel(ZERO)
+            if self._drive_pid_seen:
+                # A sim that never confirmed PID cannot be PID-driving;
+                # the zero would only earn a WRONG_MODE NACK. The
+                # SET_MODE(IDLE) below is the catch-all either way.
+                self._send_vel(ZERO)
             self.session.submit(
                 int(codec.MsgId.SET_MODE),
                 codec.set_mode_encode(codec.SetModeFields(mode=int(codec.Mode.IDLE))),
