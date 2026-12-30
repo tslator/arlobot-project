@@ -273,15 +273,25 @@ class LinkClient:
                 data = self._transport.read(remaining)
             except ReadTimeout:
                 return None
+            # Consume every frame in this read: the first match settles
+            # the exchange, but frames coalesced after it in the same
+            # transport read are queued for ``poll`` rather than dropped.
+            outcome: tuple[CommandResult, Frame | None] | None = None
             for frame in self._framer.feed(data, self._clock()):
+                if outcome is not None:
+                    self._rx.append(frame)
+                    continue
                 if expect is not None and frame.msg_id == expect:
-                    return CommandResult(msg_id=msg_id, seq=seq), frame
+                    outcome = (CommandResult(msg_id=msg_id, seq=seq), frame)
+                    continue
                 verdict = self._match(frame, msg_id, seq)
                 if verdict is None:
                     self._rx.append(frame)
                     continue
                 _, err = verdict
-                return CommandResult(msg_id=msg_id, seq=seq, nack_code=err), None
+                outcome = (CommandResult(msg_id=msg_id, seq=seq, nack_code=err), None)
+            if outcome is not None:
+                return outcome
 
     @staticmethod
     def _match(frame: Frame, msg_id: int, seq: int) -> tuple[bool, int | None] | None:

@@ -90,6 +90,29 @@ def hello_ack_bytes(major: int = 0, minor: int = 6) -> bytes:
     return codec.frame_encode(int(codec.MsgId.HELLO_ACK), 0, body)
 
 
+def status_bytes(packet_number: int = 0) -> bytes:
+    body = codec.status_encode(
+        codec.StatusFields(
+            mode=0,
+            flags=0,
+            cmd_age_ms=0,
+            v_cmd=0.0,
+            w_cmd=0.0,
+            v_meas=0.0,
+            w_meas=0.0,
+            uptime_ms=0,
+            packet_number=packet_number,
+            resync_count=0,
+        )
+    )
+    return codec.frame_encode(int(codec.MsgId.STATUS), 0, body)
+
+
+def cfg_snapshot_bytes(key: int = 0x0001, value: float = 1.0) -> bytes:
+    body = codec.cfg_snapshot_encode(codec.CfgSnapshotFields(key=key, value=value))
+    return codec.frame_encode(int(codec.MsgId.CFG_SNAPSHOT), 0, body)
+
+
 def make_client(
     script: list[object] | None = None,
 ) -> tuple[LinkClient, FakeTransport]:
@@ -271,6 +294,51 @@ class TestCommand:
         client, transport = make_client()
         client.close()
         assert transport.closed
+
+
+class TestCoalescedFrames:
+    """Frames coalesced with the matching response in one transport read
+    are preserved for ``poll``, not dropped (arlobot-47w9.6)."""
+
+    def test_ack_then_status_in_one_read(self) -> None:
+        client, _ = make_client(
+            [ack_bytes(int(codec.MsgId.SET_MODE), 0) + status_bytes()]
+        )
+        assert client.command(int(codec.MsgId.SET_MODE), b"\x00").ok
+        frames = client.poll()
+        assert [f.msg_id for f in frames] == [int(codec.MsgId.STATUS)]
+
+    def test_status_then_ack_in_one_read(self) -> None:
+        # Guard: pre-match telemetry was already queued; the fix must
+        # not regress that path.
+        client, _ = make_client(
+            [status_bytes() + ack_bytes(int(codec.MsgId.SET_MODE), 0)]
+        )
+        assert client.command(int(codec.MsgId.SET_MODE), b"\x00").ok
+        frames = client.poll()
+        assert [f.msg_id for f in frames] == [int(codec.MsgId.STATUS)]
+
+    def test_ack_then_multiple_telemetry_in_one_read(self) -> None:
+        client, _ = make_client(
+            [
+                ack_bytes(int(codec.MsgId.SET_MODE), 0)
+                + status_bytes()
+                + cfg_snapshot_bytes()
+            ]
+        )
+        assert client.command(int(codec.MsgId.SET_MODE), b"\x00").ok
+        frames = client.poll()
+        assert [f.msg_id for f in frames] == [
+            int(codec.MsgId.STATUS),
+            int(codec.MsgId.CFG_SNAPSHOT),
+        ]
+
+    def test_hello_ack_then_status_in_one_read(self) -> None:
+        # The expect-frame path (HELLO) preserves post-match frames too.
+        client, _ = make_client([hello_ack_bytes() + status_bytes()])
+        assert client.hello().board_id == 0x51C7_0001
+        frames = client.poll()
+        assert [f.msg_id for f in frames] == [int(codec.MsgId.STATUS)]
 
 
 class TestPoll:
