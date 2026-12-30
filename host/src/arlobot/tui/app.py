@@ -16,7 +16,12 @@ on the reader thread — are forwarded into the UI thread with
 :meth:`App.post_message` (the one documented thread-safe Textual call).
 The non-blocking command paths (``send_estop`` / ``send_cmd_vel`` /
 ``submit``) only enqueue onto the reader's slots, so calling them from a
-binding action is safe by the session's own contract.
+binding action is safe by the session's own contract. The one exception
+is the unmount stop path (bead arlobot-47w9.4): ``on_unmount`` sends the
+DRIVE-exit zero/IDLE pair straight through the client — the session's
+queues are purged by ``shutdown()``, so a queued stop could vanish
+before the link closes — with the wait bounded by the client's own
+frozen ACK budget.
 
 Focus model (tmux-style): ``Input`` swallows printable keys while focused
 (spike finding), so ``Esc`` blurs focus (input *or* console log) and only
@@ -69,7 +74,7 @@ from arlobot.console import (
     PoseEstimator,
 )
 from arlobot.gen import codec
-from arlobot.link import CommandResult, TcpTransport
+from arlobot.link import CommandResult, LinkClient, TcpTransport
 
 from .keys import kbd
 from .repl import DRIVE_STREAM_WINDOW_S, ReplPane
@@ -112,6 +117,25 @@ class LinkFailedMessage(Message):
     def __init__(self, reason: str) -> None:
         self.reason = reason
         super().__init__()
+
+
+def _deliver_stop(
+    client: LinkClient, msg_id: int, body: bytes, label: str
+) -> list[str]:
+    """Send one stop command straight through the client; report failure.
+
+    ``LinkClient.command`` bounds its own wait with the frozen ACK
+    timeout/retry budget, so this can never hang the quit path. A NACK is
+    a result rather than an exception, so it is turned into a failure
+    line here; an exception (timeout, link death) is reported too.
+    """
+    try:
+        result = client.command(msg_id, body)
+    except Exception as exc:  # noqa: BLE001 — a stop failure must not block quit
+        return [f"DRIVE stop on quit: {label} failed: {exc}"]
+    if not result.ok:
+        return [f"DRIVE stop on quit: {label} NACKed (code {result.nack_code})"]
+    return []
 
 
 class ConsoleApp(App[None]):
@@ -250,7 +274,57 @@ class ConsoleApp(App[None]):
         # Stop new callbacks before shutting down the session. Messages
         # already queued may still be dispatched while the screen is removed.
         self.session.unsubscribe(self._forward_event)
-        self.session.shutdown()
+        # A normal quit must stop motion exactly like an explicit DRIVE
+        # exit (bead arlobot-47w9.4): the zero/IDLE pair has to reach the
+        # wire *before* the link closes, and shutdown() purges queued
+        # commands, so the pair goes straight through the client here.
+        failures = self._stop_motion_before_shutdown()
+        if not self.session.shutdown():
+            failures.append("session reader did not stop before the shutdown deadline")
+        for line in failures:
+            # The ReplPane transcript is gone by now: stderr is the only
+            # channel that survives unmount.
+            print(f"arlobot: {line}", file=sys.stderr)
+
+    def _stop_motion_before_shutdown(self) -> list[str]:
+        """Send the DRIVE-exit zero/IDLE pair before the link closes.
+
+        Returns the failure lines for the caller to report (empty when
+        everything was ACKed or nothing needed stopping). Each command's
+        wait is bounded by the client's frozen ACK budget, so quitting
+        can never hang on a dead link.
+        """
+        if not self.drive_active:
+            return []
+        # The one documented exception to the link-isolation rule above:
+        # the queues are purge-prone during shutdown, so the stop must
+        # bypass them and go directly to the client the reader owns
+        # (session._client is private by design; this is the sole reader).
+        client = self.session._client
+        if client is None or not self.session.connected:
+            return []
+        failures: list[str] = []
+        if self._drive_pid_seen:
+            # A sim that never confirmed PID cannot be PID-driving; the
+            # zero would only earn a WRONG_MODE NACK (mirrors _exit_drive).
+            failures.extend(
+                _deliver_stop(
+                    client,
+                    int(codec.MsgId.CMD_VEL),
+                    codec.cmd_vel_encode(codec.CmdVelFields(v_m_s=0.0, w_rad_s=0.0)),
+                    "zero CMD_VEL",
+                )
+            )
+        # SET_MODE(IDLE) is the catch-all even when the zero was skipped.
+        failures.extend(
+            _deliver_stop(
+                client,
+                int(codec.MsgId.SET_MODE),
+                codec.set_mode_encode(codec.SetModeFields(mode=int(codec.Mode.IDLE))),
+                "SET_MODE idle",
+            )
+        )
+        return failures
 
     # -- link lifecycle (thread worker: the UI thread never blocks) ----------
 

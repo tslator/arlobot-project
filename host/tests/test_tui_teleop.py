@@ -779,6 +779,140 @@ def test_escape_blurs_the_console_log():
     asyncio.run(_escape_blurs_the_console_log())
 
 
+# -- quit-while-driving stop path (arlobot-47w9.4) ------------------------------
+
+
+class CloseSnapshotTransport(QuietTransport):
+    """QuietTransport that records how many frames were written at close().
+
+    Lets the quit tests prove the stop pair reached the wire *before*
+    the link closed, not merely that it was attempted.
+    """
+
+    def __init__(self, *args, **kwargs) -> None:
+        super().__init__(*args, **kwargs)
+        self.written_at_close: int | None = None
+
+    def close(self) -> None:
+        if self.written_at_close is None:
+            self.written_at_close = len(self.written)
+        super().close()
+
+
+class SilentTransport(QuietTransport):
+    """QuietTransport whose MCU twin stops answering once silenced.
+
+    With ``silence=True`` every later write goes unanswered, so the quit
+    stop pair deterministically exhausts its ACK budget and the failure
+    reporting path is what the test observes.
+    """
+
+    def __init__(self, *args, **kwargs) -> None:
+        super().__init__(*args, **kwargs)
+        self.silence = False
+
+    def respond(self, frame: codec.Frame) -> None:
+        if self.silence:
+            return
+        super().respond(frame)
+
+
+def frame_indices(transport: QuietTransport, msg_id: int) -> list[int]:
+    """Write positions of every frame with ``msg_id`` (ordering proofs)."""
+    return [
+        i
+        for i, raw in enumerate(transport.written)
+        if codec.frame_decode(raw).msg_id == msg_id
+    ]
+
+
+async def _quit_while_driving_stops_before_close():
+    """Normal quit during DRIVE: zero CMD_VEL + SET_MODE(IDLE) reach the
+    wire before the transport closes, in the DRIVE-exit order
+    (arlobot-47w9.4 AC 1).
+
+    The stop goes straight through the client while the reader thread is
+    still polling, so the reader may steal a stop command's ACK and force
+    a retry — the wire assertions below are deliberately about frames
+    written, not about how many exchanges completed cleanly.
+    """
+    setup = TeleopSetup(transport_cls=CloseSnapshotTransport)
+    async with setup.app.run_test() as pilot:
+        await arm_and_drive(setup, pilot)
+        await pilot.press("up")
+        # Wait for the nonzero CMD_VEL *and* its ACK to be consumed, so
+        # the reader's exchange is finished before the quit begins.
+        await wait_for(
+            lambda: cmd_vels(setup.transport) and not setup.transport.pending,
+            "CMD_VEL sent and ACKed",
+        )
+        await pilot.press("q")
+    transport = setup.transport
+    assert transport.closed
+    assert transport.written_at_close is not None
+    last_vel = cmd_vels(transport)[-1]
+    assert (last_vel.v_m_s, last_vel.w_rad_s) == (0.0, 0.0)
+    assert modes(transport)[-1] == int(codec.Mode.IDLE)
+    zero_idx = frame_indices(transport, CMD_VEL)[-1]
+    idle_idx = frame_indices(transport, SET_MODE)[-1]
+    assert zero_idx < transport.written_at_close  # zero before close
+    assert idle_idx < transport.written_at_close  # IDLE before close
+    assert zero_idx < idle_idx  # zero first, then IDLE (mirrors _exit_drive)
+
+
+def test_quit_while_driving_stops_before_close():
+    asyncio.run(_quit_while_driving_stops_before_close())
+
+
+async def _quit_when_disconnected_sends_nothing():
+    """Quit after the link already died: nothing may be written (the stop
+    path must no-op, not raise), and teardown stays clean
+    (arlobot-47w9.4 AC 2)."""
+    setup = TeleopSetup(transport_cls=CloseSnapshotTransport)
+    async with setup.app.run_test() as pilot:
+        await arm_and_drive(setup, pilot)
+        await pilot.press("up")
+        await wait_for(lambda: cmd_vels(setup.transport), "first CMD_VEL")
+        setup.push_status(LinkLost("peer gone"))
+        await wait_for(lambda: not setup.session.connected, "reader stopped")
+        assert not setup.app.drive_active
+        n_written = len(setup.transport.written)
+        await pilot.press("q")
+    assert setup.transport.closed
+    assert len(setup.transport.written) == n_written  # quit wrote nothing
+
+
+def test_quit_when_disconnected_sends_nothing():
+    asyncio.run(_quit_when_disconnected_sends_nothing())
+
+
+async def _quit_stop_failure_is_reported(capsys):
+    """Unanswered stop commands are reported on stderr (the transcript is
+    gone by unmount) even though the frames still hit the wire, and the
+    quit itself completes (arlobot-47w9.4 AC 1, bounded failure path)."""
+    setup = TeleopSetup(transport_cls=SilentTransport)
+    async with setup.app.run_test() as pilot:
+        await arm_and_drive(setup, pilot)
+        await pilot.press("up")
+        await wait_for(
+            lambda: cmd_vels(setup.transport) and not setup.transport.pending,
+            "CMD_VEL sent and ACKed",
+        )
+        setup.transport.silence = True  # the sim stops answering
+        await pilot.press("q")
+    assert setup.transport.closed
+    err = capsys.readouterr().err
+    assert "DRIVE stop on quit: zero CMD_VEL failed" in err
+    assert "DRIVE stop on quit: SET_MODE idle failed" in err
+    # The frames were still written (retries) before the link closed.
+    assert cmd_vels(setup.transport)[-1].v_m_s == pytest.approx(0.0)
+    assert modes(setup.transport)[-1] == int(codec.Mode.IDLE)
+
+
+def test_quit_stop_failure_is_reported(capsys):
+    asyncio.run(_quit_stop_failure_is_reported(capsys))
+
+
 # -- snapshot --------------------------------------------------------------------
 
 
