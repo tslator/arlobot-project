@@ -210,7 +210,15 @@ static void rig_feed(void *user) {
     g_feed_calls++;
 }
 
-static const arlo_nvm_ops_t k_ops = {rig_read, rig_write, rig_erase, rig_feed, NULL};
+static const arlo_nvm_ops_t k_ops = {rig_read, rig_write, rig_erase, rig_feed,
+                                     NULL,     NULL,      NULL,      NULL};
+
+/* ports/fault.h low-voltage port (arlobot-thlj.3): referenced only by
+ * nvmcore's default-ops binding; this suite injects k_ops with the LVD
+ * hooks NULL, so it is never called — the stub only closes the link. */
+bool fault_lvd_event(void) {
+    return false;
+}
 
 /* Boot a fresh core view over the currently open backing file. */
 static void boot_core(void) {
@@ -1757,8 +1765,8 @@ static bool flash_erase_rows(void *user, uint16_t off, uint16_t n_rows) {
     return true;
 }
 
-static const arlo_nvm_ops_t k_flash_ops = {flash_read, flash_write_rows, flash_erase_rows, NULL,
-                                           NULL};
+static const arlo_nvm_ops_t k_flash_ops = {
+    flash_read, flash_write_rows, flash_erase_rows, NULL, NULL, NULL, NULL, NULL};
 
 void test_erase_aware_flash_contract(void) {
     arlo_config_t cfg, v3;

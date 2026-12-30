@@ -146,13 +146,40 @@ typedef enum {
  * safety-v0 §2). Called after each successfully completed row write or
  * erase row — never after a failed row, and never before the first row.
  * The adapter binds it to its WDT feed (sim: wdt_feed; PSoC: the WDT
- * reload); the core never touches a watchdog directly. */
+ * reload); the core never touches a watchdog directly.
+ *
+ * LVD hooks (arlobot-thlj.3, optional, NULL = disabled): the low-voltage
+ * detection seam for the two blocking loops (commit and full erase). The
+ * safety spec requires a low-voltage event to force IDLE (relay off)
+ * immediately (safety-v0 §2), but a blocking loop is exactly where the
+ * superloop cannot poll the port itself — so the core polls at the same
+ * inter-row sites as the feed hook (never inside a row operation):
+ *  - lvd_poll(user): true = a low-voltage event fired (consuming the
+ *    latch, ports/fault.h fault_lvd_event semantics). Polled after each
+ *    successfully completed row; the first true arms the event and stops
+ *    further polling for the rest of THIS operation (one event per
+ *    blocking op — a repeated force-IDLE mid-op adds nothing, and the
+ *    next control tick re-arms detection).
+ *  - lvd_event(user): called exactly once, immediately after the first
+ *    true poll. The integrator binds it to its safe-state action (force
+ *    IDLE + synchronous safe output write). NULL = the true poll only
+ *    stops further polling for the rest of the operation (detection
+ *    without an action — the default composition, where the linked
+ *    adapter's control-tick poll is the responder).
+ * The operation is NOT aborted on a true poll: relay-off does not tear
+ * the blob, and LVD is interrupt-not-reset by design (safety §2, nvram
+ * §4 req. 7), so the erase/commit completes normally afterwards.
+ * lvd_user is the hook pair's context (independent of the row ops'
+ * user, which belongs to the medium adapter). */
 typedef struct arlo_nvm_ops {
     bool (*read)(void *user, uint16_t off, uint8_t *buf, uint16_t len);
     bool (*write_rows)(void *user, uint16_t off, const uint8_t *buf, uint16_t n_rows);
     bool (*erase_rows)(void *user, uint16_t off, uint16_t n_rows);
     void (*feed)(void *user);
     void *user;
+    bool (*lvd_poll)(void *user);
+    void (*lvd_event)(void *user);
+    void *lvd_user;
 } arlo_nvm_ops_t;
 
 /* One blob's bookkeeping: slot states, blob state, fault flag (§5

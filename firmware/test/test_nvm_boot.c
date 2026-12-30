@@ -105,7 +105,7 @@ static bool rig_erase(void *user, uint16_t off, uint16_t n_rows) {
     return true;
 }
 
-static const arlo_nvm_ops_t k_ops = {rig_read, rig_write, rig_erase, NULL, NULL};
+static const arlo_nvm_ops_t k_ops = {rig_read, rig_write, rig_erase, NULL, NULL, NULL, NULL, NULL};
 
 /* ---- default-port rig: the ports/nvm.h globals ----------------------------
  * arlo_nvm_init with ops == NULL binds nvmcore's default_ops onto these
@@ -160,6 +160,13 @@ bool nvm_erase_rows(uint16_t off, uint16_t n_rows) {
 void nvm_wdt_feed(void) {
     g_feed_count++;
     evt_push('F', -1);
+}
+
+/* ports/fault.h low-voltage port (arlobot-thlj.3): reached only through
+ * nvmcore's default-ops inter-row poll; this suite never arms a low-
+ * voltage event, so the latch reads false (link-closure stub). */
+bool fault_lvd_event(void) {
+    return false;
 }
 
 void setUp(void) {

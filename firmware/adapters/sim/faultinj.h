@@ -128,6 +128,16 @@ int arlo_faultinj_nvm_erase_hook(uint16_t off, uint16_t n_rows);
  * Unset or invalid = 0 (feed passes through). */
 int arlo_faultinj_nvm_no_feed(void);
 
+/* Low-voltage event injection (arlobot-thlj.3): ARLO_SIM_LVD_AFTER_MS=<ms>
+ * (1..600000, boot-relative port uptime — the same clock as the stall
+ * pins) arms a ONE-SHOT low-voltage event: the hook returns 1 exactly
+ * once, on the first poll at or after <ms>, mirroring the PSoC sticky-bit
+ * semantics (the first consumer to poll consumes the latch). This is how
+ * the sim demonstrates the core's LVD consumers end-to-end: the control-
+ * tick poll and the inter-row polls of the blocking commit/erase loops
+ * (core/app.c, core/nvmcore.c). Unset or invalid = always 0. */
+int arlo_faultinj_lvd_hook(uint32_t uptime_ms);
+
 /* Boot-fault marker (safety-v0 §2 case S6): returns
  * the taxonomy code the fi build must latch at boot from
  * ARLO_SIM_BOOT_FAULT. Only "hard_fault" is modelled (code 3 -> mask bit

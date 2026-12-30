@@ -52,6 +52,13 @@ void nvm_wdt_feed(void) {
     TEST_FAIL_MESSAGE("default nvm port used: tests must inject an ops table");
 }
 
+/* ports/fault.h low-voltage port: only nvmcore's default-ops binding
+ * (arlobot-thlj.3) references it, and this suite always injects its own
+ * ops table, so it is never called — the stub only closes the link. */
+bool fault_lvd_event(void) {
+    return false;
+}
+
 static arlo_safety_t saf;
 
 /* ---- commit-window regression rig (ops-table seam, C20 / ADR-0030) -------
@@ -148,7 +155,8 @@ static bool fnvm_erase_rows(void *user, uint16_t off, uint16_t n_rows) {
     return true;
 }
 
-static const arlo_nvm_ops_t k_fake_ops = {fnvm_read, fnvm_write_rows, fnvm_erase_rows, NULL, NULL};
+static const arlo_nvm_ops_t k_fake_ops = {
+    fnvm_read, fnvm_write_rows, fnvm_erase_rows, NULL, NULL, NULL, NULL, NULL};
 
 static void fnvm_reset(void) {
     memset(&fnvm, 0, sizeof fnvm);

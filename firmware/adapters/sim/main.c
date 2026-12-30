@@ -183,8 +183,10 @@ static void sim_nvm_feed(void *user) {
     wdt_feed();
 }
 
-static const arlo_nvm_ops_t g_sim_nvm_ops = {sim_nvm_read, sim_nvm_write_rows, sim_nvm_erase_rows,
-                                             sim_nvm_feed, NULL};
+/* lvd_poll/lvd_event/lvd_user NULL: the app composition (core/app.c
+ * boot_core) binds the LVD hooks on top of this table (arlobot-thlj.3). */
+static const arlo_nvm_ops_t g_sim_nvm_ops = {
+    sim_nvm_read, sim_nvm_write_rows, sim_nvm_erase_rows, sim_nvm_feed, NULL, NULL, NULL, NULL};
 
 /* S5 injection state (see SIM_WDT_STALL_MULT): 0 disables the hook; the
  * injection fires once per process, timed from the client connect. */

@@ -445,6 +445,41 @@ int arlo_faultinj_nvm_no_feed(void) {
     return g_nvm_no_feed;
 }
 
+/* ---- low-voltage event injection (arlobot-thlj.3) -----------------------
+ * One-shot LVD event at a boot-relative uptime (model contract in
+ * faultinj.h): self-arms from the env once per process, then fires on the
+ * first poll at or after the pin and stays consumed — the sticky-bit
+ * semantics the PSoC port guarantees (ports/fault.h), so whichever
+ * consumer polls first (control tick or an inter-row site) is the one
+ * that sees and acts on the event. */
+
+static uint32_t g_lvd_after_ms; /* 0 = injection disabled (never armed) */
+static int g_lvd_fired;         /* 1 = the one-shot has been consumed */
+static int g_lvd_env_checked;   /* the hook self-arms from env once per process */
+
+int arlo_faultinj_lvd_hook(uint32_t uptime_ms) {
+    if (!g_lvd_env_checked) {
+        const char *env;
+        unsigned long v = 0;
+        g_lvd_env_checked = 1;
+        env = getenv("ARLO_SIM_LVD_AFTER_MS");
+        if (env != NULL && env[0] != '\0' &&
+            fi_parse_env("ARLO_SIM_LVD_AFTER_MS", env, 1UL, 600000UL, &v)) {
+            g_lvd_after_ms = (uint32_t)v;
+            fprintf(
+                stderr,
+                "arlobot_sim: lvd injection armed — one low-voltage event at >= %lu ms uptime\n",
+                v);
+        }
+    }
+    if (g_lvd_after_ms == 0u || g_lvd_fired || uptime_ms < g_lvd_after_ms) {
+        return 0;
+    }
+    g_lvd_fired = 1;
+    fprintf(stderr, "arlobot_sim: lvd injection firing at %u ms uptime\n", uptime_ms);
+    return 1;
+}
+
 /* ---- encoder-spike injection ------------------------------------------
  * Env-armed one-shot count spike (the model contract is in faultinj.h).
  * Each spiked tick adds a fixed +1000 counts to the LEFT plant encoder

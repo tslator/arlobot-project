@@ -43,7 +43,8 @@ static int g_wdt_feeds;
  * erase-row call appends an entry, so a test can pin the physical output
  * state AT the first erase row — the last-value fakes alone cannot see
  * ordering across the two seams. kind: 'L'/'R' = pwm write (value is the
- * center offset), 'K' = relay write, 'E' = erase-row call. */
+ * center offset), 'K' = relay write, 'E' = erase-row call, 'W' = row-write
+ * call (the blocking-commit rows, for the mid-commit LVD ordering). */
 #define EVT_CAP 512U
 static struct {
     char kind;
@@ -75,6 +76,7 @@ bool nvm_write_rows(uint16_t off, const uint8_t *buf, uint16_t n_rows) {
     if ((uint32_t)off + bytes > FAKE_NVM_SIZE) {
         return false;
     }
+    evt_push('W', (int)off); /* row-write call, ordered like 'E' (LVD mid-commit) */
     memcpy(&g_medium[off], buf, bytes);
     g_now += g_commit_cost_ms; /* the blocking-commit time model */
     return true;
@@ -98,6 +100,16 @@ bool nvm_erase_rows(uint16_t off, uint16_t n_rows) {
  * counter g_wdt_feeds (fault.h seam), not this seam, so it is a sink: the
  * inter-row feed placement itself is pinned by test_nvm_boot. */
 void nvm_wdt_feed(void) {}
+
+/* ports/fault.h low-voltage port (arlobot-thlj.3): a one-shot latch the
+ * tests arm with g_lvd_pending; the first poll after arming consumes it
+ * (the PSoC sticky-bit semantics), so a run sees at most one event. */
+static int g_lvd_pending;
+bool fault_lvd_event(void) {
+    int pending = g_lvd_pending;
+    g_lvd_pending = 0;
+    return pending != 0;
+}
 
 uint32_t time_ms(void) {
     return g_now;
@@ -255,6 +267,7 @@ void setUp(void) {
     g_nvm_fail_erase = 0;
     g_link_fail = 0;
     g_wdt_feeds = 0;
+    g_lvd_pending = 0;
     g_nevt = 0;
     g_pwm_l = g_pwm_r = g_relay = 0;
     g_enc_l = g_enc_r = 0;
@@ -551,6 +564,31 @@ static int last_evt_before(char kind, int limit) {
     return 0x7FFF;
 }
 
+/* Index of the nth (0-based) event of `kind`, or -1 when fewer exist. */
+static int nth_evt_idx(char kind, int n) {
+    for (size_t i = 0; i < g_nevt; i++) {
+        if (g_evt[i].kind == kind) {
+            if (n == 0) {
+                return (int)i;
+            }
+            n--;
+        }
+    }
+    return -1;
+}
+
+/* Index of the last event of `kind` strictly before `limit`, or -1 when no
+ * such event exists (index form of last_evt_before: -1 can never alias a
+ * real position). */
+static int idx_last_evt_before(char kind, int limit) {
+    for (int i = limit - 1; i >= 0; i--) {
+        if (g_evt[i].kind == kind) {
+            return i;
+        }
+    }
+    return -1;
+}
+
 /* Drive the loop into RAW with the relay energized and an off-center PWM
  * actually applied to the ports. Entry arms the 500 ms settle hold, so
  * the RAW request only lands once the window elapses; the PINGs feed the
@@ -653,6 +691,125 @@ static void test_nvm_erase_failure_path_keeps_safe_outputs_first(void) {
     TEST_ASSERT_EQUAL_UINT(ARLO_FAULT_NVM_ERASE_FAILED, code);
 }
 
+/* ---- low-voltage → safe motor shutdown (arlobot-thlj.3) -------------------
+ * safety-v0 §2: a low-voltage event must force IDLE (relay off)
+ * immediately. The consumer polls fault_lvd_event() in the control tick
+ * and the core polls it at the inter-row sites of the two blocking loops,
+ * so no blocking window can delay the relay drop past one row. */
+
+/* LVD while driving in RAW: the tick that sees the event must end with
+ * safe physical outputs (centered PWM, relay off) and an IDLE FSM — the
+ * relay drops in the SAME tick, before any further live output. */
+static void test_lvd_while_driving_forces_safe_outputs_same_tick(void) {
+    send_hello();
+    step();
+    enter_raw_with_motion();
+
+    g_nevt = 0; /* pin only the LVD tick */
+    g_lvd_pending = 1;
+    g_now += 20U;
+    step();
+
+    TEST_ASSERT_EQUAL_INT_MESSAGE(0, last_evt_before('L', (int)g_nevt),
+                                  "left PWM not centered on the LVD tick");
+    TEST_ASSERT_EQUAL_INT_MESSAGE(0, last_evt_before('R', (int)g_nevt),
+                                  "right PWM not centered on the LVD tick");
+    TEST_ASSERT_EQUAL_INT_MESSAGE(0, last_evt_before('K', (int)g_nevt),
+                                  "relay not off on the LVD tick");
+    TEST_ASSERT_EQUAL_UINT(ARLO_MODE_IDLE, app.modectl.mode);
+
+    /* The latch is one-shot (sticky-bit semantics): the next tick must
+     * not re-fire, and IDLE stays IDLE (no motion resumes on its own). */
+    g_now += 20U;
+    step();
+    TEST_ASSERT_EQUAL_UINT(ARLO_MODE_IDLE, app.modectl.mode);
+    TEST_ASSERT_EQUAL_INT(0, last_evt_before('L', (int)g_nevt));
+}
+
+/* LVD mid-NVM_ERASE: the erase handler already parks the outputs before
+ * the first row, so a safe write AFTER the first erase row can only come
+ * from the core's inter-row LVD hook — proving the blocking loop itself
+ * responds (safety-v0 §2 "immediately", including during blocking ops). */
+static void test_lvd_mid_erase_writes_safe_outputs_between_rows(void) {
+    arlo_nvm_erase_fields_t erase = {ARLO_NVM_ERASE_MAGIC};
+    uint8_t body[ARLO_NVM_ERASE_BODY_BYTES];
+    size_t n = 0;
+
+    send_hello();
+    step();
+    enter_raw_with_motion();
+
+    g_nevt = 0;
+    g_lvd_pending = 1;
+    TEST_ASSERT_EQUAL_INT(ARLO_OK, arlo_nvm_erase_encode(&erase, body, sizeof body, &n));
+    send_msg(ARLO_MSG_NVM_ERASE, body, n);
+    step(); /* the erase blocks inside the drain; reboot pending */
+
+    int e1 = nth_evt_idx('E', 0);
+    int e2 = nth_evt_idx('E', 1);
+    TEST_ASSERT_TRUE(e1 >= 0);
+    TEST_ASSERT_TRUE_MESSAGE(e2 > e1, "erase did not reach a second row");
+    int li = idx_last_evt_before('L', e2);
+    TEST_ASSERT_TRUE_MESSAGE(li > e1, "no safe PWM write between erase rows");
+    TEST_ASSERT_EQUAL_INT(0, g_evt[li].value);
+    TEST_ASSERT_EQUAL_INT(0, last_evt_before('K', e2));
+}
+
+/* LVD mid-CFG_SAVE commit: unlike the erase, the commit handler leaves
+ * the RAW outputs live (a save does not stop the machine), so the ONLY
+ * safe write in the row window comes from the core's inter-row hook. */
+static void test_lvd_mid_commit_writes_safe_outputs_between_rows(void) {
+    send_hello();
+    step();
+    enter_raw_with_motion();
+
+    g_nevt = 0;
+    g_lvd_pending = 1;
+    send_cfg_save(ARLO_CFG_SAVE_MAGIC);
+    step();
+
+    int w1 = nth_evt_idx('W', 0);
+    TEST_ASSERT_TRUE_MESSAGE(w1 >= 0, "commit wrote no rows");
+    int wlast = w1;
+    for (int k = 1; nth_evt_idx('W', k) >= 0; k++) {
+        wlast = nth_evt_idx('W', k);
+    }
+    TEST_ASSERT_TRUE_MESSAGE(wlast > w1, "commit wrote a single row");
+    int li = idx_last_evt_before('L', wlast);
+    TEST_ASSERT_TRUE_MESSAGE(li > w1, "no safe PWM write between commit rows");
+    TEST_ASSERT_EQUAL_INT(0, g_evt[li].value);
+}
+
+/* Guard: with no LVD event, nothing extra parks the outputs — the tick
+ * keeps writing the live RAW pair, and a commit writes no safe outputs
+ * between its rows. */
+static void test_no_lvd_event_never_writes_safe_outputs(void) {
+    send_hello();
+    step();
+    enter_raw_with_motion();
+
+    g_now += 20U;
+    step();
+    g_now += 20U;
+    step();
+    TEST_ASSERT_EQUAL_INT(120, last_evt_before('L', (int)g_nevt));
+    TEST_ASSERT_EQUAL_INT(-80, last_evt_before('R', (int)g_nevt));
+    TEST_ASSERT_EQUAL_INT(1, last_evt_before('K', (int)g_nevt));
+
+    g_nevt = 0;
+    send_cfg_save(ARLO_CFG_SAVE_MAGIC);
+    step();
+    int w1 = nth_evt_idx('W', 0);
+    TEST_ASSERT_TRUE(w1 >= 0);
+    int wlast = w1;
+    for (int k = 1; nth_evt_idx('W', k) >= 0; k++) {
+        wlast = nth_evt_idx('W', k);
+    }
+    TEST_ASSERT_TRUE(wlast > w1);
+    TEST_ASSERT_TRUE_MESSAGE(idx_last_evt_before('L', wlast) < w1,
+                             "safe write appeared between commit rows without LVD");
+}
+
 /* With no link to report on, a fault boot latches silently (the report
  * belongs to the boot, but there is no wire): the S6 marker pattern. */
 static void test_boot_fault_without_link_is_silent(void) {
@@ -699,6 +856,10 @@ int main(void) {
     RUN_TEST(test_reboot_handshake_and_boot_fault_report);
     RUN_TEST(test_nvm_erase_safe_outputs_before_first_erase_row);
     RUN_TEST(test_nvm_erase_failure_path_keeps_safe_outputs_first);
+    RUN_TEST(test_lvd_while_driving_forces_safe_outputs_same_tick);
+    RUN_TEST(test_lvd_mid_erase_writes_safe_outputs_between_rows);
+    RUN_TEST(test_lvd_mid_commit_writes_safe_outputs_between_rows);
+    RUN_TEST(test_no_lvd_event_never_writes_safe_outputs);
     RUN_TEST(test_boot_fault_without_link_is_silent);
     RUN_TEST(test_tx_error_is_sticky_and_consumed);
     RUN_TEST(test_timeout_clamp);

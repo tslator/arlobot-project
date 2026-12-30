@@ -97,6 +97,21 @@ void fault_wdt_feed(void) {
     wdt_feed();
 }
 
+/* ports/fault.h low-voltage latch (arlobot-thlj.3): the sim has no droop
+ * detector, so the default answer is "never". The fi build answers from
+ * the one-shot ARLO_SIM_LVD_AFTER_MS arm (faultinj.h), timed against
+ * this module's boot-relative uptime — the same clock as the stall pins
+ * — which lets the smoke rigs demonstrate the core's LVD consumers
+ * (control tick + inter-row polls) end-to-end. The default binary keeps
+ * the constant false (no faultinj symbol reaches it). */
+bool fault_lvd_event(void) {
+#ifdef ARLO_FAULT_INJECTION
+    return arlo_faultinj_lvd_hook(g_port_uptime_ms) != 0;
+#else
+    return false;
+#endif
+}
+
 /* --- ports/motor.h: the plant behind the actuator outputs ----------------- */
 
 void motor_set_pwm(motor_t wheel, int16_t pwm_us) {

@@ -382,6 +382,23 @@ static void write_motor_outputs(int pwm_l, int pwm_r, int relay_on) {
     motor_set_relay(relay_on != 0U);
 }
 
+/* LVD safe-state hooks for the blocking NVM loops (nvmcore.h lvd hooks,
+ * arlobot-thlj.3): the same action as the control-tick consumer below —
+ * force IDLE and push the safe physical outputs synchronously. The
+ * blocking operation is not aborted (relay-off does not tear the blob;
+ * LVD is interrupt-not-reset, safety-v0 §2). The poll wrapper ignores
+ * its user: the latch is a global port reading (ports/fault.h). */
+static bool app_lvd_poll(void *user) {
+    (void)user;
+    return fault_lvd_event();
+}
+
+static void app_lvd_event(void *user) {
+    arlo_app_t *app = (arlo_app_t *)user;
+    arlo_modectl_force_idle(&app->modectl);
+    write_motor_outputs(0, 0, 0);
+}
+
 /* System-class dispatcher (protocol §4, ADR-0033): RESET (0x08) and
  * NVM_ERASE (0x09). The session has already applied the pre-HELLO
  * (NOT_READY) and controlling-client (BUSY) gates and classifies both as
@@ -704,6 +721,22 @@ void arlo_app_control_tick(arlo_app_t *app) {
     float telem_hz;
 
     arlo_modectl_tick(&app->modectl, now);
+    /* Low-voltage response (safety-v0 §2, arlobot-thlj.3): a true
+     * fault_lvd_event() forces IDLE and pushes the safe physical outputs
+     * synchronously — before this tick's normal write-out — so the relay
+     * drops in the same tick the event is seen. Interim poll semantics:
+     * the PSoC adapter polls the sticky DLVI latch (ports/fault.h), so
+     * detection latency is bounded to one 20 ms tick and no event is
+     * missed between polls (the bit persists until read); arlobot-437s
+     * replaces the poll with the literal interrupt latch, and this
+     * consumer stays as-is either way. The blocking commit/erase loops
+     * poll the same port at their inter-row sites (nvmcore.h lvd hooks,
+     * wired in boot_core), so no blocking window delays the drop past
+     * one row. */
+    if (fault_lvd_event()) {
+        arlo_modectl_force_idle(&app->modectl);
+        write_motor_outputs(0, 0, 0);
+    }
     arlo_safety_tick(&app->safety, now); /* §4 loop-health feed (wall clock) */
     arlo_pid_update(&app->pid, app->meas_l, app->meas_r);
     if (app->modectl.relay_on && !app->modectl.settle_hold) {
@@ -817,6 +850,20 @@ static void boot_core(arlo_app_t *app, uint16_t boot_code) {
     arlo_config_init(&app->cfg); /* boot table: ROM defaults (§7) */
 
     arlo_nvm_init(&app->nvm, app->nvm_ops); /* NULL ops: ports/nvm.h globals */
+    /* LVD wiring (arlobot-thlj.3): the blocking commit/erase loops poll
+     * the low-voltage port at their inter-row sites and run this app's
+     * safe-state action on a true poll (nvmcore.h lvd hooks), so a droop
+     * during a blocking operation still drops the relay immediately.
+     * lvd_poll: keep an adapter-provided poll when the ops table brought
+     * one (the default binding already polls fault_lvd_event); otherwise
+     * bind the app's own poll so every composition — sim custom ops
+     * included — gets detection. lvd_event is always the app's: only the
+     * app owns the motor outputs. */
+    if (app->nvm.ops.lvd_poll == NULL) {
+        app->nvm.ops.lvd_poll = app_lvd_poll;
+    }
+    app->nvm.ops.lvd_event = app_lvd_event;
+    app->nvm.ops.lvd_user = app;
     arlo_nvm_boot(&app->nvm);
     memcpy(app->cal_body, arlo_nvm_cal_image(&app->nvm), sizeof app->cal_body);
     /* Persisted config wins over the ROM defaults when a VALID blob was

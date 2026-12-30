@@ -6,7 +6,8 @@
 #include <string.h>
 
 #include "caltab.h"
-#include "nvm.h" /* ports/nvm.h globals — the default ops binding */
+#include "fault.h" /* ports/fault.h fault_lvd_event — the default LVD poll */
+#include "nvm.h"   /* ports/nvm.h globals — the default ops binding */
 
 /* Region map (§2): blob base = 0x0000 (config) / 0x0200 (cal); slots are
  * 256 B apart inside the blob. */
@@ -340,8 +341,45 @@ static void default_feed(void *user) {
     nvm_wdt_feed();
 }
 
-static const arlo_nvm_ops_t default_ops = {default_read, default_write_rows, default_erase_rows,
-                                           default_feed, NULL};
+/* Inter-row low-voltage poll for the default composition (arlobot-thlj.3):
+ * same binding pattern as default_feed above — the linked adapter provides
+ * fault_lvd_event (ports/fault.h), so a production app that composes with
+ * ops == NULL still polls the low-voltage latch between rows. The default
+ * composition ships lvd_event == NULL (poll-only: the latch is consumed
+ * and the next control-tick poll re-sees it only if the adapter keeps it
+ * set); the app always wires its own safe-state action in boot_core
+ * (core/app.c), so the production path acts on the event mid-operation. */
+static bool default_lvd_poll(void *user) {
+    (void)user;
+    return fault_lvd_event();
+}
+
+static const arlo_nvm_ops_t default_ops = {default_read,
+                                           default_write_rows,
+                                           default_erase_rows,
+                                           default_feed,
+                                           NULL,
+                                           default_lvd_poll,
+                                           NULL,
+                                           NULL};
+
+/* Inter-row LVD check for the two blocking loops (nvmcore.h lvd hooks):
+ * the first true poll fires the integrator's event exactly once per
+ * blocking operation and stops further polling for the rest of it (a
+ * repeated force-IDLE mid-op adds nothing; the next control tick
+ * re-arms detection). The operation is NEVER aborted — relay-off does
+ * not tear the blob, and LVD is interrupt-not-reset (safety-v0 §2). */
+static void lvd_interrow_check(arlo_nvm_t *n, bool *seen) {
+    if (*seen || n->ops.lvd_poll == NULL) {
+        return;
+    }
+    if (n->ops.lvd_poll(n->ops.lvd_user)) {
+        *seen = true;
+        if (n->ops.lvd_event != NULL) {
+            n->ops.lvd_event(n->ops.lvd_user);
+        }
+    }
+}
 
 /* ---- public API -------------------------------------------------------- */
 
@@ -427,6 +465,7 @@ static arlo_nvm_commit_result_t commit_blob(arlo_nvm_t *n, arlo_nvm_blob_id_t bl
     uint16_t base;
     uint16_t i;
     uint32_t best_seq;
+    bool lvd_seen = false;
 
     if (n->busy != 0u) {
         return ARLO_NVM_COMMIT_BUSY; /* retry mid-save (§4 step 6): NACK(BUSY) */
@@ -500,6 +539,7 @@ static arlo_nvm_commit_result_t commit_blob(arlo_nvm_t *n, arlo_nvm_blob_id_t bl
     if (n->ops.feed) {
         n->ops.feed(n->ops.user);
     }
+    lvd_interrow_check(n, &lvd_seen);
     for (i = 0; i < n_payload_rows; i++) {
         uint16_t off = (uint16_t)(base + ARLO_NVM_HEADER_SIZE + (uint16_t)i * ROW_SIZE);
         if (!n->ops.write_rows(n->ops.user, off,
@@ -509,6 +549,7 @@ static arlo_nvm_commit_result_t commit_blob(arlo_nvm_t *n, arlo_nvm_blob_id_t bl
         if (n->ops.feed) {
             n->ops.feed(n->ops.user);
         }
+        lvd_interrow_check(n, &lvd_seen);
     }
 
     /* Step 5 (§4 step 5, Amendment A3 / ADR-0035): byte-exact identity check —
@@ -610,6 +651,7 @@ bool arlo_nvm_erase_all(arlo_nvm_t *n) {
      * assuming any state — the caller reboots anyway (ADR-0033). */
     {
         uint16_t row;
+        bool lvd_seen = false;
         for (row = 0; row < 64U; row++) {
             if (!n->ops.erase_rows(n->ops.user, (uint16_t)(row * ROW_SIZE), 1U)) {
                 return false;
@@ -617,6 +659,7 @@ bool arlo_nvm_erase_all(arlo_nvm_t *n) {
             if (n->ops.feed) {
                 n->ops.feed(n->ops.user);
             }
+            lvd_interrow_check(n, &lvd_seen);
         }
     }
     /* Guaranteed true FACTORY state, no nvm_error (§4): the post-erase
