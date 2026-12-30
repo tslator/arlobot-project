@@ -191,54 +191,125 @@ static void emit_cfg_snapshot(arlo_app_t *app, uint16_t key, float value) {
     }
 }
 
+/* True when the live store value for key differs from its ROM default.
+ * A persisted blob carries all 19 keys, so a stored value equal to the
+ * default is indistinguishable from "never configured" — the boot apply
+ * uses this to tell operator intent from table noise (see boot_core).
+ * Exact compare is deliberate: an untouched slot is a verbatim copy of
+ * the table entry. */
+static int cfg_differs_from_rom(const arlo_app_t *app, uint16_t key) {
+    int idx = arlo_config_index(key);
+    return idx >= 0 && app->cfg.values[idx] != arlo_config_keys[idx].default_value;
+}
+
+/* Read a store value for a live-apply pass: true when the key is in scope
+ * (only_key, when non-zero, restricts the pass to one explicitly set key),
+ * present in the store, and — for the boot pass (boot_only_changed) — when
+ * the value differs from its ROM default. */
+static int cfg_apply_value(const arlo_app_t *app, uint16_t key, int boot_only_changed,
+                           uint16_t only_key, float *out) {
+    if (only_key != 0U && key != only_key) {
+        return 0;
+    }
+    if (arlo_config_get(&app->cfg, key, out) != ARLO_CFG_OK) {
+        return 0;
+    }
+    return boot_only_changed ? cfg_differs_from_rom(app, key) : 1;
+}
+
+/* Finite and strictly positive: NaN fails every comparison, so one test
+ * rejects NaN, infinities, zero and negatives together. */
+static int app_pos_finite(float v) {
+    return v > 0.0f && v < 1e30f;
+}
+
 /* Live-apply hook (protocol §7 "CFG_SET applies live"): push the store's
  * pid.* gains and lim.* limits into the running PID instance through the
  * PID setters (gains without integrator reset; set_limits re-clamps
- * the stored target). track_width keeps the compiled kinematic — the
- * kin.* group persists in the store for its consumers. */
-static void apply_config_to_pid(arlo_app_t *app) {
+ * the stored target). boot_only_changed (the boot pass) pushes only the
+ * values that differ from their ROM default — see boot_core. only_key
+ * (the CFG_SET pass) restricts the apply to the one key the operator
+ * just set: the store's other entries may still be untouched ROM defaults,
+ * and pushing those would silently overwrite the adapter seeds. */
+static void apply_config_to_pid(arlo_app_t *app, int boot_only_changed, uint16_t only_key) {
     arlo_pid_params_t p = app->pid.params;
     arlo_pid_limits_t lm = app->pid.limits;
     float v;
-    if (arlo_config_get(&app->cfg, ARLO_CFG_PID_KP_L, &v) == ARLO_CFG_OK) {
+    if (cfg_apply_value(app, ARLO_CFG_PID_KP_L, boot_only_changed, only_key, &v)) {
         p.kp_l = v;
     }
-    if (arlo_config_get(&app->cfg, ARLO_CFG_PID_KI_L, &v) == ARLO_CFG_OK) {
+    if (cfg_apply_value(app, ARLO_CFG_PID_KI_L, boot_only_changed, only_key, &v)) {
         p.ki_l = v;
     }
-    if (arlo_config_get(&app->cfg, ARLO_CFG_PID_KD_L, &v) == ARLO_CFG_OK) {
+    if (cfg_apply_value(app, ARLO_CFG_PID_KD_L, boot_only_changed, only_key, &v)) {
         p.kd_l = v;
     }
-    if (arlo_config_get(&app->cfg, ARLO_CFG_PID_KP_R, &v) == ARLO_CFG_OK) {
+    if (cfg_apply_value(app, ARLO_CFG_PID_KP_R, boot_only_changed, only_key, &v)) {
         p.kp_r = v;
     }
-    if (arlo_config_get(&app->cfg, ARLO_CFG_PID_KI_R, &v) == ARLO_CFG_OK) {
+    if (cfg_apply_value(app, ARLO_CFG_PID_KI_R, boot_only_changed, only_key, &v)) {
         p.ki_r = v;
     }
-    if (arlo_config_get(&app->cfg, ARLO_CFG_PID_KD_R, &v) == ARLO_CFG_OK) {
+    if (cfg_apply_value(app, ARLO_CFG_PID_KD_R, boot_only_changed, only_key, &v)) {
         p.kd_r = v;
     }
     arlo_pid_set_params(&app->pid, &p);
-    if (arlo_config_get(&app->cfg, ARLO_CFG_LIM_V_MAX, &v) == ARLO_CFG_OK) {
+    if (cfg_apply_value(app, ARLO_CFG_LIM_V_MAX, boot_only_changed, only_key, &v)) {
         lm.v_max = v;
     }
-    if (arlo_config_get(&app->cfg, ARLO_CFG_LIM_W_MAX, &v) == ARLO_CFG_OK) {
+    if (cfg_apply_value(app, ARLO_CFG_LIM_W_MAX, boot_only_changed, only_key, &v)) {
         lm.w_max = v;
     }
-    if (arlo_config_get(&app->cfg, ARLO_CFG_LIM_ACCEL, &v) == ARLO_CFG_OK) {
+    if (cfg_apply_value(app, ARLO_CFG_LIM_ACCEL, boot_only_changed, only_key, &v)) {
         lm.accel = v;
     }
-    if (arlo_config_get(&app->cfg, ARLO_CFG_LIM_ACCEL_W, &v) == ARLO_CFG_OK) {
+    if (cfg_apply_value(app, ARLO_CFG_LIM_ACCEL_W, boot_only_changed, only_key, &v)) {
         lm.accel_w = v;
     }
     arlo_pid_set_limits(&app->pid, &lm);
 }
 
-/* True for the key families with a live consumer (pid 0x01xx,
- * lim 0x03xx); other families persist in the store only. */
+/* Kinematics live-apply (protocol §7): push kin.* into the loop's odom
+ * parameters — the cps <-> m/s conversions and STATUS.w_meas read
+ * app->odom_params, and the session integrator keeps its own copy for
+ * the pose update. The integrator's params are re-stamped in place so a
+ * mid-run kin change rescales future integration without discarding the
+ * accumulated pose. Values that are not finite and positive are skipped:
+ * CFG_SET cannot store them (the ROM bounds reject at the store), but a
+ * hand-crafted persisted blob could carry them. */
+static void apply_config_to_odom(arlo_app_t *app, int boot_only_changed, uint16_t only_key) {
+    arlo_odom_params_t o = app->odom_params;
+    float v;
+    if (cfg_apply_value(app, ARLO_CFG_KIN_WHEEL_RADIUS, boot_only_changed, only_key, &v) &&
+        app_pos_finite(v)) {
+        o.r = v;
+    }
+    if (cfg_apply_value(app, ARLO_CFG_KIN_TRACK_WIDTH, boot_only_changed, only_key, &v) &&
+        app_pos_finite(v)) {
+        o.L = v;
+    }
+    if (cfg_apply_value(app, ARLO_CFG_KIN_CPR, boot_only_changed, only_key, &v) &&
+        app_pos_finite(v)) {
+        o.cpr = v;
+    }
+    app->odom_params = o;
+    /* Boot passes run before arlo_session_init re-inits the odometer from
+     * app->odom_params (the write is harmless there); runtime passes
+     * require it, session_init being long past. */
+    app->session.odom.params = o;
+}
+
+/* True for the key families with a live consumer (pid 0x01xx, kin 0x0200,
+ * lim 0x03xx); other families persist in the store only.
+ * tmo.* (0x0400) is deliberately NOT live-applied: modectl.h documents
+ * ARLO_PID_CMD_TIMEOUT_MS and ARLO_RAW_WATCHDOG_MS as compile-time
+ * constants with the config keys as the intended future source, and the
+ * safety-v0 §7 ROM bounds are enforced at CFG_SET (protocol/spec.yaml) —
+ * the timeout keys stay persist-and-report until the watchdogs read
+ * them. */
 static int is_live_applied_key(uint16_t key) {
     uint16_t family = key & 0xFF00U;
-    return family == 0x0100U || family == 0x0300U;
+    return family == 0x0100U || family == 0x0200U || family == 0x0300U;
 }
 
 /* Map an arlo_cfg_result rejection onto the §5.3 NACK code. */
@@ -260,7 +331,7 @@ static uint8_t cfg_nack_code(arlo_cfg_result r) {
  *  - CFG_LOAD: magic-gated, then arlo_nvm_cfg_load over the live store
  *    (nvram §10): VALID reloads the persisted image (ACK), FACTORY loads
  *    the ROM defaults (ACK), INVALID NACKs(NVM_ERROR) with the running
- *    config untouched. The pid/lim groups apply live after a load. */
+ *    config untouched. The pid/kin/lim groups apply live after a load. */
 static void handle_config_frame(arlo_app_t *app, const arlo_frame_t *frame) {
     switch (frame->msg_id) {
     case ARLO_MSG_CFG_SET: {
@@ -277,7 +348,11 @@ static void handle_config_frame(arlo_app_t *app, const arlo_frame_t *frame) {
             return;
         }
         if (is_live_applied_key(f.key)) {
-            apply_config_to_pid(app);
+            if ((f.key & 0xFF00U) == 0x0200U) {
+                apply_config_to_odom(app, 0, f.key);
+            } else {
+                apply_config_to_pid(app, 0, f.key);
+            }
         }
         emit_ack(app, frame->msg_id, frame->seq);
         return;
@@ -318,7 +393,12 @@ static void handle_config_frame(arlo_app_t *app, const arlo_frame_t *frame) {
             return;
         }
         arlo_config_reset(&app->cfg);
-        apply_config_to_pid(app);
+        /* The documented default set applies live on both consumers: an
+         * explicit CFG_CLEAR carries operator intent, so — unlike the
+         * boot pass — the ROM kin defaults do overwrite the adapter
+         * seeds here. */
+        apply_config_to_pid(app, 0, 0U);
+        apply_config_to_odom(app, 0, 0U);
         emit_ack(app, frame->msg_id, frame->seq);
         return;
     }
@@ -361,7 +441,8 @@ static void handle_config_frame(arlo_app_t *app, const arlo_frame_t *frame) {
             emit_nack(app, frame->msg_id, frame->seq, ARLO_NACK_NVM_ERROR);
             return;
         }
-        apply_config_to_pid(app); /* VALID reload or FACTORY defaults apply live */
+        apply_config_to_pid(app, 0, 0U); /* VALID reload or FACTORY defaults apply live */
+        apply_config_to_odom(app, 0, 0U);
         emit_ack(app, frame->msg_id, frame->seq);
         return;
     }
@@ -892,6 +973,20 @@ static void boot_core(arlo_app_t *app, uint16_t boot_code) {
      * found at boot (§10 CFG_LOAD semantics, applied at boot); FACTORY/
      * INVALID leave the defaults in place. */
     (void)arlo_nvm_cfg_load(&app->nvm, &app->cfg);
+    /* The reloaded store reaches the live consumers at boot (and on every
+     * simulated reboot), so the live PID/odometry always match CFG_GET.
+     * Only values that differ from the ROM default are pushed: the blob
+     * carries all 19 keys, and a default-valued entry is indistinguishable
+     * from "never configured" — pushing those would overwrite the adapter
+     * seeds with table noise. The sim plant deliberately seeds PID gains
+     * and kinematics that differ from the protocol defaults (see the sim
+     * adapter), so an operator-set value survives the reboot while an
+     * untouched seed does not get clobbered by the store's defaults. The
+     * documented blind spot: a value explicitly set to exactly the ROM
+     * default keeps the adapter seed at boot (CFG_SET/CFG_CLEAR/CFG_LOAD
+     * still apply it live at runtime). */
+    apply_config_to_pid(app, 1, 0U);
+    apply_config_to_odom(app, 1, 0U);
 
     /* caps bit1 (CAL_TABLES_PRESENT) derives from the PROCESS-boot nvm
      * boot and stays fixed for the process lifetime: §10 defines it per

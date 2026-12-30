@@ -10,6 +10,7 @@
  * handshake (step → take_reboot → boot), and the boot-fault report rule
  * (FAULT on the wire only while a link is open, safety-v0 §3).
  */
+#include <math.h>
 #include <stdbool.h>
 #include <stdint.h>
 #include <string.h>
@@ -226,6 +227,38 @@ static void send_cfg_save(uint32_t magic) {
     send_msg(ARLO_MSG_CFG_SAVE, body, n);
 }
 
+static void send_cfg_set(uint16_t key, float value) {
+    arlo_cfg_set_fields_t f = {key, value};
+    uint8_t body[ARLO_CFG_SET_BODY_BYTES];
+    size_t n = 0;
+    TEST_ASSERT_EQUAL_INT(ARLO_OK, arlo_cfg_set_encode(&f, body, sizeof body, &n));
+    send_msg(ARLO_MSG_CFG_SET, body, n);
+}
+
+static void send_cfg_get(uint16_t key) {
+    arlo_cfg_get_fields_t f = {key};
+    uint8_t body[ARLO_CFG_GET_BODY_BYTES];
+    size_t n = 0;
+    TEST_ASSERT_EQUAL_INT(ARLO_OK, arlo_cfg_get_encode(&f, body, sizeof body, &n));
+    send_msg(ARLO_MSG_CFG_GET, body, n);
+}
+
+static void send_cfg_clear(uint32_t magic) {
+    arlo_cfg_clear_fields_t f = {magic};
+    uint8_t body[ARLO_CFG_CLEAR_BODY_BYTES];
+    size_t n = 0;
+    TEST_ASSERT_EQUAL_INT(ARLO_OK, arlo_cfg_clear_encode(&f, body, sizeof body, &n));
+    send_msg(ARLO_MSG_CFG_CLEAR, body, n);
+}
+
+static void send_cfg_load(uint32_t magic) {
+    arlo_cfg_load_fields_t f = {magic};
+    uint8_t body[ARLO_CFG_LOAD_BODY_BYTES];
+    size_t n = 0;
+    TEST_ASSERT_EQUAL_INT(ARLO_OK, arlo_cfg_load_encode(&f, body, sizeof body, &n));
+    send_msg(ARLO_MSG_CFG_LOAD, body, n);
+}
+
 /* Decoded view of everything the app wrote since the last parse. */
 #define MAX_REPLIES 64U
 #define REPLY_BODY 128U
@@ -277,6 +310,21 @@ static int step(void) {
     int rc = arlo_app_step(&app);
     parse_replies();
     return rc;
+}
+
+/* The f32 value of the last captured CFG_SNAPSHOT (the reply to a
+ * single-key CFG_GET). Fails the test when no snapshot was captured. */
+static float last_cfg_snapshot_value(void) {
+    arlo_cfg_snapshot_fields_t s;
+    for (size_t i = g_nreplies; i-- > 0U;) {
+        if (g_replies[i].id == ARLO_MSG_CFG_SNAPSHOT) {
+            int rc = arlo_cfg_snapshot_decode(g_replies[i].body, g_replies[i].blen, &s);
+            TEST_ASSERT_EQUAL_INT(ARLO_OK, rc);
+            return s.value;
+        }
+    }
+    TEST_FAIL_MESSAGE("no CFG_SNAPSHOT reply captured");
+    return 0.0f;
 }
 
 void setUp(void) {
@@ -1079,6 +1127,222 @@ static void test_timeout_clamp(void) {
     TEST_ASSERT_EQUAL_UINT(1U, arlo_app_timeout_ms(&app));
 }
 
+/* ---- persisted/live config application (protocol §7, arlobot-thlj.5) ---- */
+
+/* Advance exactly one 20 ms control tick with the given encoder step and
+ * return the v/w of the emitted ODOM frame (telem.odom_hz must already be
+ * non-zero and the session READY). */
+static void tick_with_counts(int32_t dl, int32_t dr, float *v, float *w) {
+    arlo_odom_fields_t f;
+    g_enc_l += dl;
+    g_enc_r += dr;
+    g_out_len = 0;
+    g_now += 20U;
+    step();
+    for (size_t i = 0; i < g_nreplies; i++) {
+        if (g_replies[i].id == ARLO_MSG_ODOM) {
+            TEST_ASSERT_EQUAL_INT(ARLO_OK,
+                                  arlo_odom_decode(g_replies[i].body, g_replies[i].blen, &f));
+            *v = f.v;
+            *w = f.w;
+            return;
+        }
+    }
+    TEST_FAIL_MESSAGE("no ODOM frame emitted");
+}
+
+/* Boot with a persisted blob: the saved pid.* and lim.* values reach the
+ * live PID (the repro: live params must match CFG_GET after a reboot),
+ * while keys the operator never changed keep the adapter seeds — the
+ * blob's ROM-default entries for them are not operator intent (the sim
+ * plant's seeds deliberately differ from the protocol defaults). */
+static void test_boot_applies_persisted_pid_and_limits(void) {
+    send_hello();
+    step();
+    g_out_len = 0;
+    send_cfg_set(ARLO_CFG_PID_KP_L, 5.5f);
+    send_cfg_set(ARLO_CFG_PID_KI_L, 6.5f);
+    send_cfg_set(ARLO_CFG_PID_KD_L, 0.25f);
+    send_cfg_set(ARLO_CFG_PID_KP_R, 5.0f);
+    send_cfg_set(ARLO_CFG_PID_KI_R, 6.0f);
+    send_cfg_set(ARLO_CFG_PID_KD_R, 0.3f);
+    send_cfg_set(ARLO_CFG_LIM_V_MAX, 1.5f);
+    send_cfg_set(ARLO_CFG_LIM_ACCEL, 2.0f);
+    send_cfg_save(ARLO_CFG_SAVE_MAGIC);
+    step();
+    TEST_ASSERT_EQUAL_UINT(9U, g_nreplies); /* 8 CFG_SET ACKs + CFG_SAVE ACK */
+
+    arlo_app_boot(&app, 0U); /* simulated reboot over the same medium */
+    send_hello();
+    step();
+    TEST_ASSERT_FLOAT_WITHIN(1e-6f, 5.5f, app.pid.params.kp_l);
+    TEST_ASSERT_FLOAT_WITHIN(1e-6f, 6.5f, app.pid.params.ki_l);
+    TEST_ASSERT_FLOAT_WITHIN(1e-6f, 0.25f, app.pid.params.kd_l);
+    TEST_ASSERT_FLOAT_WITHIN(1e-6f, 5.0f, app.pid.params.kp_r);
+    TEST_ASSERT_FLOAT_WITHIN(1e-6f, 6.0f, app.pid.params.ki_r);
+    TEST_ASSERT_FLOAT_WITHIN(1e-6f, 0.3f, app.pid.params.kd_r);
+    TEST_ASSERT_FLOAT_WITHIN(1e-6f, 1.5f, app.pid.limits.v_max);
+    TEST_ASSERT_FLOAT_WITHIN(1e-6f, 2.0f, app.pid.limits.accel);
+    /* lim.w_max / lim.accel_w were never set: the seed (2.0 / 4.0) wins
+     * over the blob's ROM defaults (3.0 / 3.0). */
+    TEST_ASSERT_FLOAT_WITHIN(1e-6f, 2.0f, app.pid.limits.w_max);
+    TEST_ASSERT_FLOAT_WITHIN(1e-6f, 4.0f, app.pid.limits.accel_w);
+    /* kin.* were never set either: the sim kinematic seed survives. */
+    TEST_ASSERT_FLOAT_WITHIN(1e-6f, 0.035f, app.odom_params.r);
+    TEST_ASSERT_FLOAT_WITHIN(1e-6f, 0.16f, app.odom_params.L);
+    TEST_ASSERT_FLOAT_WITHIN(1e-6f, 1000.0f, app.odom_params.cpr);
+
+    /* The live PID matches what CFG_GET reports (the repro check). */
+    g_out_len = 0;
+    send_cfg_get(ARLO_CFG_PID_KP_L);
+    step();
+    TEST_ASSERT_EQUAL_UINT(2U, g_nreplies); /* CFG_SNAPSHOT + ACK */
+    TEST_ASSERT_EQUAL_UINT(ARLO_MSG_CFG_SNAPSHOT, g_replies[0].id);
+    TEST_ASSERT_FLOAT_WITHIN(1e-6f, last_cfg_snapshot_value(), app.pid.params.kp_l);
+}
+
+/* A persisted kin.* change survives the reboot: the changed values reach
+ * app.odom_params and the session integrator; the untouched track_width
+ * keeps the adapter seed. */
+static void test_boot_applies_persisted_kin(void) {
+    send_hello();
+    step();
+    g_out_len = 0;
+    send_cfg_set(ARLO_CFG_KIN_CPR, 4000.0f);
+    send_cfg_set(ARLO_CFG_KIN_WHEEL_RADIUS, 0.05f);
+    send_cfg_save(ARLO_CFG_SAVE_MAGIC);
+    step();
+    TEST_ASSERT_EQUAL_UINT(3U, g_nreplies);
+
+    arlo_app_boot(&app, 0U);
+    send_hello();
+    step();
+    TEST_ASSERT_FLOAT_WITHIN(1e-6f, 4000.0f, app.odom_params.cpr);
+    TEST_ASSERT_FLOAT_WITHIN(1e-6f, 0.05f, app.odom_params.r);
+    TEST_ASSERT_FLOAT_WITHIN(1e-6f, 0.16f, app.odom_params.L); /* seed: never set */
+    TEST_ASSERT_FLOAT_WITHIN(1e-6f, 4000.0f, app.session.odom.params.cpr);
+
+    g_out_len = 0;
+    send_cfg_get(ARLO_CFG_KIN_CPR);
+    step();
+    TEST_ASSERT_FLOAT_WITHIN(1e-6f, 4000.0f, last_cfg_snapshot_value());
+}
+
+/* CFG_SET of each kin key applies live: the ODOM telemetry v/w move with
+ * the new kinematics on the very next tick (seed {r=0.035, L=0.16,
+ * cpr=1000}; 20 counts per 20 ms tick = 1000 cps per wheel). */
+static void test_cfg_set_kin_live_applies_to_odometry(void) {
+    float v;
+    float w;
+    send_hello();
+    step();
+    send_cfg_set(ARLO_CFG_TELEM_ODOM_HZ, 100.0f);
+    step();
+
+    tick_with_counts(20, 20, &v, &w);
+    TEST_ASSERT_FLOAT_WITHIN(1e-4f, 0.2199f, v); /* 0.035 * 2π * 1000/1000 */
+    TEST_ASSERT_FLOAT_WITHIN(1e-6f, 0.0f, w);
+
+    /* kin.cpr: doubling cpr halves v on the next tick. */
+    g_out_len = 0;
+    send_cfg_set(ARLO_CFG_KIN_CPR, 2000.0f);
+    step();
+    TEST_ASSERT_EQUAL_UINT(ARLO_MSG_ACK, g_replies[0].id);
+    TEST_ASSERT_FLOAT_WITHIN(1e-6f, 2000.0f, app.odom_params.cpr);
+    tick_with_counts(20, 20, &v, &w);
+    TEST_ASSERT_FLOAT_WITHIN(1e-4f, 0.10996f, v);
+
+    /* kin.wheel_radius: doubling r doubles v again. */
+    g_out_len = 0;
+    send_cfg_set(ARLO_CFG_KIN_WHEEL_RADIUS, 0.07f);
+    step();
+    TEST_ASSERT_EQUAL_UINT(ARLO_MSG_ACK, g_replies[0].id);
+    tick_with_counts(20, 20, &v, &w);
+    TEST_ASSERT_FLOAT_WITHIN(1e-4f, 0.2199f, v);
+
+    /* kin.track_width: left wheel only (40 counts) → w = -r*ω/L;
+     * doubling L halves |w|. */
+    g_out_len = 0;
+    send_cfg_set(ARLO_CFG_KIN_TRACK_WIDTH, 0.32f);
+    step();
+    TEST_ASSERT_EQUAL_UINT(ARLO_MSG_ACK, g_replies[0].id);
+    tick_with_counts(40, 0, &v, &w);
+    TEST_ASSERT_FLOAT_WITHIN(1e-4f, -1.3744f, w); /* 0.07 * 2π / 0.32 */
+    g_out_len = 0;
+    send_cfg_set(ARLO_CFG_KIN_TRACK_WIDTH, 0.16f);
+    step();
+    tick_with_counts(40, 0, &v, &w);
+    TEST_ASSERT_FLOAT_WITHIN(1e-4f, -2.7489f, w);
+    TEST_ASSERT_FLOAT_WITHIN(1e-6f, 0.16f, app.session.odom.params.L);
+}
+
+/* CFG_CLEAR applies the documented default set live on both consumers
+ * (explicit operator intent — the ROM kin defaults overwrite the
+ * adapter seeds here, unlike at boot); CFG_LOAD reloads the persisted
+ * blob and re-applies it. */
+static void test_cfg_clear_and_load_restore_live_values(void) {
+    send_hello();
+    step();
+    g_out_len = 0;
+    send_cfg_set(ARLO_CFG_KIN_CPR, 4000.0f);
+    send_cfg_set(ARLO_CFG_PID_KP_L, 5.5f);
+    send_cfg_save(ARLO_CFG_SAVE_MAGIC);
+    step();
+    TEST_ASSERT_FLOAT_WITHIN(1e-6f, 4000.0f, app.odom_params.cpr);
+    TEST_ASSERT_FLOAT_WITHIN(1e-6f, 5.5f, app.pid.params.kp_l);
+
+    g_out_len = 0;
+    send_cfg_clear(ARLO_CFG_CLEAR_MAGIC);
+    step();
+    TEST_ASSERT_EQUAL_UINT(1U, g_nreplies);
+    TEST_ASSERT_EQUAL_UINT(ARLO_MSG_ACK, g_replies[0].id);
+    TEST_ASSERT_FLOAT_WITHIN(1e-6f, 2000.0f, app.odom_params.cpr); /* ROM default */
+    TEST_ASSERT_FLOAT_WITHIN(1e-6f, 0.0775f, app.odom_params.r);
+    TEST_ASSERT_FLOAT_WITHIN(1e-6f, 2000.0f, app.session.odom.params.cpr);
+    TEST_ASSERT_FLOAT_WITHIN(1e-6f, 2.95f, app.pid.params.kp_l); /* ROM default */
+
+    g_out_len = 0;
+    send_cfg_load(ARLO_CFG_LOAD_MAGIC);
+    step();
+    TEST_ASSERT_EQUAL_UINT(1U, g_nreplies);
+    TEST_ASSERT_EQUAL_UINT(ARLO_MSG_ACK, g_replies[0].id);
+    TEST_ASSERT_FLOAT_WITHIN(1e-6f, 4000.0f, app.odom_params.cpr); /* persisted value back */
+    TEST_ASSERT_FLOAT_WITHIN(1e-6f, 5.5f, app.pid.params.kp_l);
+
+    g_out_len = 0;
+    send_cfg_get(ARLO_CFG_KIN_CPR);
+    step();
+    TEST_ASSERT_FLOAT_WITHIN(1e-6f, 4000.0f, last_cfg_snapshot_value());
+}
+
+/* Out-of-bounds / non-finite kin values are rejected at the store
+ * (ROM bounds, atomic reject): the live odometry keeps the adapter
+ * seeds and CFG_GET still reports the ROM default. */
+static void test_cfg_set_kin_out_of_bounds_rejected(void) {
+    arlo_nack_fields_t nack;
+    send_hello();
+    step();
+    g_out_len = 0;
+    send_cfg_set(ARLO_CFG_KIN_CPR, 50.0f);         /* below min 100 */
+    send_cfg_set(ARLO_CFG_KIN_WHEEL_RADIUS, 0.0f); /* below min 0.01 */
+    send_cfg_set(ARLO_CFG_KIN_TRACK_WIDTH, NAN);   /* NaN fails the range test */
+    step();
+    TEST_ASSERT_EQUAL_UINT(3U, g_nreplies);
+    for (size_t i = 0; i < 3U; i++) {
+        TEST_ASSERT_EQUAL_UINT(ARLO_MSG_NACK, g_replies[i].id);
+        TEST_ASSERT_EQUAL_INT(ARLO_OK,
+                              arlo_nack_decode(g_replies[i].body, g_replies[i].blen, &nack));
+        TEST_ASSERT_EQUAL_UINT(ARLO_NACK_BAD_PAYLOAD, nack.err_code);
+    }
+    TEST_ASSERT_FLOAT_WITHIN(1e-6f, 0.035f, app.odom_params.r);
+    TEST_ASSERT_FLOAT_WITHIN(1e-6f, 0.16f, app.odom_params.L);
+    TEST_ASSERT_FLOAT_WITHIN(1e-6f, 1000.0f, app.odom_params.cpr);
+    g_out_len = 0;
+    send_cfg_get(ARLO_CFG_KIN_CPR);
+    step();
+    TEST_ASSERT_FLOAT_WITHIN(1e-6f, 2000.0f, last_cfg_snapshot_value());
+}
+
 int main(void) {
     UNITY_BEGIN();
     RUN_TEST(test_reply_capture_capacity);
@@ -1103,5 +1367,10 @@ int main(void) {
     RUN_TEST(test_boot_fault_without_link_is_silent);
     RUN_TEST(test_tx_error_is_sticky_and_consumed);
     RUN_TEST(test_timeout_clamp);
+    RUN_TEST(test_boot_applies_persisted_pid_and_limits);
+    RUN_TEST(test_boot_applies_persisted_kin);
+    RUN_TEST(test_cfg_set_kin_live_applies_to_odometry);
+    RUN_TEST(test_cfg_clear_and_load_restore_live_values);
+    RUN_TEST(test_cfg_set_kin_out_of_bounds_rejected);
     return UNITY_END();
 }
