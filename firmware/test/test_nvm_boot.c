@@ -8,10 +8,14 @@
  * the fault is set. The commit path (A4 abort, A3 verify) is exercised in
  * test_nvram.c; this suite pins the boot-side behavior only.
  *
- * The rig is a RAM medium with a one-shot read-failure knob (fail the first
- * read at one offset), so failures land on exactly one slot's header or
- * payload read. Whether real PSoC reads can fail stays unverified (adapter
- * pending, F2); the guard is defensive against the port's bool contract.
+ * The rig is a RAM medium with a one-shot read-failure knob (fail the Nth
+ * read at one offset), so failures land on exactly one read of one slot:
+ * N=1 hits a classification read, N=2 hits the post-classification image
+ * load of the same payload (arlobot-thlj.7: a slot that classified VALID
+ * whose image-load read fails is demoted — never VALID with defaults in
+ * RAM — falls back to the VALID sibling, and faults). Whether real PSoC
+ * reads can fail stays unverified (adapter pending, F2); the guard is
+ * defensive against the port's bool contract.
  *
  * The second half of the suite pins the ADR-0031 inter-row watchdog feed
  * contract on the PRODUCTION DEFAULT composition (arlobot-thlj.2): init
@@ -23,6 +27,7 @@
  */
 #include <string.h>
 
+#include "caltab.h"
 #include "config.h"
 #include "nvm.h"
 #include "nvmcore.h"
@@ -32,6 +37,7 @@
 #define MED_BYTES 0x400U
 #define CFG_SLOT0 0x000U
 #define CFG_SLOT1 0x100U
+#define CAL_SLOT0 0x200U
 #define HDR_BYTES 16U
 #define ROW_BYTES 16U
 #define NO_FAIL 0xFFFFU
@@ -39,9 +45,20 @@
 static arlo_nvm_t g_nvm;
 static uint8_t g_med[MED_BYTES];
 
-/* ---- one-shot failure knobs (reset by rig_reset) -------------------------- */
+/* ---- one-shot failure knobs (reset by rig_reset) --------------------------
+ * Read knob: the Nth read at `off` fails exactly once. nth = 1 is the
+ * slot's classification read at that offset; nth = 2 lands on the
+ * post-classification image-load read of the same payload (the read that
+ * fills the RAM image after classification already succeeded). A second
+ * independent knob lets one boot fail both slots' load reads. */
 static uint16_t g_fail_off; /* reads starting at this offset fail once */
 static int g_fail_armed;
+static int g_fail_nth;       /* fail on the Nth read at g_fail_off (1 = first) */
+static int g_fail_seen;      /* reads seen at g_fail_off while armed */
+static uint16_t g_fail2_off; /* second knob: same semantics */
+static int g_fail2_armed;
+static int g_fail2_nth;
+static int g_fail2_seen;
 static uint16_t g_fail_write_off; /* default-port: write_rows at this off fails once */
 static uint16_t g_fail_erase_off; /* default-port: erase_rows at this off fails once */
 static int g_fail_write_armed;
@@ -69,6 +86,12 @@ static void evt_push(char kind, int off) {
 static void rig_reset(void) {
     g_fail_off = NO_FAIL;
     g_fail_armed = 0;
+    g_fail_nth = 1;
+    g_fail_seen = 0;
+    g_fail2_off = NO_FAIL;
+    g_fail2_armed = 0;
+    g_fail2_nth = 1;
+    g_fail2_seen = 0;
     g_fail_write_off = NO_FAIL;
     g_fail_write_armed = 0;
     g_fail_erase_off = NO_FAIL;
@@ -82,8 +105,16 @@ static bool rig_read(void *user, uint16_t off, uint8_t *buf, uint16_t len) {
     (void)user;
     TEST_ASSERT_TRUE_MESSAGE((size_t)off + len <= MED_BYTES, "read past medium");
     if (g_fail_armed && off == g_fail_off) {
-        g_fail_armed = 0; /* one-shot: only the armed classification sees it */
-        return false;
+        if (++g_fail_seen >= g_fail_nth) {
+            g_fail_armed = 0; /* one-shot: only the armed read sees it */
+            return false;
+        }
+    }
+    if (g_fail2_armed && off == g_fail2_off) {
+        if (++g_fail2_seen >= g_fail2_nth) {
+            g_fail2_armed = 0;
+            return false;
+        }
     }
     memcpy(buf, g_med + off, len);
     return true;
@@ -183,13 +214,37 @@ static void boot_core(void) {
     arlo_nvm_boot(&g_nvm);
 }
 
-/* Reboot with the first read at `fail_off` failing (models a degraded
- * medium during boot classification only; later ops work again). */
-static void boot_core_fail_read_at(uint16_t fail_off) {
+/* Reboot with the Nth read at `fail_off` failing (models a degraded
+ * medium hit exactly once at a chosen read: nth = 1 is the slot's
+ * classification read at that offset, nth = 2 the post-classification
+ * image-load read of the same payload). */
+static void boot_core_fail_nth_read_at(uint16_t fail_off, int nth) {
     rig_reset();
     arlo_nvm_init(&g_nvm, &k_ops);
     g_fail_off = fail_off;
+    g_fail_nth = nth;
     g_fail_armed = 1;
+    arlo_nvm_boot(&g_nvm);
+}
+
+/* Reboot with the first read at `fail_off` failing (models a degraded
+ * medium during boot classification only; later ops work again). */
+static void boot_core_fail_read_at(uint16_t fail_off) {
+    boot_core_fail_nth_read_at(fail_off, 1);
+}
+
+/* Reboot with the Nth read at each of two offsets failing: lets one boot
+ * fail both slots' image-load reads (the fallback load after the first
+ * demotion reads the sibling's payload at the other offset). */
+static void boot_core_fail_nth_reads_at(uint16_t off1, int nth1, uint16_t off2, int nth2) {
+    rig_reset();
+    arlo_nvm_init(&g_nvm, &k_ops);
+    g_fail_off = off1;
+    g_fail_nth = nth1;
+    g_fail_armed = 1;
+    g_fail2_off = off2;
+    g_fail2_nth = nth2;
+    g_fail2_armed = 1;
     arlo_nvm_boot(&g_nvm);
 }
 
@@ -231,6 +286,52 @@ static void save_two_configs(arlo_config_t *a, arlo_config_t *b) {
     TEST_ASSERT_EQUAL_INT(ARLO_NVM_COMMIT_OK, arlo_nvm_commit_config(&g_nvm, a));
     boot_core();
     TEST_ASSERT_EQUAL_INT(ARLO_NVM_COMMIT_OK, arlo_nvm_commit_config(&g_nvm, b));
+}
+
+static void put_u16(uint8_t *p, uint16_t v) {
+    p[0] = (uint8_t)(v & 0xFFU);
+    p[1] = (uint8_t)((v >> 8) & 0xFFU);
+}
+
+/* A valid §6 cal body (n=2 per side, strictly increasing pwm in range),
+ * same construction as test_nvram.c, so a commit lands a VALID cal slot. */
+static void make_cal_body(uint8_t *body) {
+    arlo_cal_write_table_fields_t f;
+    uint8_t arrays[128];
+    size_t len = 0;
+    size_t off = 0;
+    unsigned i;
+    memset(&f, 0, sizeof f);
+    f.n_left = 2;
+    f.n_right = 2;
+    for (i = 0; i < ARLO_CALTAB_MAX_POINTS; i++) {
+        f.pwm_l_us[i] = 1500;
+        f.pwm_r_us[i] = 1500;
+    }
+    f.pwm_l_us[1] = 2000;
+    f.pwm_r_us[1] = 2000;
+    f.cps_l[1] = 8000;
+    f.cps_r[1] = 8000;
+    for (i = 0; i < ARLO_CALTAB_MAX_POINTS; i++) {
+        put_u16(arrays + off, (uint16_t)f.pwm_l_us[i]);
+        off += 2;
+    }
+    for (i = 0; i < ARLO_CALTAB_MAX_POINTS; i++) {
+        put_u16(arrays + off, (uint16_t)f.cps_l[i]);
+        off += 2;
+    }
+    for (i = 0; i < ARLO_CALTAB_MAX_POINTS; i++) {
+        put_u16(arrays + off, (uint16_t)f.pwm_r_us[i]);
+        off += 2;
+    }
+    for (i = 0; i < ARLO_CALTAB_MAX_POINTS; i++) {
+        put_u16(arrays + off, (uint16_t)f.cps_r[i]);
+        off += 2;
+    }
+    f.table_crc = arlo_crc16_ccitt_false(arrays, off);
+    TEST_ASSERT_EQUAL_INT_MESSAGE(ARLO_OK, arlo_cal_write_table_encode(&f, body, 134, &len),
+                                  "cal encode");
+    TEST_ASSERT_EQUAL_INT_MESSAGE(134, (int)len, "cal body len");
 }
 
 /* ---- A6: boot classification read failure → fault, not swallow ------------ */
@@ -300,6 +401,121 @@ void test_boot_read_fail_scoped_to_one_blob(void) {
     TEST_ASSERT_FALSE(arlo_nvm_blob_fault(&g_nvm, ARLO_NVM_BLOB_CAL));
     TEST_ASSERT_EQUAL_INT(ARLO_NVM_BLOB_FACTORY, arlo_nvm_blob_state(&g_nvm, ARLO_NVM_BLOB_CAL));
     TEST_ASSERT_TRUE(arlo_nvm_nvm_error(&g_nvm));
+}
+
+/* ---- post-classification image-load read failure (arlobot-thlj.7) ---------
+ * classify_slot reads header+payload and classifies a slot VALID; the RAM
+ * image is then filled by a SECOND payload read (load_slot_image). If that
+ * read fails the slot must NOT stay VALID with defaults in the RAM image
+ * ("VALID or nothing", §5): the slot is demoted, the failure surfaces like
+ * a classification read failure (A6-style fault), and the VALID sibling is
+ * loaded instead when there is one. */
+
+/* Config slot 0 VALID (sibling ERASED), its load read fails: blob INVALID
+ * + fault, defaults sit in RAM but are never exposed as the saved image
+ * (CFG_LOAD NACKs, running config untouched). */
+void test_boot_config_load_read_fail_invalid_not_saved(void) {
+    arlo_config_t a, defaults, live;
+    config_variant(&a, ARLO_CFG_PID_KP_L, 0.25f);
+    boot_core();
+    TEST_ASSERT_EQUAL_INT(ARLO_NVM_COMMIT_OK, arlo_nvm_commit_config(&g_nvm, &a));
+
+    /* 1st read at slot 0 payload = classification (succeeds), 2nd = the
+     * image load (fails). */
+    boot_core_fail_nth_read_at((uint16_t)(CFG_SLOT0 + HDR_BYTES), 2);
+
+    TEST_ASSERT_EQUAL_INT(ARLO_NVM_BLOB_INVALID, arlo_nvm_blob_state(&g_nvm, ARLO_NVM_BLOB_CONFIG));
+    TEST_ASSERT_EQUAL_INT(ARLO_NVM_SLOT_INVALID,
+                          arlo_nvm_slot_state(&g_nvm, ARLO_NVM_BLOB_CONFIG, 0));
+    TEST_ASSERT_TRUE(arlo_nvm_blob_fault(&g_nvm, ARLO_NVM_BLOB_CONFIG));
+    TEST_ASSERT_TRUE(arlo_nvm_nvm_error(&g_nvm));
+    /* RAM image holds ROM defaults, not the saved config… */
+    arlo_config_init(&defaults);
+    config_assert_eq(arlo_nvm_config_image(&g_nvm), &defaults);
+    /* …and CFG_LOAD refuses to expose anything as the saved image (§10):
+     * INVALID → NACK(NVM_ERROR), live config untouched. */
+    arlo_config_init(&live);
+    config_variant(&live, ARLO_CFG_PID_KP_L, 0.9f);
+    arlo_config_t live_before = live;
+    TEST_ASSERT_EQUAL_INT(ARLO_NVM_LOAD_NVM_ERROR, arlo_nvm_cfg_load(&g_nvm, &live));
+    config_assert_eq(&live, &live_before);
+}
+
+/* Cal slot 0 VALID (sibling ERASED), its load read fails: cal blob
+ * INVALID + fault, and HELLO caps bit1 (cal_tables_present) must not
+ * claim a table that never loaded. */
+void test_boot_cal_load_read_fail_invalid_no_tables(void) {
+    uint8_t body[ARLO_NVM_CAL_PAYLOAD];
+    make_cal_body(body);
+    boot_core();
+    TEST_ASSERT_EQUAL_INT(ARLO_NVM_COMMIT_OK, arlo_nvm_commit_cal(&g_nvm, body, sizeof body));
+
+    boot_core_fail_nth_read_at((uint16_t)(CAL_SLOT0 + HDR_BYTES), 2);
+
+    TEST_ASSERT_EQUAL_INT(ARLO_NVM_BLOB_INVALID, arlo_nvm_blob_state(&g_nvm, ARLO_NVM_BLOB_CAL));
+    TEST_ASSERT_EQUAL_INT(ARLO_NVM_SLOT_INVALID, arlo_nvm_slot_state(&g_nvm, ARLO_NVM_BLOB_CAL, 0));
+    TEST_ASSERT_FALSE(arlo_nvm_cal_tables_present(&g_nvm));
+    TEST_ASSERT_TRUE(arlo_nvm_blob_fault(&g_nvm, ARLO_NVM_BLOB_CAL));
+    TEST_ASSERT_TRUE(arlo_nvm_nvm_error(&g_nvm));
+    /* identity fallback in RAM (§6), not the unreadable table */
+    for (uint16_t i = 0; i < ARLO_NVM_CAL_PAYLOAD; i++) {
+        TEST_ASSERT_EQUAL_HEX8_MESSAGE(0x00, arlo_nvm_cal_image(&g_nvm)[i], "cal fallback byte");
+    }
+}
+
+/* Both config slots VALID, the higher-seq slot's load read fails: that
+ * slot is demoted, the VALID sibling's image and seq load instead (robot
+ * stays usable), and the fault surfaces the degraded medium (A6-style). */
+void test_boot_load_read_fail_falls_back_to_sibling(void) {
+    arlo_config_t a, b, c;
+    save_two_configs(&a, &b);
+    /* Third save rewrites the lower-seq slot (§4 step 2): slot 0 ends up
+     * seq 3 (variant c), slot 1 seq 2 (variant b) — boot prefers slot 0. */
+    boot_core();
+    config_variant(&c, ARLO_CFG_PID_KP_L, 0.5f);
+    TEST_ASSERT_EQUAL_INT(ARLO_NVM_COMMIT_OK, arlo_nvm_commit_config(&g_nvm, &c));
+
+    boot_core_fail_nth_read_at((uint16_t)(CFG_SLOT0 + HDR_BYTES), 2);
+
+    TEST_ASSERT_EQUAL_INT(ARLO_NVM_BLOB_VALID, arlo_nvm_blob_state(&g_nvm, ARLO_NVM_BLOB_CONFIG));
+    TEST_ASSERT_EQUAL_INT(ARLO_NVM_SLOT_INVALID,
+                          arlo_nvm_slot_state(&g_nvm, ARLO_NVM_BLOB_CONFIG, 0));
+    TEST_ASSERT_EQUAL_INT(ARLO_NVM_SLOT_VALID,
+                          arlo_nvm_slot_state(&g_nvm, ARLO_NVM_BLOB_CONFIG, 1));
+    /* blob state comes from the slot actually loaded: seq 2, variant b */
+    TEST_ASSERT_EQUAL_UINT32(2U, g_nvm.blob[ARLO_NVM_BLOB_CONFIG].seq);
+    config_assert_eq(arlo_nvm_config_image(&g_nvm), &b);
+    TEST_ASSERT_TRUE(arlo_nvm_blob_fault(&g_nvm, ARLO_NVM_BLOB_CONFIG));
+    TEST_ASSERT_TRUE(arlo_nvm_nvm_error(&g_nvm));
+}
+
+/* Both config slots VALID, both load reads fail (first load, then the
+ * fallback load of the sibling): no readable image remains → INVALID
+ * branch — defaults in RAM, fault set, CFG_LOAD refuses. */
+void test_boot_both_load_reads_fail_invalid(void) {
+    arlo_config_t a, b, defaults, live;
+    save_two_configs(&a, &b);
+
+    /* best = slot 1 (seq 2): its load read fails (2nd read at slot 1
+     * payload), then the slot-0 fallback load read fails (2nd read at
+     * slot 0 payload). */
+    boot_core_fail_nth_reads_at((uint16_t)(CFG_SLOT1 + HDR_BYTES), 2,
+                                (uint16_t)(CFG_SLOT0 + HDR_BYTES), 2);
+
+    TEST_ASSERT_EQUAL_INT(ARLO_NVM_BLOB_INVALID, arlo_nvm_blob_state(&g_nvm, ARLO_NVM_BLOB_CONFIG));
+    TEST_ASSERT_EQUAL_INT(ARLO_NVM_SLOT_INVALID,
+                          arlo_nvm_slot_state(&g_nvm, ARLO_NVM_BLOB_CONFIG, 0));
+    TEST_ASSERT_EQUAL_INT(ARLO_NVM_SLOT_INVALID,
+                          arlo_nvm_slot_state(&g_nvm, ARLO_NVM_BLOB_CONFIG, 1));
+    TEST_ASSERT_TRUE(arlo_nvm_blob_fault(&g_nvm, ARLO_NVM_BLOB_CONFIG));
+    TEST_ASSERT_TRUE(arlo_nvm_nvm_error(&g_nvm));
+    arlo_config_init(&defaults);
+    config_assert_eq(arlo_nvm_config_image(&g_nvm), &defaults);
+    arlo_config_init(&live);
+    config_variant(&live, ARLO_CFG_PID_KP_L, 0.9f);
+    arlo_config_t live_before = live;
+    TEST_ASSERT_EQUAL_INT(ARLO_NVM_LOAD_NVM_ERROR, arlo_nvm_cfg_load(&g_nvm, &live));
+    config_assert_eq(&live, &live_before);
 }
 
 /* ---- unchanged baselines: normal boots stay fault-free --------------------- */
@@ -450,6 +666,10 @@ int main(void) {
     RUN_CASE(test_boot_payload_read_fail_sibling_valid_faults);
     RUN_CASE(test_boot_read_fail_sibling_erased_invalid);
     RUN_CASE(test_boot_read_fail_scoped_to_one_blob);
+    RUN_CASE(test_boot_config_load_read_fail_invalid_not_saved);
+    RUN_CASE(test_boot_cal_load_read_fail_invalid_no_tables);
+    RUN_CASE(test_boot_load_read_fail_falls_back_to_sibling);
+    RUN_CASE(test_boot_both_load_reads_fail_invalid);
     RUN_CASE(test_boot_two_valid_no_fault);
     RUN_CASE(test_boot_factory_no_fault);
     RUN_CASE(test_fault_cleared_by_good_commit);

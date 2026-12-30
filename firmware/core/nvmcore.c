@@ -225,27 +225,35 @@ static void load_cal_fallback(arlo_nvm_t *n) {
     memset(n->cal_body, 0, sizeof n->cal_body);
 }
 
-/* Read the payload of a VALID slot into the blob's RAM image. */
-static void load_slot_image(arlo_nvm_t *n, arlo_nvm_blob_id_t blob, uint8_t slot) {
+/* Read the payload of a VALID slot into the blob's RAM image. Returns
+ * false if the payload read failed: the RAM image is left untouched, and
+ * the caller must not treat the slot as evidence of valid content (the
+ * classification read succeeded, so the bytes on the medium are good, but
+ * this read failed — a degraded medium the caller has to surface, not a
+ * silent success). */
+static bool load_slot_image(arlo_nvm_t *n, arlo_nvm_blob_id_t blob, uint8_t slot) {
     uint16_t base = SLOT_BASE(blob, slot);
     uint16_t expected = blob_payload_size(blob);
     uint8_t payload[ARLO_NVM_CAL_PAYLOAD];
 
     if (!n->ops.read(n->ops.user, (uint16_t)(base + ARLO_NVM_HEADER_SIZE), payload, expected)) {
-        return; /* classification already failed the slot; keep defaults */
+        return false;
     }
     if (blob == ARLO_NVM_BLOB_CONFIG) {
         config_decode(payload, &n->config_image);
     } else {
         memcpy(n->cal_body, payload, ARLO_NVM_CAL_PAYLOAD);
     }
+    return true;
 }
 
 /* Derive one blob's state from its two slot states and load the RAM
  * image (§5 table). fresh = true at boot: faults are set per the table
  * (boot-INVALID sets, everything else starts clear) — and per A6
- * (ADR-0037), a classification read failure sets the fault even when
- * the other slot classifies VALID and loads cleanly. */
+ * (ADR-0037), a failed read sets the fault even when the other slot
+ * classifies VALID and loads cleanly. A failed image load of a slot that
+ * classified VALID demotes that slot (unreadable content is not evidence
+ * of validity) and falls back to the VALID sibling. */
 static void derive_blob(arlo_nvm_t *n, arlo_nvm_blob_id_t blob, bool fresh) {
     arlo_nvm_blob_id_t b = blob;
     arlo_nvm_blob_t *bl = &n->blob[b];
@@ -276,39 +284,65 @@ static void derive_blob(arlo_nvm_t *n, arlo_nvm_blob_id_t blob, bool fresh) {
     bl->seq = 0;
     if (bl->slot[0] == ARLO_NVM_SLOT_VALID || bl->slot[1] == ARLO_NVM_SLOT_VALID) {
         uint8_t best = 0;
-        bl->state = ARLO_NVM_BLOB_VALID;
+        bool loaded;
         if (bl->slot[0] != ARLO_NVM_SLOT_VALID) {
             best = 1;
         } else if (bl->slot[1] == ARLO_NVM_SLOT_VALID && seq[1] > seq[0]) {
             best = 1;
         }
-        bl->seq = seq[best];
-        load_slot_image(n, b, best);
-        if (fresh) {
-            /* A6 (ADR-0037): the readable slot still loads (robot stays
-             * usable), but a classification read failure is a fault
-             * condition — set the fault so STATUS.nvm_error surfaces the
-             * degraded medium instead of silently accepting it. */
-            bl->fault = read_failed ? 1u : 0u;
+        loaded = load_slot_image(n, b, best);
+        if (!loaded) {
+            /* The post-classification payload read failed. An unreadable
+             * image is not evidence of valid content: demote the slot
+             * (VALID-with-defaults-in-RAM would expose a success-shaped
+             * default as the saved image, "VALID or nothing" §5) and
+             * surface the degraded medium like a classification read
+             * failure (A6 / ADR-0037). Fall back to the sibling if it is
+             * VALID; if its load also fails, demote it too and take the
+             * INVALID branch below (defaults + fault, never exposed as
+             * the saved image). */
+            bl->slot[best] = ARLO_NVM_SLOT_INVALID;
+            read_failed = true;
+            if (bl->slot[1 - best] == ARLO_NVM_SLOT_VALID) {
+                best = (uint8_t)(1U - best);
+                loaded = load_slot_image(n, b, best);
+                if (!loaded) {
+                    bl->slot[best] = ARLO_NVM_SLOT_INVALID;
+                }
+            }
         }
-    } else if (bl->slot[0] == ARLO_NVM_SLOT_ERASED && bl->slot[1] == ARLO_NVM_SLOT_ERASED) {
-        bl->state = ARLO_NVM_BLOB_FACTORY;
-        if (b == ARLO_NVM_BLOB_CONFIG) {
-            load_config_defaults(n);
+        if (loaded) {
+            bl->state = ARLO_NVM_BLOB_VALID;
+            bl->seq = seq[best]; /* seq of the slot actually loaded */
+            if (fresh) {
+                /* A6 (ADR-0037): the readable slot still loads (robot stays
+                 * usable), but a failed read — classification or image
+                 * load — is a fault condition: set the fault so
+                 * STATUS.nvm_error surfaces the degraded medium instead of
+                 * silently accepting it. */
+                bl->fault = read_failed ? 1u : 0u;
+            }
+        }
+    }
+    if (bl->state == ARLO_NVM_BLOB_INVALID) {
+        if (bl->slot[0] == ARLO_NVM_SLOT_ERASED && bl->slot[1] == ARLO_NVM_SLOT_ERASED) {
+            bl->state = ARLO_NVM_BLOB_FACTORY;
+            if (b == ARLO_NVM_BLOB_CONFIG) {
+                load_config_defaults(n);
+            } else {
+                load_cal_fallback(n);
+            }
+            if (fresh) {
+                bl->fault = 0u;
+            }
         } else {
-            load_cal_fallback(n);
+            if (b == ARLO_NVM_BLOB_CONFIG) {
+                load_config_defaults(n);
+            } else {
+                load_cal_fallback(n);
+            }
+            bl->fault = 1u; /* boot-INVALID or failed commit-verify (§5) */
         }
-        if (fresh) {
-            bl->fault = 0u;
-        }
-    } else {
-        bl->state = ARLO_NVM_BLOB_INVALID;
-        if (b == ARLO_NVM_BLOB_CONFIG) {
-            load_config_defaults(n);
-        } else {
-            load_cal_fallback(n);
-        }
-        bl->fault = 1u; /* boot-INVALID or failed commit-verify (§5) */
     }
 }
 

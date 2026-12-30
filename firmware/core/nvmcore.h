@@ -212,8 +212,11 @@ void arlo_nvm_init(arlo_nvm_t *n, const arlo_nvm_ops_t *ops);
 
 /* Boot validation (§5): classify every slot, derive both blob states,
  * load the highest-seq VALID slot (or defaults on FACTORY/INVALID) into
- * the RAM images, and set each blob's fault per the §5 table. Clears any
- * in-flight commit flag. NULL n is a no-op. */
+ * the RAM images, and set each blob's fault per the §5 table. If the
+ * chosen slot's payload read fails, that slot is demoted to INVALID and
+ * the VALID sibling is loaded instead; if no VALID slot's image can be
+ * read the blob is INVALID (defaults in RAM + fault — never exposed as
+ * the saved image). Clears any in-flight commit flag. NULL n is a no-op. */
 void arlo_nvm_boot(arlo_nvm_t *n);
 
 /* Blob state / fault queries (§5, §10). Degenerate inputs are safe:
