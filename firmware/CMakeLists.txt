@@ -120,12 +120,14 @@ endif()
 # arlobot-v71.1.2, S1-ii): nvram §9 file policy (T15: missing -> created
 # 0x00-filled; wrong size -> refuse start untouched; 2048 B used as-is)
 # plus row read/write/erase bounds and the ports/nvm.h global delegation.
-add_executable(test_nvm_file test/test_nvm_file.c adapters/sim/nvm_file.c)
+add_executable(test_nvm_file test/test_nvm_file.c adapters/sim/nvm_file.c adapters/sim/wdt.c)
 target_include_directories(test_nvm_file PRIVATE
     ${CMAKE_CURRENT_SOURCE_DIR}/ports
     ${CMAKE_CURRENT_SOURCE_DIR}/adapters/sim
 )
-target_link_libraries(test_nvm_file PRIVATE unity)
+# wdt.c joins nvm_file.c's nvm_wdt_feed (ports/nvm.h feed binding,
+# arlobot-thlj.2); the monitor is never started by this suite.
+target_link_libraries(test_nvm_file PRIVATE unity pthread)
 target_compile_options(test_nvm_file PRIVATE -std=c11 -Wall -Wextra -Werror)
 add_test(NAME test_nvm_file COMMAND test_nvm_file)
 
@@ -316,9 +318,11 @@ add_test(NAME test_app COMMAND test_app)
 # T1-T13/T15/T17; bead arlobot-dvz.1, N1). Links the sim file adapter for
 # its §9 backing-file policy (T15); the blob core binds an injected
 # arlo_nvm_ops_t, so the rig injects torn/corrupt writes for T7/T9/T10.
-add_executable(test_nvram test/test_nvram.c adapters/sim/nvm_file.c)
+add_executable(test_nvram test/test_nvram.c adapters/sim/nvm_file.c adapters/sim/wdt.c)
 target_include_directories(test_nvram PRIVATE adapters/sim)
-target_link_libraries(test_nvram PRIVATE arlobot_core unity)
+# wdt.c joins nvm_file.c's nvm_wdt_feed (ports/nvm.h feed binding,
+# arlobot-thlj.2); the monitor is never started by this suite.
+target_link_libraries(test_nvram PRIVATE arlobot_core unity pthread)
 target_compile_options(test_nvram PRIVATE -std=c11 -Wall -Wextra -Werror)
 add_test(NAME test_nvram COMMAND test_nvram)
 

@@ -328,8 +328,20 @@ static bool default_erase_rows(void *user, uint16_t off, uint16_t n_rows) {
     return nvm_erase_rows(off, n_rows);
 }
 
+/* Inter-row watchdog feed for the default composition (arlobot-thlj.2):
+ * same binding pattern as the row ops above — the linked adapter provides
+ * nvm_wdt_feed (ports/nvm.h), so a production app that composes with
+ * ops == NULL still gets the ADR-0031 contract (a feed after every
+ * successful row of the commit and full-erase loops). Before this, feed
+ * was NULL and the default composition never fed between its one-row
+ * calls — on PSoC that left the whole multi-row run unfed. */
+static void default_feed(void *user) {
+    (void)user;
+    nvm_wdt_feed();
+}
+
 static const arlo_nvm_ops_t default_ops = {default_read, default_write_rows, default_erase_rows,
-                                           NULL, NULL};
+                                           default_feed, NULL};
 
 /* ---- public API -------------------------------------------------------- */
 

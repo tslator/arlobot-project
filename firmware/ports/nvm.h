@@ -3,7 +3,8 @@
  * Header-only port (repo-plan §3.1: ports/ holds headers, adapters hold the
  * implementations). All blob logic (header, CRC, state machines, commit
  * algorithm) lives in the pure-C core (nvmcore, D epic) on top of exactly
- * these three operations; adapters provide them per target:
+ * these three data operations plus the watchdog feed at the bottom of this
+ * header; adapters provide them per target:
  *   - PSoC 5LP: EEPROM component (planned, not yet implemented; the intended
  *     adapter file adapters/psoc5/adapters/nvm_eeprom.c does not exist yet)
  *   - Linux sim: 2048 B backing file (adapters/sim/nvm_file.c)
@@ -62,5 +63,14 @@ bool nvm_write_rows(uint16_t off, const uint8_t *buf, uint16_t n_rows);
  * underlying I/O failure. A true return is durable per the header's
  * durability contract (nvram §9, A3). */
 bool nvm_erase_rows(uint16_t off, uint16_t n_rows);
+
+/* Reload the linked adapter's watchdog (the target's WDT feed: PSoC 5LP
+ * the fault-seam WDT reload, sim wdt_feed). nvmcore's default-ops binding
+ * calls this between rows of its commit and full-erase loops (ADR-0031),
+ * so the production default composition (ops == NULL) bounds the
+ * inter-feed gap to one row: never inside a row operation, never after a
+ * failed row, never before the first row. Adapters must make it cheap and
+ * idempotent (a WDT reload is a register write / timestamp update). */
+void nvm_wdt_feed(void);
 
 #endif /* ARLO_PORTS_NVM_H */

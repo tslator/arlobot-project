@@ -16,6 +16,8 @@
 #include <sys/stat.h>
 #include <unistd.h>
 
+#include "wdt.h" /* sim WDT monitor: the target of nvm_wdt_feed below */
+
 /* Complete a read (is_read) or write (!is_read) across short transfers
  * and EINTR; off is the absolute file offset. Returns the full
  * count only when every byte moved, else -1 with errno set. */
@@ -201,4 +203,11 @@ bool nvm_erase_rows(uint16_t off, uint16_t n_rows) {
         return false;
     }
     return nvm_file_erase_rows(g_nvm_active, off, n_rows);
+}
+
+/* ports/nvm.h watchdog feed (arlobot-thlj.2): the sim's WDT monitor is the
+ * target of the port feed, so the core's default-ops binding (ops == NULL)
+ * feeds between rows just like the sim binary's injected ops table does. */
+void nvm_wdt_feed(void) {
+    wdt_feed();
 }

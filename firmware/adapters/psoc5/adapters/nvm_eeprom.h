@@ -28,11 +28,14 @@ void nvm_eeprom_init(void);
  * between successfully completed rows of nvm_write_rows/nvm_erase_rows,
  * never inside a row busy-wait. This is DISTINCT from the core-owned
  * arlo_nvm_ops_t.feed path (ADR-0031): when the loops are driven through
- * core/nvmcore.c the core already feeds after each completed row, and this
- * hook is not needed for that path — it exists for direct ports/nvm.h global
- * use outside the core, where nothing else bounds the inter-row gap.
- * Double-feeding is harmless (a WDT reload is idempotent). Pass NULL to
- * disable (the default after reset). */
+ * core/nvmcore.c with an injected ops table the core already feeds after
+ * each completed row and this hook is redundant (double-feeding is
+ * harmless — a WDT reload is idempotent). With the DEFAULT composition
+ * (ops == NULL) the core's own feed binding — nvm_wdt_feed, ports/nvm.h,
+ * defined in nvm_eeprom.c — routes through this same seam, so binding it
+ * in the composition root covers both the core loops and direct ports/nvm.h
+ * global use outside the core. Pass NULL to disable (the default after
+ * reset). */
 typedef void (*nvm_eeprom_feed_fn)(void);
 
 void nvm_eeprom_set_feed(nvm_eeprom_feed_fn feed);

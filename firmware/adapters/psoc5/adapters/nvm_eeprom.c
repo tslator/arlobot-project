@@ -51,6 +51,17 @@ void nvm_eeprom_set_feed(nvm_eeprom_feed_fn feed) {
     s_feed = feed;
 }
 
+/* ports/nvm.h watchdog feed (arlobot-thlj.2): nvmcore's default-ops
+ * binding calls this between rows when the app composes with ops == NULL
+ * (psoc_main.c does), so the core's commit/erase loops reload the WDT
+ * through the same s_feed seam the adapter's own inter-row hook uses.
+ * No-op while s_feed is unbound — same fail-closed default as the hook. */
+void nvm_wdt_feed(void) {
+    if (s_feed != NULL) {
+        s_feed();
+    }
+}
+
 /* Boot-table entry (mapping §9.5.3): CySetTemp() fills the global
  * dieTemperature[2] that every row write/erase command consumes
  * (tempPolarity/tempMagnitude arguments — a real SPC requirement, §9.5.1),

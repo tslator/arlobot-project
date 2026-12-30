@@ -48,6 +48,10 @@ bool nvm_erase_rows(uint16_t off, uint16_t n_rows) {
     return false;
 }
 
+void nvm_wdt_feed(void) {
+    TEST_FAIL_MESSAGE("default nvm port used: tests must inject an ops table");
+}
+
 static arlo_safety_t saf;
 
 /* ---- commit-window regression rig (ops-table seam, C20 / ADR-0030) -------

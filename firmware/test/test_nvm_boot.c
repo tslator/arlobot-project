@@ -12,6 +12,14 @@
  * read at one offset), so failures land on exactly one slot's header or
  * payload read. Whether real PSoC reads can fail stays unverified (adapter
  * pending, F2); the guard is defensive against the port's bool contract.
+ *
+ * The second half of the suite pins the ADR-0031 inter-row watchdog feed
+ * contract on the PRODUCTION DEFAULT composition (arlobot-thlj.2): init
+ * with ops == NULL binds nvmcore's default_ops onto the ports/nvm.h
+ * globals below, so the fake port doubles as the linked adapter and an
+ * ordered row/feed event log proves the core feeds after every successful
+ * row of a full erase and a commit — and never after a failed row, before
+ * the first row, or inside a row operation.
  */
 #include <string.h>
 
@@ -31,13 +39,42 @@
 static arlo_nvm_t g_nvm;
 static uint8_t g_med[MED_BYTES];
 
-/* ---- one-shot read-failure knob (reset by rig_reset) ---------------------- */
+/* ---- one-shot failure knobs (reset by rig_reset) -------------------------- */
 static uint16_t g_fail_off; /* reads starting at this offset fail once */
 static int g_fail_armed;
+static uint16_t g_fail_write_off; /* default-port: write_rows at this off fails once */
+static uint16_t g_fail_erase_off; /* default-port: erase_rows at this off fails once */
+static int g_fail_write_armed;
+static int g_fail_erase_armed;
+
+/* ---- ordered row/feed event log (default-port rig) ------------------------
+ * 'W' = nvm_write_rows call, 'E' = nvm_erase_rows call, 'F' = nvm_wdt_feed.
+ * Row events record the requested byte offset; feed events use -1. The log
+ * pins the exact interleave of row operations and watchdog feeds. */
+#define EVT_CAP 256U
+static struct {
+    char kind;
+    int off;
+} g_evt[EVT_CAP];
+static size_t g_nevt;
+static int g_feed_count;
+
+static void evt_push(char kind, int off) {
+    TEST_ASSERT_TRUE_MESSAGE(g_nevt < EVT_CAP, "event log overflow");
+    g_evt[g_nevt].kind = kind;
+    g_evt[g_nevt].off = off;
+    g_nevt++;
+}
 
 static void rig_reset(void) {
     g_fail_off = NO_FAIL;
     g_fail_armed = 0;
+    g_fail_write_off = NO_FAIL;
+    g_fail_write_armed = 0;
+    g_fail_erase_off = NO_FAIL;
+    g_fail_erase_armed = 0;
+    g_nevt = 0;
+    g_feed_count = 0;
 }
 
 /* ---- ops rig over the RAM medium ------------------------------------------ */
@@ -70,27 +107,59 @@ static bool rig_erase(void *user, uint16_t off, uint16_t n_rows) {
 
 static const arlo_nvm_ops_t k_ops = {rig_read, rig_write, rig_erase, NULL, NULL};
 
-/* nvmcore's default-ops binding references the ports/nvm.h adapter
- * globals; this suite always injects k_ops, so these bindings are never
- * called — the stubs only satisfy the link and fail closed. */
+/* ---- default-port rig: the ports/nvm.h globals ----------------------------
+ * arlo_nvm_init with ops == NULL binds nvmcore's default_ops onto these
+ * globals — the production PSoC composition (psoc_main.c passes
+ * cfg.nvm_ops = NULL). The rig serves the same RAM medium as k_ops and
+ * logs every row call and feed in order. The row-op fakes NEVER call
+ * nvm_wdt_feed themselves (the guard assertion proves it): only the core's
+ * inter-row feed hook may append an 'F' event. */
 bool nvm_read(uint16_t off, uint8_t *buf, uint16_t len) {
-    (void)off;
-    (void)buf;
-    (void)len;
-    return false;
+    if ((uint32_t)off + len > MED_BYTES) {
+        return false;
+    }
+    memcpy(buf, g_med + off, len);
+    return true;
 }
 
 bool nvm_write_rows(uint16_t off, const uint8_t *buf, uint16_t n_rows) {
-    (void)off;
-    (void)buf;
-    (void)n_rows;
-    return false;
+    const int feeds_before = g_feed_count;
+    if ((uint32_t)off + (uint32_t)n_rows * ROW_BYTES > MED_BYTES) {
+        return false;
+    }
+    evt_push('W', (int)off); /* records the attempt, incl. injected failures */
+    if (g_fail_write_armed && off == g_fail_write_off) {
+        g_fail_write_armed = 0;
+        TEST_ASSERT_EQUAL_INT_MESSAGE(feeds_before, g_feed_count, "row op must not feed");
+        return false;
+    }
+    memcpy(g_med + off, buf, (size_t)n_rows * ROW_BYTES);
+    TEST_ASSERT_EQUAL_INT_MESSAGE(feeds_before, g_feed_count, "row op must not feed");
+    return true;
 }
 
 bool nvm_erase_rows(uint16_t off, uint16_t n_rows) {
-    (void)off;
-    (void)n_rows;
-    return false;
+    const int feeds_before = g_feed_count;
+    if ((uint32_t)off + (uint32_t)n_rows * ROW_BYTES > MED_BYTES) {
+        return false;
+    }
+    evt_push('E', (int)off);
+    if (g_fail_erase_armed && off == g_fail_erase_off) {
+        g_fail_erase_armed = 0;
+        TEST_ASSERT_EQUAL_INT_MESSAGE(feeds_before, g_feed_count, "row op must not feed");
+        return false;
+    }
+    memset(g_med + off, 0x00, (size_t)n_rows * ROW_BYTES); /* PSoC erased = 0x00 */
+    TEST_ASSERT_EQUAL_INT_MESSAGE(feeds_before, g_feed_count, "row op must not feed");
+    return true;
+}
+
+/* The linked adapter's watchdog reload (ports/nvm.h): the core's default
+ * binding calls it between rows; every call is logged so the suite can pin
+ * the feed placement exactly. */
+void nvm_wdt_feed(void) {
+    g_feed_count++;
+    evt_push('F', -1);
 }
 
 void setUp(void) {
@@ -269,6 +338,101 @@ void test_fault_cleared_by_good_commit(void) {
     TEST_ASSERT_FALSE(arlo_nvm_nvm_error(&g_nvm));
 }
 
+/* ---- default-ops composition: inter-row WDT feed (arlobot-thlj.2) ---------
+ * Production PSoC composes with cfg.nvm_ops = NULL, so the core's row
+ * loops run on default_ops: read/write/erase bound to the ports/nvm.h
+ * globals above and feed bound to nvm_wdt_feed. The contract (nvmcore.h,
+ * ADR-0031): a feed after every successfully completed row — never after
+ * a failed row, never before the first row, never inside a row op. */
+
+/* Boot a fresh core view over the default (ports/nvm.h) composition. */
+static void boot_core_default(void) {
+    rig_reset();
+    arlo_nvm_init(&g_nvm, NULL);
+    arlo_nvm_boot(&g_nvm);
+}
+
+/* Pin the exact alternating row/feed log: n_rows row events of `kind`,
+ * starting at `base`, each immediately followed by one feed — so the log
+ * is exactly 2*n_rows long (nothing before the first row, nothing after
+ * the last feed) and the feed count matches. */
+static void assert_row_feed_pattern(size_t n_rows, char kind, uint16_t base) {
+    size_t i;
+    TEST_ASSERT_EQUAL_UINT_MESSAGE(2U * (unsigned)n_rows, (unsigned)g_nevt, "event log length");
+    for (i = 0; i < n_rows; i++) {
+        TEST_ASSERT_EQUAL_CHAR_MESSAGE(kind, g_evt[2 * i].kind, "row event kind");
+        TEST_ASSERT_EQUAL_INT_MESSAGE((int)(base + (uint16_t)(i * ROW_BYTES)), g_evt[2 * i].off,
+                                      "row offset");
+        TEST_ASSERT_EQUAL_CHAR_MESSAGE('F', g_evt[2 * i + 1].kind, "feed after each row");
+    }
+    TEST_ASSERT_EQUAL_INT_MESSAGE((int)n_rows, g_feed_count, "one feed per row");
+}
+
+/* Full NVM_ERASE (64 rows, one erase_rows call each): a feed after every
+ * row bounds the inter-feed gap to one row (≤ 20 ms ≪ 200 ms WDT window).
+ * Before the fix default_ops.feed was NULL → zero feeds over the whole
+ * erase (the regression this bead pins). */
+void test_default_ops_erase_all_feeds_after_every_row(void) {
+    boot_core_default();
+
+    TEST_ASSERT_TRUE(arlo_nvm_erase_all(&g_nvm));
+
+    assert_row_feed_pattern(64U, 'E', 0U);
+    /* the medium really was wiped row by row */
+    for (uint16_t i = 0; i < MED_BYTES; i++) {
+        TEST_ASSERT_EQUAL_HEX8_MESSAGE(0x00, g_med[i], "medium erased");
+    }
+}
+
+/* Config commit: header row + ceil(76/16) = 5 payload rows into slot 0,
+ * one write_rows call each, each followed by a feed. */
+void test_default_ops_commit_feeds_after_every_row(void) {
+    arlo_config_t c;
+    config_variant(&c, ARLO_CFG_PID_KP_L, 0.25f);
+    boot_core_default();
+
+    TEST_ASSERT_EQUAL_INT(ARLO_NVM_COMMIT_OK, arlo_nvm_commit_config(&g_nvm, &c));
+
+    assert_row_feed_pattern(6U, 'W', CFG_SLOT0);
+}
+
+/* Erase row failure (row 3): the loop stops at the first failed row and
+ * must NOT feed after it — the last event is the failed erase. */
+void test_default_ops_erase_failure_no_feed_after_failed_row(void) {
+    boot_core_default();
+    g_fail_erase_off = 48U; /* row 3 */
+    g_fail_erase_armed = 1;
+
+    TEST_ASSERT_FALSE(arlo_nvm_erase_all(&g_nvm));
+
+    /* E@0 F E@16 F E@32 F E@48(fail) — 3 feeds, none after the failure */
+    TEST_ASSERT_EQUAL_UINT_MESSAGE(7U, (unsigned)g_nevt, "log stops at the failed row");
+    TEST_ASSERT_EQUAL_CHAR('E', g_evt[6].kind);
+    TEST_ASSERT_EQUAL_INT(48, g_evt[6].off);
+    TEST_ASSERT_EQUAL_CHAR('F', g_evt[5].kind);
+    TEST_ASSERT_EQUAL_INT(3, g_feed_count);
+}
+
+/* Commit write failure (second payload row): same contract — the commit
+ * aborts with NVM_ERROR and the last event is the failed write, no feed
+ * after it. */
+void test_default_ops_commit_failure_no_feed_after_failed_row(void) {
+    arlo_config_t c;
+    config_variant(&c, ARLO_CFG_PID_KP_L, 0.25f);
+    boot_core_default();
+    g_fail_write_off = (uint16_t)(CFG_SLOT0 + 2U * ROW_BYTES); /* second payload row */
+    g_fail_write_armed = 1;
+
+    TEST_ASSERT_EQUAL_INT(ARLO_NVM_COMMIT_NVM_ERROR, arlo_nvm_commit_config(&g_nvm, &c));
+
+    /* W@0 F W@16 F W@32(fail) — 2 feeds, none after the failure */
+    TEST_ASSERT_EQUAL_UINT_MESSAGE(5U, (unsigned)g_nevt, "log stops at the failed row");
+    TEST_ASSERT_EQUAL_CHAR('W', g_evt[4].kind);
+    TEST_ASSERT_EQUAL_INT((int)(CFG_SLOT0 + 2U * ROW_BYTES), g_evt[4].off);
+    TEST_ASSERT_EQUAL_CHAR('F', g_evt[3].kind);
+    TEST_ASSERT_EQUAL_INT(2, g_feed_count);
+}
+
 /* ---- main ------------------------------------------------------------------ */
 #define RUN_CASE(t) UnityDefaultTestRun(t, #t, __LINE__)
 
@@ -282,5 +446,9 @@ int main(void) {
     RUN_CASE(test_boot_two_valid_no_fault);
     RUN_CASE(test_boot_factory_no_fault);
     RUN_CASE(test_fault_cleared_by_good_commit);
+    RUN_CASE(test_default_ops_erase_all_feeds_after_every_row);
+    RUN_CASE(test_default_ops_commit_feeds_after_every_row);
+    RUN_CASE(test_default_ops_erase_failure_no_feed_after_failed_row);
+    RUN_CASE(test_default_ops_commit_failure_no_feed_after_failed_row);
     return UnityEnd();
 }

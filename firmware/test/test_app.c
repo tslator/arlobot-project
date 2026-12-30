@@ -93,6 +93,12 @@ bool nvm_erase_rows(uint16_t off, uint16_t n_rows) {
     return true;
 }
 
+/* ports/nvm.h feed called by nvmcore's default-ops binding between rows
+ * (the app binds nvm_ops = NULL). This suite's WDT model is the tick feed
+ * counter g_wdt_feeds (fault.h seam), not this seam, so it is a sink: the
+ * inter-row feed placement itself is pinned by test_nvm_boot. */
+void nvm_wdt_feed(void) {}
+
 uint32_t time_ms(void) {
     return g_now;
 }
