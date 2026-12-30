@@ -57,6 +57,7 @@
 #include <stdbool.h>
 #include <stdint.h>
 
+#include "caltab.h"
 #include "config.h"
 #include "framing.h"
 #include "modectl.h"
@@ -159,6 +160,12 @@ typedef struct arlo_app {
     /* The active config (CFG_SET applies immediately, protocol §7). */
     /* The committed cal-blob body (CAL_GET_TABLE source). */
     uint8_t cal_body[ARLO_NVM_CAL_PAYLOAD];
+    /* The active per-wheel magnitude curves decoded from cal_body (the
+     * final commanded-cps -> PWM stage in the control tick). n = 0 is
+     * the §6 identity fallback; reloaded at boot, on CAL_WRITE_TABLE
+     * commit and on CAL_CLEAR (see app.c caltabs_reload). */
+    arlo_caltab_t cal_l;
+    arlo_caltab_t cal_r;
 
     /* Sticky flags for the adapter:
      * - reboot_pending: a RESET / NVM_ERASE committed; the loop must

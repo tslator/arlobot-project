@@ -345,8 +345,13 @@ void setUp(void) {
     g_enc_clears = 0;
     g_seq = 0;
 
+    /* kp-only cps-domain seed: with the harness kinematics (r=0.035,
+     * cpr=1000 -> k ~ 4547 cps per m/s) a 0.3 m/s command yields a
+     * ~1364 cps setpoint and a ~2728 cps output; the identity cal
+     * fallback clamps that to the +500 us actuator end. Small commands
+     * (0.05 m/s -> ~454 cps out) stay inside the linear identity range. */
     static const arlo_pid_params_t pid_params = {
-        150.0f, 1500.0f, 0.0f, 150.0f, 1500.0f, 0.0f, 0.16f,
+        2.0f, 0.0f, 0.0f, 2.0f, 0.0f, 0.0f, 0.16f, 0.035f, 1000.0f,
     };
     static const arlo_pid_limits_t pid_limits = {0.5f, 2.0f, 1.0f, 4.0f};
     static const arlo_odom_params_t odom_params = {0.035f, 0.16f, 1000.0f};
@@ -1590,6 +1595,216 @@ static void test_clears_in_idle_rejected_leave_state_unchanged(void) {
     TEST_ASSERT_FLOAT_WITHIN(1e-6f, 0.2199f * 0.02f, app.session.odom.x - before.x);
 }
 
+/* ---- calibration table in the control path (cal-capture §1, §6) --------- */
+
+/* The harness kinematics (r = 0.035 m, cpr = 1000) give the PID's m/s ->
+ * wheel-cps factor k = cpr/(2*pi*r) ~ 4547 cps per m/s (pid.c uses the
+ * same expression and constant). */
+#define TEST_K_CPS_PER_MPS (1000.0f / (6.283185307179586f * 0.035f))
+
+/* Little-endian u16 store (the §6 array encoding). */
+static void put_u16_le(uint8_t *p, uint16_t v) {
+    p[0] = (uint8_t)(v & 0xFFU);
+    p[1] = (uint8_t)(v >> 8);
+}
+
+/* A valid §6 cal body (n = 2 per side: (1500 us, 0 cps) -> (pwm_hi,
+ * 8000 cps)), CRC'd like the nvram suite builds one. */
+static void make_cal_body(uint8_t *body, int pwm_hi) {
+    arlo_cal_write_table_fields_t f;
+    uint8_t arrays[128];
+    size_t len = 0;
+    size_t off = 0;
+    unsigned i;
+    memset(&f, 0, sizeof f);
+    f.n_left = 2;
+    f.n_right = 2;
+    for (i = 0; i < ARLO_CALTAB_MAX_POINTS; i++) {
+        f.pwm_l_us[i] = 1500;
+        f.pwm_r_us[i] = 1500;
+    }
+    f.pwm_l_us[1] = (int16_t)pwm_hi;
+    f.pwm_r_us[1] = (int16_t)pwm_hi;
+    f.cps_l[1] = 8000;
+    f.cps_r[1] = 8000;
+    for (i = 0; i < ARLO_CALTAB_MAX_POINTS; i++) {
+        put_u16_le(arrays + off, (uint16_t)f.pwm_l_us[i]);
+        off += 2;
+    }
+    for (i = 0; i < ARLO_CALTAB_MAX_POINTS; i++) {
+        put_u16_le(arrays + off, (uint16_t)f.cps_l[i]);
+        off += 2;
+    }
+    for (i = 0; i < ARLO_CALTAB_MAX_POINTS; i++) {
+        put_u16_le(arrays + off, (uint16_t)f.pwm_r_us[i]);
+        off += 2;
+    }
+    for (i = 0; i < ARLO_CALTAB_MAX_POINTS; i++) {
+        put_u16_le(arrays + off, (uint16_t)f.cps_r[i]);
+        off += 2;
+    }
+    f.table_crc = arlo_crc16_ccitt_false(arrays, off);
+    TEST_ASSERT_EQUAL_INT_MESSAGE(ARLO_OK, arlo_cal_write_table_encode(&f, body, 134, &len),
+                                  "cal encode");
+    TEST_ASSERT_EQUAL_INT_MESSAGE(134, (int)len, "cal body len");
+}
+
+static void send_cal_write(const uint8_t *body) {
+    send_msg(ARLO_MSG_CAL_WRITE_TABLE, body, ARLO_CAL_WRITE_TABLE_BODY_BYTES);
+}
+
+static void send_cal_clear(void) {
+    arlo_cal_clear_fields_t f = {ARLO_CAL_CLEAR_MAGIC};
+    uint8_t body[ARLO_CAL_CLEAR_BODY_BYTES];
+    size_t n = 0;
+    TEST_ASSERT_EQUAL_INT(ARLO_OK, arlo_cal_clear_encode(&f, body, sizeof body, &n));
+    send_msg(ARLO_MSG_CAL_CLEAR, body, n);
+}
+
+/* Enter PID mode and hold a straight-line command with the encoders at
+ * zero (measured cps 0), so the kp-only loop outputs kp * setpoint every
+ * tick. CMD_VEL is refreshed every tick so the 500 ms command timeout
+ * never fires; >=26 ticks (520 ms) also clears the settle hold, so the
+ * final tick's PWM is the steady-state PID output through the table. */
+static void drive_pid_still(float v_mps, unsigned ticks) {
+    arlo_set_mode_fields_t mode = {ARLO_MODE_PID};
+    arlo_cmd_vel_fields_t cmd = {v_mps, 0.0f};
+    uint8_t body[ARLO_CMD_VEL_BODY_BYTES];
+    size_t n = 0;
+
+    TEST_ASSERT_EQUAL_INT(ARLO_OK, arlo_set_mode_encode(&mode, body, sizeof body, &n));
+    send_msg(ARLO_MSG_SET_MODE, body, n);
+    step();
+    for (unsigned i = 0; i < ticks; i++) {
+        n = 0;
+        TEST_ASSERT_EQUAL_INT(ARLO_OK, arlo_cmd_vel_encode(&cmd, body, sizeof body, &n));
+        send_msg(ARLO_MSG_CMD_VEL, body, n);
+        g_now += 20U;
+        g_out_len = 0; /* keep the reply capture window to one tick */
+        step();
+    }
+    TEST_ASSERT_EQUAL_UINT(ARLO_MODE_PID, app.modectl.mode);
+    TEST_ASSERT_EQUAL_INT(1, g_relay);
+}
+
+/* Acceptance (a): two different valid tables drive materially different
+ * PWM for the same command — the control tick really consults the table
+ * (before this wiring, arlo_caltab_pwm_for_cps had no production caller
+ * and every table behaved like the identity fallback). */
+static void test_caltab_table_changes_pid_pwm(void) {
+    uint8_t body[ARLO_CAL_WRITE_TABLE_BODY_BYTES];
+
+    send_hello();
+    step();
+
+    /* Table A: 0..8000 cps spans the full +-500 us range. The steady
+     * output is kp * 0.3 * k = 2728 cps -> 1500 + 500*2728/8000 = 1671. */
+    make_cal_body(body, 2000);
+    send_cal_write(body);
+    step();
+    drive_pid_still(0.3f, 40);
+    const int pwm_a = g_pwm_l;
+    TEST_ASSERT_TRUE_MESSAGE(pwm_a > 100, "table A drives a large offset");
+
+    /* Table B: the same cps range spans only +-100 us -> ~34. */
+    make_cal_body(body, 1600);
+    send_cal_write(body);
+    step();
+    drive_pid_still(0.3f, 40);
+    const int pwm_b = g_pwm_l;
+    TEST_ASSERT_TRUE_MESSAGE(pwm_b > 0 && pwm_b < 100, "table B drives a small offset");
+    /* Same command, 5x the slope: the difference is material. */
+    TEST_ASSERT_TRUE_MESSAGE(pwm_a >= 3 * pwm_b, "tables differ materially");
+}
+
+/* Acceptance (b): mirror symmetry — the same magnitude commanded in the
+ * opposite direction produces exactly the negated PWM (caltab stores
+ * magnitude curves and mirrors on output: pwm(-m) = 3000 - pwm(+m)). */
+static void test_caltab_mirror_symmetry(void) {
+    uint8_t body[ARLO_CAL_WRITE_TABLE_BODY_BYTES];
+
+    send_hello();
+    step();
+    make_cal_body(body, 1600);
+    send_cal_write(body);
+    step();
+
+    drive_pid_still(0.3f, 40);
+    const int fwd = g_pwm_l;
+    /* Table B spans only 1500..1600 us, so any in-range command must land
+     * inside +-100 us — this also catches a control path that ignores the
+     * table and applies the raw cps output. */
+    TEST_ASSERT_TRUE_MESSAGE(fwd > 0 && fwd < 100, "forward command inside table range");
+
+    /* Reverse: the limiter ramps across zero to -0.3 m/s (30 ticks of
+     * ramp + margin); the table lookup is exactly antisymmetric. */
+    drive_pid_still(-0.3f, 60);
+    TEST_ASSERT_EQUAL_INT_MESSAGE(-fwd, g_pwm_l, "mirror-symmetric lookup");
+}
+
+/* Acceptance (c): with no table committed the identity fallback drives
+ * (pwm = 1500 + cps, clamped): a missing calibration must never make the
+ * PID path dead, and the fallback respects the actuator range. */
+static void test_caltab_identity_fallback_drives(void) {
+    send_hello();
+    step();
+    drive_pid_still(0.05f, 40);
+    /* out_cps = kp * 0.05 * k = 454 cps -> identity maps to +454 us.
+     * Within 1 to absorb the float->int truncation path. */
+    const int expect = (int)(2.0f * (0.05f * TEST_K_CPS_PER_MPS));
+    const int diff = g_pwm_l - expect;
+    TEST_ASSERT_TRUE_MESSAGE(g_pwm_l != 0, "identity fallback drives the motor");
+    TEST_ASSERT_TRUE_MESSAGE(diff <= 1 && diff >= -1, "identity pwm = 1500 + cps");
+    /* A large command saturates at the 2000 us table end (offset +500),
+     * not at the raw cps number: the lookup — not the PID clamp — is
+     * what bounds the actuator here. */
+    drive_pid_still(0.3f, 40);
+    TEST_ASSERT_EQUAL_INT_MESSAGE(500, g_pwm_l, "identity clamps to the +500 us end");
+}
+
+/* Acceptance (d): CAL_WRITE_TABLE applies on the running boot, CAL_CLEAR
+ * reverts to identity for the running boot, and a reboot reloads the
+ * persisted table (CAL_CLEAR is RAM-only: the NVRAM image keeps it). */
+static void test_caltab_write_clear_and_reboot_reload(void) {
+    arlo_reset_fields_t rst = {ARLO_RESET_MAGIC};
+    uint8_t body[ARLO_CAL_WRITE_TABLE_BODY_BYTES];
+    uint8_t rbody[ARLO_RESET_BODY_BYTES];
+    size_t n = 0;
+
+    send_hello();
+    step();
+
+    /* No table yet: identity fallback (~454 us at 0.05 m/s). */
+    drive_pid_still(0.05f, 40);
+    const int identity = g_pwm_l;
+    TEST_ASSERT_TRUE_MESSAGE(identity > 400, "identity fallback before any table");
+
+    /* Commit table B: the next ticks use it immediately (no reboot). */
+    make_cal_body(body, 1600);
+    send_cal_write(body);
+    step();
+    drive_pid_still(0.05f, 40);
+    TEST_ASSERT_TRUE_MESSAGE(g_pwm_l > 0 && g_pwm_l < 100, "written table applies immediately");
+
+    /* CAL_CLEAR: identity returns for this boot. */
+    send_cal_clear();
+    step();
+    drive_pid_still(0.05f, 40);
+    TEST_ASSERT_EQUAL_INT(identity, g_pwm_l);
+
+    /* Simulated reboot: the persisted table comes back (§10: CLEAR does
+     * not erase NVRAM, only the RAM image). */
+    TEST_ASSERT_EQUAL_INT(ARLO_OK, arlo_reset_encode(&rst, rbody, sizeof rbody, &n));
+    send_msg(ARLO_MSG_RESET, rbody, n);
+    TEST_ASSERT_EQUAL_INT(1, step());
+    TEST_ASSERT_EQUAL_INT(1, arlo_app_take_reboot(&app, NULL));
+    arlo_app_boot(&app, 0U);
+    send_hello();
+    step();
+    drive_pid_still(0.05f, 40);
+    TEST_ASSERT_TRUE_MESSAGE(g_pwm_l > 0 && g_pwm_l < 100, "persisted table reloads at boot");
+}
+
 int main(void) {
     UNITY_BEGIN();
     RUN_TEST(test_reply_capture_capacity);
@@ -1622,5 +1837,9 @@ int main(void) {
     RUN_TEST(test_enc_clear_accepted_resets_baselines_keeps_pose);
     RUN_TEST(test_odom_clear_accepted_zeroes_pose_keeps_counters);
     RUN_TEST(test_clears_in_idle_rejected_leave_state_unchanged);
+    RUN_TEST(test_caltab_table_changes_pid_pwm);
+    RUN_TEST(test_caltab_mirror_symmetry);
+    RUN_TEST(test_caltab_identity_fallback_drives);
+    RUN_TEST(test_caltab_write_clear_and_reboot_reload);
     return UNITY_END();
 }

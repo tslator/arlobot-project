@@ -121,6 +121,23 @@ void arlo_app_push_fault(arlo_app_t *app) {
     push_fault_frame(app);
 }
 
+/* Rebuild the active per-wheel calibration curves from the RAM cal image
+ * (§6 + cal-capture §1): decode the committed 134 B body and load both
+ * sides. Any decode failure (including an all-zero image, whose table_crc
+ * cannot match) loads the n = 0 identity fallback, so the control tick
+ * always has a usable cps -> PWM stage. Called at boot, after a
+ * CAL_WRITE_TABLE commit, and after CAL_CLEAR. */
+static void caltabs_reload(arlo_app_t *app) {
+    arlo_cal_write_table_fields_t f;
+    if (arlo_cal_write_table_decode(app->cal_body, sizeof app->cal_body, &f) == ARLO_OK) {
+        arlo_caltab_load(&app->cal_l, f.n_left, f.pwm_l_us, f.cps_l);
+        arlo_caltab_load(&app->cal_r, f.n_right, f.pwm_r_us, f.cps_r);
+    } else {
+        memset(&app->cal_l, 0, sizeof app->cal_l);
+        memset(&app->cal_r, 0, sizeof app->cal_r);
+    }
+}
+
 /* CAL_* dispatcher (protocol §6, nvram-blob §10).
  * Reached only for frames the session already accepted (post-HELLO,
  * well-framed); CAL_WRITE_TABLE payloads that fail the §6 validator were
@@ -155,6 +172,7 @@ static void handle_cal_frame(arlo_app_t *app, const arlo_frame_t *frame) {
         arlo_safety_set_suspend(&app->safety, 0U);
         if (rc == ARLO_NVM_COMMIT_OK) {
             memcpy(app->cal_body, arlo_nvm_cal_image(&app->nvm), sizeof app->cal_body);
+            caltabs_reload(app); /* the new table drives the next tick (§6 apply) */
             mirror_modectl_fault(app);
             emit_ack(app, frame->msg_id, frame->seq);
         } else if (rc == ARLO_NVM_COMMIT_BUSY) {
@@ -176,6 +194,7 @@ static void handle_cal_frame(arlo_app_t *app, const arlo_frame_t *frame) {
             return;
         }
         memset(app->cal_body, 0, sizeof app->cal_body);
+        caltabs_reload(app); /* zero image fails decode -> identity fallback (§10) */
         emit_ack(app, frame->msg_id, frame->seq);
     }
 }
@@ -293,6 +312,17 @@ static void apply_config_to_odom(arlo_app_t *app, int boot_only_changed, uint16_
         o.cpr = v;
     }
     app->odom_params = o;
+    /* The PID's wheel-cps setpoint conversion (§4.1(3) inverse) must use
+     * the same sanitized kinematics as the odometer: stamp them into the
+     * live PID params so a kin.* change rescales the wheel setpoints on
+     * the next tick (gains and integrator state are untouched). */
+    {
+        arlo_pid_params_t pp = app->pid.params;
+        pp.track_width = o.L;
+        pp.wheel_radius_m = o.r;
+        pp.cpr = o.cpr;
+        arlo_pid_set_params(&app->pid, &pp);
+    }
     /* Boot passes run before arlo_session_init re-inits the odometer from
      * app->odom_params (the write is harmless there); runtime passes
      * require it, session_init being long past. */
@@ -747,11 +777,6 @@ static int32_t cps_round(float cps) {
     return (int32_t)(cps >= 0.0f ? cps + 0.5f : cps - 0.5f);
 }
 
-/* m/s -> cps through the same 2*pi/cpr wheel mapping as the odometer. */
-static float mps_to_cps(const arlo_app_t *app) {
-    return app->odom_params.cpr / (APP_TWO_PI * app->odom_params.r);
-}
-
 /* Emit one ENCODERS telemetry frame (protocol §4 0x22): the encoder
  * counts + the sanitized measured cps (safety §6: what the PID and the
  * odometer actually act on). */
@@ -784,7 +809,7 @@ static int16_t i16_clamp(int32_t v) {
 
 /* Emit one SAMPLE telemetry frame (protocol §4 0x23): the PWM actually
  * applied this tick, the sanitized measured cps, and the PID wheel
- * setpoints converted to cps (zero outside closed-loop PID). This is the
+ * setpoints (already wheel cps). This is the
  * high-rate stream the tuning capture consumes; the 20 ms tick caps
  * the effective rate at 50 Hz even when telem.sample_hz asks for more
  * (telem_due emits every tick above the tick rate). */
@@ -792,15 +817,14 @@ static void emit_sample(arlo_app_t *app, int pwm_l_us, int pwm_r_us) {
     arlo_sample_fields_t f;
     uint8_t body[ARLO_SAMPLE_BODY_BYTES];
     size_t n = 0;
-    float const to_cps = mps_to_cps(app);
     f.t_ms = app->uptime_ms;
     f.pwm_l_us = i16_clamp(pwm_l_us);
     f.pwm_r_us = i16_clamp(pwm_r_us);
     f.cps_l = i16_clamp(app->meas_cps_l);
     f.cps_r = i16_clamp(app->meas_cps_r);
     if (app->modectl.relay_on && app->modectl.mode == ARLO_MODE_PID) {
-        f.tgt_cps_l = i16_clamp(cps_round(app->pid.left.setpoint * to_cps));
-        f.tgt_cps_r = i16_clamp(cps_round(app->pid.right.setpoint * to_cps));
+        f.tgt_cps_l = i16_clamp(cps_round(app->pid.left.setpoint));
+        f.tgt_cps_r = i16_clamp(cps_round(app->pid.right.setpoint));
     } else {
         f.tgt_cps_l = 0;
         f.tgt_cps_r = 0;
@@ -876,11 +900,19 @@ void arlo_app_control_tick(arlo_app_t *app) {
         arlo_modectl_set_fw_fault(&app->modectl, 1U);
         arlo_modectl_force_idle(&app->modectl);
     }
-    arlo_pid_update(&app->pid, app->meas_l, app->meas_r);
+    arlo_pid_update(&app->pid, (float)app->meas_cps_l, (float)app->meas_cps_r);
     if (app->modectl.relay_on && !app->modectl.settle_hold) {
         if (app->modectl.mode == ARLO_MODE_PID) {
-            pwm_l = (int)app->pid.left.out_us;
-            pwm_r = (int)app->pid.right.out_us;
+            /* Final commanded-cps -> PWM stage (cal-capture §1): the
+             * calibration table maps the PID output through the stored
+             * inverse curve (identity fallback when no table is loaded).
+             * out_cps is clamped to +-8000 by the PID, so the i16 cast
+             * cannot truncate; the lookup returns absolute PWM us and the
+             * motor port takes center offsets. */
+            pwm_l = (int)arlo_caltab_pwm_for_cps(&app->cal_l, (int16_t)app->pid.left.out_cps) -
+                    MOTOR_PWM_CENTER_US;
+            pwm_r = (int)arlo_caltab_pwm_for_cps(&app->cal_r, (int16_t)app->pid.right.out_cps) -
+                    MOTOR_PWM_CENTER_US;
         } else if (app->modectl.mode == ARLO_MODE_RAW) {
             pwm_l = (int)app->modectl.pwm_l_us;
             pwm_r = (int)app->modectl.pwm_r_us;
@@ -1000,6 +1032,7 @@ static void boot_core(arlo_app_t *app, uint16_t boot_code) {
     app->nvm.ops.lvd_user = app;
     arlo_nvm_boot(&app->nvm);
     memcpy(app->cal_body, arlo_nvm_cal_image(&app->nvm), sizeof app->cal_body);
+    caltabs_reload(app); /* persisted table (or identity fallback) drives this boot */
     /* Persisted config wins over the ROM defaults when a VALID blob was
      * found at boot (§10 CFG_LOAD semantics, applied at boot); FACTORY/
      * INVALID leave the defaults in place. */

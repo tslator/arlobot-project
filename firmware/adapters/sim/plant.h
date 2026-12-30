@@ -9,7 +9,8 @@
  *
  * Model, stepped once per 20 ms control tick with the applied per-wheel
  * PWM (signed µs offset from the 1500 µs center, same convention as
- * modectl pwm_l_us/pwm_r_us and the PID wheel out_us):
+ * modectl pwm_l_us/pwm_r_us; the PID now commands wheel cps and the
+ * calibration table produces this offset):
  *
  *   1) first-order lag toward the steady-state target
  *          cps_ss  = k_cps_per_us * pwm_us

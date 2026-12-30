@@ -13,9 +13,10 @@
  *    the real modectl seam (arlo_modectl_set_ramp_to_zero bound to
  *    arlo_pid_modectl_ramp_fn: expiry ramps the real limiter one sample
  *    per tick and auto-exits to IDLE exactly when the limiter hits 0).
- *  - Anti-windup: the integral contribution is clamped to the +-500 us
- *    full actuator offset (documented in pid.h), bounding the unwind
- *    after a long saturated error to PWM_MAX/(ki*|err|*dt) ticks.
+ *  - Anti-windup: the integral contribution is clamped to the
+ *    +-ARLO_PID_CMD_CPS_MAX full commanded-cps range (documented in
+ *    pid.h), bounding the unwind after a long saturated error to
+ *    CPS_MAX/(ki*|err|*dt) ticks.
  *  - Tick-based stall (sim CFG_SAVE during PID driving): a wall-clock
  *    stall with no calls is indistinguishable from a gap in the call
  *    sequence — the post-stall step is exactly one tick's worth for both
@@ -37,12 +38,23 @@
 #include "unity.h"
 
 /* §7 defaults (protocol §7 table): the eight pinned values + the kin.*
- * track width the wheel-setpoint conversion needs. */
+ * values the wheel-cps setpoint conversion needs (same kinematics as the
+ * reference board: r = 0.0775 m, cpr = 2000 -> k = cpr/(2*pi*r) cps per
+ * m/s). */
 static const arlo_pid_params_t params_def = {
-    /* kp_l */ 2.950f,         /* ki_l */ 2.800f, /* kd_l */ 0.525f,
-    /* kp_r */ 2.900f,         /* ki_r */ 2.720f, /* kd_r */ 0.530f,
-    /* track_width */ 0.3968f,
+    /* kp_l */ 2.950f,         /* ki_l */ 2.800f,
+    /* kd_l */ 0.525f,
+    /* kp_r */ 2.900f,         /* ki_r */ 2.720f,
+    /* kd_r */ 0.530f,
+    /* track_width */ 0.3968f, /* wheel_radius_m */ 0.0775f,
+    /* cpr */ 2000.0f,
 };
+/* The m/s -> wheel-cps factor the module applies (pid.c uses the same
+ * expression and constant, so test expectations are bit-identical). */
+#define TEST_TWO_PI 6.283185307179586f
+static float cps_per_mps(const arlo_pid_params_t *q) {
+    return q->cpr / (TEST_TWO_PI * q->wheel_radius_m);
+}
 static const arlo_pid_limits_t limits_def = {
     /* v_max */ 1.0f,
     /* w_max */ 3.0f,
@@ -91,14 +103,16 @@ static void test_init_state(void) {
     TEST_ASSERT_EQUAL_FLOAT_MESSAGE(params_def.kp_l, p.params.kp_l, "kp_l copied");
     TEST_ASSERT_EQUAL_FLOAT_MESSAGE(params_def.kd_r, p.params.kd_r, "kd_r copied");
     TEST_ASSERT_EQUAL_FLOAT_MESSAGE(params_def.track_width, p.params.track_width, "L copied");
+    TEST_ASSERT_EQUAL_FLOAT_MESSAGE(params_def.wheel_radius_m, p.params.wheel_radius_m, "r copied");
+    TEST_ASSERT_EQUAL_FLOAT_MESSAGE(params_def.cpr, p.params.cpr, "cpr copied");
     TEST_ASSERT_EQUAL_FLOAT_MESSAGE(limits_def.v_max, p.limits.v_max, "v_max copied");
     TEST_ASSERT_EQUAL_FLOAT_MESSAGE(limits_def.accel_w, p.limits.accel_w, "accel_w copied");
     TEST_ASSERT_EQUAL_FLOAT_MESSAGE(0.0f, p.target_v, "target_v zero");
     TEST_ASSERT_EQUAL_FLOAT_MESSAGE(0.0f, p.v_cmd, "v_cmd zero");
     TEST_ASSERT_EQUAL_FLOAT_MESSAGE(0.0f, p.w_cmd, "w_cmd zero");
     TEST_ASSERT_EQUAL_UINT_MESSAGE(0, p.ramping_to_zero, "no ramp armed");
-    TEST_ASSERT_EQUAL_FLOAT_MESSAGE(0.0f, p.left.out_us, "left output zero");
-    TEST_ASSERT_EQUAL_FLOAT_MESSAGE(0.0f, p.right.out_us, "right output zero");
+    TEST_ASSERT_EQUAL_FLOAT_MESSAGE(0.0f, p.left.out_cps, "left output zero");
+    TEST_ASSERT_EQUAL_FLOAT_MESSAGE(0.0f, p.right.out_cps, "right output zero");
     /* NULL params/limits leave zeros (idle pipeline). */
     arlo_pid_init(&p, NULL, NULL);
     TEST_ASSERT_EQUAL_FLOAT_MESSAGE(0.0f, p.params.kp_l, "null params -> zero gains");
@@ -135,23 +149,27 @@ static void test_gains_applied_live(void) {
     q.kp_r = 4.0f;
     q.ki_r = 0.0f;
     q.kd_r = 0.0f;
-    q.track_width = 0.0f; /* wheel setpoints == v_cmd */
+    q.track_width = 0.0f; /* wheel setpoints == v_cmd converted to cps */
     arlo_pid_init(&p, &q, &limits_instant);
-    arlo_pid_set_target(&p, 0.5f, 0.0f);
+    /* 0.25 m/s keeps every expected output (max kp 6 * sp ~ 6155 cps)
+     * strictly below the +-8000 cps output clamp. */
+    arlo_pid_set_target(&p, 0.25f, 0.0f);
     arlo_pid_update(&p, 0.0f, 0.0f);
-    /* err = 0.5 on both wheels: out = kp * err, per-wheel gains. */
-    TEST_ASSERT_EQUAL_FLOAT_MESSAGE(1.0f, p.left.out_us, "left out = kp_l * err");
-    TEST_ASSERT_EQUAL_FLOAT_MESSAGE(2.0f, p.right.out_us, "right out = kp_r * err");
+    /* err = 0.25 m/s * k cps on both wheels: out = kp * err, per-wheel
+     * gains (sp mirrors the module's setpoint expression exactly). */
+    const float sp = 0.25f * cps_per_mps(&q);
+    TEST_ASSERT_EQUAL_FLOAT_MESSAGE(2.0f * sp, p.left.out_cps, "left out = kp_l * err");
+    TEST_ASSERT_EQUAL_FLOAT_MESSAGE(4.0f * sp, p.right.out_cps, "right out = kp_r * err");
     /* CFG_SET mid-drive: kp_l 2 -> 6 takes effect on the very next tick,
      * and the untouched right channel is unchanged. */
     q.kp_l = 6.0f;
     arlo_pid_set_params(&p, &q);
     arlo_pid_update(&p, 0.0f, 0.0f);
-    TEST_ASSERT_EQUAL_FLOAT_MESSAGE(3.0f, p.left.out_us, "new kp_l applied live");
-    TEST_ASSERT_EQUAL_FLOAT_MESSAGE(2.0f, p.right.out_us, "right channel untouched");
+    TEST_ASSERT_EQUAL_FLOAT_MESSAGE(6.0f * sp, p.left.out_cps, "new kp_l applied live");
+    TEST_ASSERT_EQUAL_FLOAT_MESSAGE(4.0f * sp, p.right.out_cps, "right channel untouched");
     /* A gain change does NOT reset the integral: with ki = 1 and a
-     * constant err = 0.5 the i_term keeps accumulating from its
-     * previous value (step = ki * err * dt = 0.01 per tick). */
+     * constant err = sp the i_term keeps accumulating from its
+     * previous value (step = ki * err * dt cps per tick). */
     q.ki_l = 1.0f;
     arlo_pid_set_params(&p, &q);
     arlo_pid_update(&p, 0.0f, 0.0f);
@@ -160,8 +178,8 @@ static void test_gains_applied_live(void) {
     arlo_pid_set_params(&p, &q);
     arlo_pid_update(&p, 0.0f, 0.0f);
     TEST_ASSERT_TRUE_MESSAGE(p.left.i_term > i_before, "integral survives set_params");
-    TEST_ASSERT_FLOAT_WITHIN_MESSAGE(0.01f * 1.0e-4f, i_before + 0.01f, p.left.i_term,
-                                     "one ki*err*dt step per tick");
+    TEST_ASSERT_EQUAL_FLOAT_MESSAGE(i_before + 1.0f * sp * ARLO_PID_DT_S, p.left.i_term,
+                                    "one ki*err*dt step per tick");
 }
 
 /* ---- per-sample ramp bounds (lim.accel / lim.accel_w per 20 ms) --------- */
@@ -210,11 +228,12 @@ static void test_anti_windup(void) {
     unsigned i;
     unsigned ticks_to_sign = 0;
     /* Pure-integral channel: kp = kd = 0, instant limiter, stuck wheel
-     * (measured 0) against a +1 m/s setpoint: err = +1 forever.
-     * i_term step = ki*err*dt = 100*1*0.02 = 2 us/tick. */
+     * (measured 0) against a +1 m/s command: err = k cps forever
+     * (k = cpr/(2*pi*r) ~ 4103 cps per m/s), so the i_term step is
+     * ki*err*dt = 1*k*0.02 ~ 82 cps/tick. */
     q = params_def;
     q.kp_l = 0.0f;
-    q.ki_l = 100.0f;
+    q.ki_l = 1.0f;
     q.kd_l = 0.0f;
     q.kp_r = 0.0f;
     q.ki_r = 0.0f;
@@ -224,28 +243,28 @@ static void test_anti_windup(void) {
     arlo_pid_set_target(&p, 1.0f, 0.0f);
     for (i = 1; i <= 400; i++) {
         arlo_pid_update(&p, 0.0f, 0.0f);
-        TEST_ASSERT_TRUE_MESSAGE(afabs(p.left.i_term) <= ARLO_PID_PWM_MAX_US,
-                                 "integral clamped to +-PWM_MAX_US");
-        TEST_ASSERT_TRUE_MESSAGE(afabs(p.left.out_us) <= ARLO_PID_PWM_MAX_US,
-                                 "output saturated at +-500 us");
+        TEST_ASSERT_TRUE_MESSAGE(afabs(p.left.i_term) <= ARLO_PID_CMD_CPS_MAX,
+                                 "integral clamped to +-CMD_CPS_MAX");
+        TEST_ASSERT_TRUE_MESSAGE(afabs(p.left.out_cps) <= ARLO_PID_CMD_CPS_MAX,
+                                 "output saturated at +-8000 cps");
     }
-    /* Without the clamp the integral would sit at 400*2 = 800 us; with
-     * it, exactly the full actuator offset. */
-    TEST_ASSERT_EQUAL_FLOAT_MESSAGE(ARLO_PID_PWM_MAX_US, p.left.i_term, "clamped at +500");
-    TEST_ASSERT_EQUAL_FLOAT_MESSAGE(ARLO_PID_PWM_MAX_US, p.left.out_us, "output at +500");
-    /* Error reversal: the bounded integral unwinds at 2 us/tick and
-     * reaches zero after PWM_MAX/(ki*|err|*dt) = 250 ticks — the
+    /* Without the clamp the integral would sit at 400*k*0.02 ~ 32800 cps;
+     * with it, exactly the full commanded range. */
+    TEST_ASSERT_EQUAL_FLOAT_MESSAGE(ARLO_PID_CMD_CPS_MAX, p.left.i_term, "clamped at +8000");
+    TEST_ASSERT_EQUAL_FLOAT_MESSAGE(ARLO_PID_CMD_CPS_MAX, p.left.out_cps, "output at +8000");
+    /* Error reversal: the bounded integral unwinds at k*0.02 cps/tick and
+     * crosses zero after CPS_MAX/(ki*|err|*dt) ~ 97.5 ticks — the
      * documented anti-windup recovery bound, not the 400+ ticks an
-     * unclamped 800 us integral would need. The output is zero at tick
-     * 250 and first strictly negative at tick 251. */
+     * unclamped integral would need. The output is still positive at tick
+     * 97 and first strictly negative at tick 98. */
     arlo_pid_set_target(&p, -1.0f, 0.0f);
-    for (i = 1; i <= 251; i++) {
+    for (i = 1; i <= 101; i++) {
         arlo_pid_update(&p, 0.0f, 0.0f);
-        if (p.left.out_us < 0.0f && ticks_to_sign == 0) {
+        if (p.left.out_cps < 0.0f && ticks_to_sign == 0) {
             ticks_to_sign = i;
         }
     }
-    TEST_ASSERT_EQUAL_UINT_MESSAGE(251U, ticks_to_sign, "sign recovery at the clamped bound");
+    TEST_ASSERT_EQUAL_UINT_MESSAGE(98U, ticks_to_sign, "sign recovery at the clamped bound");
 }
 
 /* ---- CMD_VEL timeout ramp-to-zero through the limiter -------------------- */
@@ -393,7 +412,7 @@ static void test_modectl_seam_timeout_ramps_real_limiter(void) {
     arlo_pid_reset(&p);
     TEST_ASSERT_EQUAL_UINT_MESSAGE(0, p.ramping_to_zero, "reset clears the ramp flag");
     TEST_ASSERT_EQUAL_FLOAT_MESSAGE(0.0f, p.left.i_term, "reset zeroes the integral");
-    TEST_ASSERT_EQUAL_FLOAT_MESSAGE(0.0f, p.left.out_us, "reset zeroes the output");
+    TEST_ASSERT_EQUAL_FLOAT_MESSAGE(0.0f, p.left.out_cps, "reset zeroes the output");
     TEST_ASSERT_EQUAL_FLOAT_MESSAGE(params_def.kp_l, p.params.kp_l, "reset keeps gains");
     TEST_ASSERT_EQUAL_FLOAT_MESSAGE(limits_def.v_max, p.limits.v_max, "reset keeps limits");
 }
@@ -437,8 +456,8 @@ static void test_stall_cfg_save_no_jump(void) {
             s_v = a.v_cmd;
             s_w = a.w_cmd;
             s_il = a.left.i_term;
-            s_ol = a.left.out_us;
-            s_or = a.right.out_us;
+            s_ol = a.left.out_cps;
+            s_or = a.right.out_cps;
             s_x = oa.x;
             s_y = oa.y;
             s_th = oa.theta;
@@ -471,8 +490,8 @@ static void test_stall_cfg_save_no_jump(void) {
     TEST_ASSERT_EQUAL_FLOAT(s_v, b.v_cmd);
     TEST_ASSERT_EQUAL_FLOAT(s_w, b.w_cmd);
     TEST_ASSERT_EQUAL_FLOAT(s_il, b.left.i_term);
-    TEST_ASSERT_EQUAL_FLOAT(s_ol, b.left.out_us);
-    TEST_ASSERT_EQUAL_FLOAT(s_or, b.right.out_us);
+    TEST_ASSERT_EQUAL_FLOAT(s_ol, b.left.out_cps);
+    TEST_ASSERT_EQUAL_FLOAT(s_or, b.right.out_cps);
     TEST_ASSERT_EQUAL_FLOAT(s_x, ob.x);
     TEST_ASSERT_EQUAL_FLOAT(s_y, ob.y);
     TEST_ASSERT_EQUAL_FLOAT(s_th, ob.theta);
@@ -487,8 +506,8 @@ static void test_stall_cfg_save_no_jump(void) {
     TEST_ASSERT_EQUAL_FLOAT(a.w_cmd, b.w_cmd);
     TEST_ASSERT_EQUAL_FLOAT(a.left.i_term, b.left.i_term);
     TEST_ASSERT_EQUAL_FLOAT(a.right.i_term, b.right.i_term);
-    TEST_ASSERT_EQUAL_FLOAT(a.left.out_us, b.left.out_us);
-    TEST_ASSERT_EQUAL_FLOAT(a.right.out_us, b.right.out_us);
+    TEST_ASSERT_EQUAL_FLOAT(a.left.out_cps, b.left.out_cps);
+    TEST_ASSERT_EQUAL_FLOAT(a.right.out_cps, b.right.out_cps);
     TEST_ASSERT_EQUAL_FLOAT(oa.x, ob.x);
     TEST_ASSERT_EQUAL_FLOAT(oa.y, ob.y);
     TEST_ASSERT_EQUAL_FLOAT(oa.theta, ob.theta);

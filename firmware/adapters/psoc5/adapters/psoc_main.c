@@ -84,8 +84,11 @@ static uint32_t psoc_board_id(void) {
     return ~crc;
 }
 
+/* Legacy reference-firmware gains (already wheel-cps domain: the
+ * reference ran its wheel PID in cps) + the board kinematics the
+ * m/s -> cps setpoint conversion needs (same values as psoc_odom_params). */
 static const arlo_pid_params_t psoc_pid_params = {
-    2.95f, 2.8f, 0.525f, 2.9f, 2.72f, 0.53f, 0.3968f,
+    2.95f, 2.8f, 0.525f, 2.9f, 2.72f, 0.53f, 0.3968f, 0.0775f, 2000.0f,
 };
 static const arlo_pid_limits_t psoc_pid_limits = {1.0f, 3.0f, 1.0f, 3.0f};
 static const arlo_odom_params_t psoc_odom_params = {0.0775f, 0.3968f, 2000.0f};

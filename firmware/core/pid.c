@@ -2,9 +2,10 @@
  * §5.2 PID bullet, §7 pid.* and lim.* keys, repo-plan
  * B10 fixed dt). See pid.h for the full contract: fixed 20 ms samples
  * only (no clock reads), immediate lim clamp on the target with a
- * per-sample accel ramp on the applied velocity, per-wheel discrete PID
- * with an integral clamp for anti-windup, and the ramp-to-zero limiter
- * behind arlo_modectl_set_ramp_to_zero (adapter: arlo_pid_modectl_ramp_fn).
+ * per-sample accel ramp on the applied velocity, the chassis -> wheel-cps
+ * setpoint conversion (§4.1(3) inverse), per-wheel discrete PID with an
+ * integral clamp for anti-windup, and the ramp-to-zero limiter behind
+ * arlo_modectl_set_ramp_to_zero (adapter: arlo_pid_modectl_ramp_fn).
  *
  * Pure C11: no libc beyond stddef (NULL), no libm (decision A6), no port
  * access (mcu-firmware.md pid.c row).
@@ -12,6 +13,10 @@
 #include "pid.h"
 
 #include <stddef.h>
+
+/* 2*pi without libm (decision A6): the m/s -> wheel-cps factor
+ * k = cpr/(2*pi*r) in arlo_pid_update. */
+#define PID_TWO_PI 6.283185307179586f
 
 /* Move cur toward target by at most max_step; lands exactly on target
  * when within reach (so ramp completion can be tested with == 0). A
@@ -42,8 +47,8 @@ static float clamp_sym(float x, float limit) {
     return x;
 }
 
-/* One wheel PID step (see pid.h): P + clamped I + D on the error,
- * saturated to the +-500 us actuator offset. */
+/* One wheel PID step (see pid.h): P + clamped I + D on the cps error,
+ * saturated to the +-ARLO_PID_CMD_CPS_MAX commanded range. */
 static void pid_step(arlo_pid_wheel_t *w, float kp, float ki, float kd) {
     float d_term;
     float out;
@@ -56,13 +61,13 @@ static void pid_step(arlo_pid_wheel_t *w, float kp, float ki, float kd) {
         w->primed = 1U;
     }
     /* Integral with anti-windup clamp (pid.h): the ki*err*dt step is
-     * applied, then i_term is clamped to +-PWM_MAX_US so the integral
-     * alone can never demand more than full-scale actuation. */
-    w->i_term = clamp_sym(w->i_term + ki * w->err * ARLO_PID_DT_S, ARLO_PID_PWM_MAX_US);
+     * applied, then i_term is clamped to +-CMD_CPS_MAX so the integral
+     * alone can never demand more than full-scale commanded speed. */
+    w->i_term = clamp_sym(w->i_term + ki * w->err * ARLO_PID_DT_S, ARLO_PID_CMD_CPS_MAX);
     d_term = kd * (w->err - w->prev_err) / ARLO_PID_DT_S;
     w->prev_err = w->err;
-    out = clamp_sym(kp * w->err + w->i_term + d_term, ARLO_PID_PWM_MAX_US);
-    w->out_us = out;
+    out = clamp_sym(kp * w->err + w->i_term + d_term, ARLO_PID_CMD_CPS_MAX);
+    w->out_cps = out;
 }
 
 void arlo_pid_init(arlo_pid_t *p, const arlo_pid_params_t *params,
@@ -124,12 +129,22 @@ void arlo_pid_update(arlo_pid_t *p, float meas_l, float meas_r) {
         p->v_cmd = approach(p->v_cmd, p->target_v, p->limits.accel * ARLO_PID_DT_S);
         p->w_cmd = approach(p->w_cmd, p->target_w, p->limits.accel_w * ARLO_PID_DT_S);
     }
-    /* Chassis -> wheel setpoints (differential drive, w CCW-positive:
-     * the right wheel speeds up, the left slows down — consistent with
-     * odom's dtheta = (dd_r - dd_l)/L). */
+    /* Chassis -> wheel cps setpoints (protocol §4.1(3) inverse;
+     * differential drive, w CCW-positive: the right wheel speeds up, the
+     * left slows down — consistent with odom's dtheta = (dd_r - dd_l)/L).
+     * k = cpr/(2*pi*r) converts a wheel-center m/s into wheel cps.
+     * Guard: a non-positive or non-finite r/cpr makes the conversion
+     * undefined, so both setpoints are forced to 0 — broken kinematics
+     * must never produce motion (NaN fails every comparison). */
     half_track = p->params.track_width * 0.5f;
-    p->left.setpoint = p->v_cmd - p->w_cmd * half_track;
-    p->right.setpoint = p->v_cmd + p->w_cmd * half_track;
+    if (p->params.wheel_radius_m > 0.0f && p->params.cpr > 0.0f && p->params.cpr < 1e30f) {
+        const float k = p->params.cpr / (PID_TWO_PI * p->params.wheel_radius_m);
+        p->left.setpoint = (p->v_cmd - p->w_cmd * half_track) * k;
+        p->right.setpoint = (p->v_cmd + p->w_cmd * half_track) * k;
+    } else {
+        p->left.setpoint = 0.0f;
+        p->right.setpoint = 0.0f;
+    }
     p->left.input = meas_l;
     p->right.input = meas_r;
     pid_step(&p->left, p->params.kp_l, p->params.ki_l, p->params.kd_l);

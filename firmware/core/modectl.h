@@ -215,9 +215,10 @@ typedef int (*arlo_modectl_ramp_fn)(void *user);
  * RAW_MOTOR offset outside [-ARLO_RAW_PWM_MAX_US, +ARLO_RAW_PWM_MAX_US]
  * saturates to the bound at ingest and the frame is then applied like
  * any valid frame. Shared integer constant for the ingest validation;
- * deliberately separate from the float ARLO_PID_PWM_MAX_US in pid.h
- * (that one is the PID output domain, in the same ±500 µs actuator
- * range but a different quantity). */
+ * deliberately separate from the PID output domain in pid.h
+ * (ARLO_PID_CMD_CPS_MAX: the PID commands wheel cps and the calibration
+ * table maps that to the same ±500 µs actuator range, a different
+ * quantity). */
 #define ARLO_RAW_PWM_MAX_US 500
 
 /* Settle hold (safety-v0 §3): off-center PWM output is refused until this

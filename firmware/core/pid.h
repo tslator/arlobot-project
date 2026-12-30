@@ -5,10 +5,18 @@
  * Pure-C11 computation on the 50 Hz tick: no port access, no libc beyond
  * stdint/stddef, no wall clock (mcu-firmware.md pid.c row: "pure
  * computation on the tick; unit-testable standalone"). The module is the
- * CMD_VEL -> PWM pipeline:
+ * CMD_VEL -> commanded-cps pipeline:
  *
  *   CMD_VEL (v, w) --lim clamp--> target --accel ramp--> v_cmd/w_cmd
- *       --wheel setpoints--> two wheel PIDs --> PWM us offsets
+ *       --wheel setpoints (wheel cps)--> two wheel PIDs --> commanded cps
+ *
+ * The loop runs entirely in the wheel-cps domain (protocol §4.1(3),
+ * cal-capture §1): setpoints, measurements and outputs are wheel counts
+ * per second, and the integrator accumulates cps*seconds. The final
+ * commanded-cps -> PWM stage is the calibration table (caltab.h
+ * arlo_caltab_pwm_for_cps), applied by the integrator in app.c after
+ * this module returns — the table is the integrator's calibration stage,
+ * not part of this module.
  *
  * Fixed dt (B10): every rate limit, integral step and derivative step is
  * exactly one ARLO_PID_DT_MS = 20 ms sample. The module never reads a
@@ -32,36 +40,47 @@
  *    accel_w*dt per tick. ROM bounds [0.05, 20] / [0.05, 40].
  *
  * Units: the limiter works in the chassis frame (v m/s forward, w rad/s
- * CCW — the CMD_VEL domain). Each tick converts the applied (v_cmd, w_cmd)
- * to wheel setpoints v_l = v - w*L/2, v_r = v + w*L/2 (m/s at the wheel
- * center, L = params.track_width = kin.track_width, owned by the config
- * store like the odom kinematic params), and each wheel PID tracks that
- * setpoint against the caller-measured wheel velocity (m/s, e.g. from the
- * §4.1 forward conversion). The gains are unit-carrying constants: the
- * §7 defaults are the legacy compiled-in values, and loop-gain
- * verification on the real plant is simulation work.
+ * CCW — the CMD_VEL domain, and the domain lim.* keys are configured in).
+ * Each tick converts the applied (v_cmd, w_cmd) to wheel setpoints in
+ * wheel cps (protocol §4.1(3) inverse):
+ *
+ *   cps_l = (v - w*L/2) * cpr / (2*pi*r)
+ *   cps_r = (v + w*L/2) * cpr / (2*pi*r)
+ *
+ * with L = params.track_width, r = params.wheel_radius_m and
+ * cpr = params.cpr — all from the kin.* config keys, owned by the config
+ * store like the odom kinematic params. When r <= 0 or cpr <= 0 the
+ * conversion is undefined, so both setpoints are forced to 0 (documented
+ * guard: a broken kinematic must never produce motion). Each wheel PID
+ * then tracks its cps setpoint against the caller-measured wheel
+ * velocity in cps (the §4.1 forward conversion of the encoder delta).
+ * The gains are unit-carrying constants in the cps domain
+ * (cmd_cps-per-cps-error); loop-gain verification on the real plant is
+ * simulation work.
  *
  * Per-wheel PID (independent left/right, discrete, fixed dt):
- *   err    = setpoint - input
- *   i_term = clamp(i_term + ki*err*dt, +-ARLO_PID_PWM_MAX_US)
- *   d_term = kd*(err - prev_err)/dt        (prev_err primed on the first
- *                                           tick after reset: D = 0)
- *   out_us = clamp(kp*err + i_term + d_term, +-ARLO_PID_PWM_MAX_US)
+ *   err     = setpoint - input        (cps)
+ *   i_term  = clamp(i_term + ki*err*dt, +-ARLO_PID_CMD_CPS_MAX)
+ *   d_term  = kd*(err - prev_err)/dt  (prev_err primed on the first
+ *                                      tick after reset: D = 0)
+ *   out_cps = clamp(kp*err + i_term + d_term, +-ARLO_PID_CMD_CPS_MAX)
  *
  * Anti-windup (documented contract, tested in test_pid.c): the integral
- * contribution is clamped to +-ARLO_PID_PWM_MAX_US, the full actuator
- * offset, so ki*integral alone can never demand more than full-scale PWM.
- * This bounds the unwind after a long saturated error to at most
- * PWM_MAX/(ki*|err|*dt) ticks — after that the output tracks the error
- * sign again (no deep windup lock-in). The output itself saturates at the
- * +-500 us actuator range (§5.2 RAW: 1500 us center, +-500 us).
+ * contribution is clamped to +-ARLO_PID_CMD_CPS_MAX, the full commanded
+ * cps range, so ki*integral alone can never demand more than full-scale
+ * speed. This bounds the unwind after a long saturated error to at most
+ * CPS_MAX/(ki*|err|*dt) ticks — after that the output tracks the error
+ * sign again (no deep windup lock-in). The output itself saturates at
+ * +-ARLO_PID_CMD_CPS_MAX = 8000 cps, the §6/cal-capture full-scale
+ * calibration point.
  *
- * Output domain (matches modectl's pwm_l_us/pwm_r_us convention): signed
- * us offsets from the 1500 us center — the integrator adds
- * ARLO_PID_PWM_CENTER_US to drive the PWM port, and mirrors the offsets
- * into the modectl outputs. While modectl reports settle_hold the PID
- * output must be gated to center by the integrator (safety-v0 §3) — the
- * same boundary modectl.h documents for the PID path.
+ * Output domain: signed commanded wheel cps. The integrator casts each
+ * out_cps to int16_t and maps it through the calibration table
+ * (caltab.h arlo_caltab_pwm_for_cps, identity fallback when no table is
+ * loaded) into absolute PWM us, then mirrors the resulting center
+ * offsets into the modectl outputs. While modectl reports settle_hold
+ * the PID output must be gated to center by the integrator (safety-v0
+ * §3) — the same boundary modectl.h documents for the PID path.
  *
  * CMD_VEL timeout ramp-to-zero (§3.2 "PID command timeout" row, §5.2 PID
  * bullet, sim case S1): arlo_pid_ramp_to_zero is the real limiter behind
@@ -102,23 +121,23 @@ extern "C" {
 #define ARLO_PID_DT_MS 20U
 #define ARLO_PID_DT_S 0.02f
 
-/* PWM output domain: signed us offsets from the 1500 us center (the
- * modectl pwm_l_us/pwm_r_us convention), saturated to the +-500 us
- * actuator range (§5.2). */
-#define ARLO_PID_PWM_CENTER_US 1500
-#define ARLO_PID_PWM_MAX_US 500.0f
+/* Commanded-cps output domain: the per-wheel PID output saturates at the
+ * full-scale calibration point (§6 table top / cal-capture §4). */
+#define ARLO_PID_CMD_CPS_MAX 8000.0f
 
-/* Gains + the one kinematic the wheel-setpoint conversion needs.
- * Caller-supplied from the config store's pid.* keys (kin.track_width
- * likewise from the kin.* keys). */
+/* Gains + the kinematics the wheel-setpoint conversion needs.
+ * Caller-supplied from the config store's pid.* keys (kin.track_width,
+ * kin.wheel_radius_m and kin.cpr likewise from the kin.* keys). */
 typedef struct arlo_pid_params {
-    float kp_l;        /* pid.kp_l */
-    float ki_l;        /* pid.ki_l */
-    float kd_l;        /* pid.kd_l */
-    float kp_r;        /* pid.kp_r */
-    float ki_r;        /* pid.ki_r */
-    float kd_r;        /* pid.kd_r */
-    float track_width; /* kin.track_width L, m */
+    float kp_l;           /* pid.kp_l */
+    float ki_l;           /* pid.ki_l */
+    float kd_l;           /* pid.kd_l */
+    float kp_r;           /* pid.kp_r */
+    float ki_r;           /* pid.ki_r */
+    float kd_r;           /* pid.kd_r */
+    float track_width;    /* kin.track_width L, m       */
+    float wheel_radius_m; /* kin.wheel_radius_m, m      */
+    float cpr;            /* kin.cpr, counts/rev        */
 } arlo_pid_params_t;
 
 /* Accel-limiter limits (protocol §7 lim.* keys). */
@@ -131,13 +150,13 @@ typedef struct arlo_pid_limits {
 
 /* One wheel PID's state (left/right are independent instances). */
 typedef struct arlo_pid_wheel {
-    float setpoint;  /* wheel-velocity setpoint applied this tick, m/s */
-    float input;     /* last measured wheel velocity, m/s              */
-    float err;       /* setpoint - input                               */
-    float i_term;    /* clamped integral contribution, us              */
-    float prev_err;  /* previous tick's err (primed on first tick)     */
-    float out_us;    /* last saturated output, us offset from center   */
-    unsigned primed; /* 0 until the first update armed prev_err        */
+    float setpoint;  /* wheel-velocity setpoint applied this tick, cps   */
+    float input;     /* last measured wheel velocity, cps                */
+    float err;       /* setpoint - input                                 */
+    float i_term;    /* clamped integral contribution, commanded cps     */
+    float prev_err;  /* previous tick's err (primed on first tick)       */
+    float out_cps;   /* last saturated output, commanded wheel cps       */
+    unsigned primed; /* 0 until the first update armed prev_err          */
 } arlo_pid_wheel_t;
 
 /* PID + limiter state. Exposed so callers can embed or statically
@@ -184,8 +203,9 @@ void arlo_pid_set_target(arlo_pid_t *p, float v, float w);
 /* Advance one fixed 20 ms tick (call exactly once per nominal tick from
  * the 50 Hz control task): step the limiter one sample toward the target
  * (skipped while the timeout ramp owns it), convert (v_cmd, w_cmd) to
- * wheel setpoints, and run both wheel PIDs against meas_l/meas_r (m/s).
- * Outputs land in left.out_us / right.out_us. NULL p is a no-op. */
+ * wheel cps setpoints, and run both wheel PIDs against meas_l/meas_r
+ * (measured wheel cps). Outputs land in left.out_cps / right.out_cps.
+ * NULL p is a no-op. */
 void arlo_pid_update(arlo_pid_t *p, float meas_l, float meas_r);
 
 /* Timeout ramp-to-zero (§3.2/§5.2, S1): arm the ramp (targets go to 0)
