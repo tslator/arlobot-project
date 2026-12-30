@@ -61,10 +61,17 @@ def load_summary(run_dir: Path) -> dict[str, Any]:
 
 
 def summarize_verdict(summary: dict[str, Any]) -> str:
-    """Overall verdict string from a summary document."""
+    """Overall verdict string from a summary document.
+
+    Precedence FAIL > INCOMPLETE > MEASURED > PASS: any failed profile
+    fails the run; otherwise an incomplete profile (a metric without a
+    baseline threshold) keeps the run from claiming PASS.
+    """
     verdicts = {p.get("verdict") for p in summary.get("profiles", [])}
     if "FAIL" in verdicts:
         return "FAIL"
+    if "INCOMPLETE" in verdicts:
+        return "INCOMPLETE"
     if "MEASURED" in verdicts:
         return "MEASURED"
     return "PASS"

@@ -66,7 +66,8 @@ def report(run_dir: str) -> int:
     """Re-render a run dir's summary table (offline).
 
     Exit class mirrors ``run``: 0 when nothing FAILED (PASS or MEASURED
-    rows), 6 when any profile FAILED, 5 for a missing/broken run dir.
+    rows), 6 when any profile FAILED or the run was INCOMPLETE (a metric
+    lacked a baseline threshold), 5 for a missing/broken run dir.
     """
     try:
         summary = artifacts.load_summary(Path(run_dir))
@@ -76,7 +77,7 @@ def report(run_dir: str) -> int:
     for line in artifacts.render_summary(summary):
         print(line)
     verdict = artifacts.summarize_verdict(summary)
-    return EXIT_VALIDATION_FAIL if verdict == "FAIL" else EXIT_OK
+    return EXIT_VALIDATION_FAIL if verdict in ("FAIL", "INCOMPLETE") else EXIT_OK
 
 
 __all__ = ["PROFILE_NAMES", "report", "run"]

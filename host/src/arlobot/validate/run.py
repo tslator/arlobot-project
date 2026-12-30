@@ -96,7 +96,9 @@ class ValidateConfig:
 
     ``baseline=None`` selects metrics-only mode: every profile is
     measured and reported with verdict MEASURED and no thresholds (used
-    by the baseline generator to break the circular dependency).
+    by the baseline generator to break the circular dependency). This is
+    distinct from INCOMPLETE, which means a baseline was supplied but
+    lacked a threshold for at least one metric.
     """
 
     profiles: tuple[str, ...] = ("all",)
@@ -514,6 +516,13 @@ class _Runner:
 
         Metrics are computed threshold-free; the verdicts come from the
         baseline here so the metric module stays pure measurement.
+
+        Profile verdict: metrics-only (no baseline) is MEASURED; with a
+        baseline every gated metric passing ⇒ PASS, any gated metric
+        over its threshold ⇒ FAIL, and PASS is downgraded to INCOMPLETE
+        when the baseline lacked a threshold for at least one metric (an
+        incomplete baseline must never yield PASS). FAIL dominates
+        INCOMPLETE.
         """
         if plan.kind == "straight":
             results = M.straight_metrics(
@@ -549,6 +558,7 @@ class _Runner:
 
         notes: list[str] = []
         verdict = "MEASURED" if self.cfg.baseline is None else "PASS"
+        baseline_gap = False  # a metric had no baseline threshold to gate on
         metrics_out: dict[str, dict] = {}
         for r in results:
             if r.name.endswith("_stall_frac"):
@@ -557,6 +567,7 @@ class _Runner:
                 threshold = self.cfg.baseline.threshold_for(f"{plan.name}:{r.name}")
                 if threshold is None:
                     notes.append(f"no baseline value for {plan.name}:{r.name}")
+                    baseline_gap = True
             else:
                 threshold = None
             if r.value is None:
@@ -573,6 +584,12 @@ class _Runner:
                 "threshold": threshold,
                 "verdict": m_verdict,
             }
+        if verdict == "PASS" and baseline_gap:
+            # Every gated metric passed but at least one had no baseline
+            # threshold, so PASS would overstate coverage: report
+            # INCOMPLETE (the notes name the missing keys). A FAIL above
+            # already dominates and is never downgraded.
+            verdict = "INCOMPLETE"
         return {
             "name": plan.name,
             "kind": plan.kind,
@@ -661,7 +678,10 @@ class _Runner:
         self._restore_config()
 
         verdict = summary["overall"]
-        code = EXIT_VALIDATION_FAIL if verdict == "FAIL" else EXIT_OK
+        # INCOMPLETE is a nonpassing gate outcome just like FAIL: an
+        # incomplete baseline must not exit 0. The message reads
+        # "validation incomplete (...)" vs "validation fail (...)".
+        code = EXIT_VALIDATION_FAIL if verdict in ("FAIL", "INCOMPLETE") else EXIT_OK
         return ValidateResult(
             code,
             f"validation {verdict.lower()} (run dir: {self.run_dir})",

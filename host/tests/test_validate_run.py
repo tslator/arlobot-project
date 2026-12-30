@@ -12,6 +12,7 @@ import json
 
 import pytest
 from arlobot.cal.artifacts import ArtifactWriter
+from arlobot.cli import validate as cli_validate
 from arlobot.gen import codec
 from arlobot.link import CommandResult
 from arlobot.validate import artifacts
@@ -57,6 +58,9 @@ def test_full_run_measured_mode(tmp_path):
         "wheel-sweep-right",
     ]
     assert all(p["verdict"] == "MEASURED" for p in result.summary["profiles"])
+    # Metrics-only mode is MEASURED overall (exit 0), distinct from the
+    # INCOMPLETE verdict an incomplete baseline produces.
+    assert result.summary["overall"] == "MEASURED"
     # Artifacts: six numbered jsonl files + summary.json, header first.
     files = sorted(p.name for p in (tmp_path / "run").iterdir())
     assert files == [
@@ -135,6 +139,7 @@ def test_run_with_baseline_passes(tmp_path):
     )
     assert code == 0, result.message
     assert all(p["verdict"] == "PASS" for p in result.summary["profiles"])
+    assert result.summary["overall"] == "PASS"
 
 
 def test_run_fails_over_baseline_exit_six(tmp_path):
@@ -171,6 +176,106 @@ def test_report_renders_from_run_dir(tmp_path):
     assert lines[0].startswith("validate: board 0x5eed0001")
     assert any("straight-fwd: MEASURED" in line for line in lines)
     assert lines[-1] == "overall: MEASURED"
+
+
+# -- incomplete baseline ⇒ INCOMPLETE (arlobot-47w9.9) --------------------------
+
+
+def test_partial_baseline_yields_incomplete(tmp_path):
+    # The complete-baseline fixture from test_run_with_baseline_passes with
+    # one key dropped: the ungated metric stays MEASURED, but neither the
+    # profile nor the overall verdict may claim PASS, and the run must not
+    # exit 0 (the notes name the missing key).
+    baseline = Baseline(
+        values={
+            "straight-fwd:v_rms_mps": 0.02,
+            "straight-fwd:heading_drift_deg": 5.0,
+            "straight-bwd:v_rms_mps": 0.02,
+            "straight-bwd:heading_drift_deg": 5.0,
+            "rotate-cw:w_rms_rps": 0.05,
+            "rotate-ccw:w_rms_rps": 0.05,
+            "rotate-ccw:hold_radius_m": 0.05,
+        }
+    )
+    board = FakePidBoard(VClock())
+    code, result = run(
+        board, tmp_path, baseline=baseline, profiles=("straight-fwd", "rotate-cw")
+    )
+    assert code == 6, result.message
+    verdicts = {p["name"]: p["verdict"] for p in result.summary["profiles"]}
+    assert verdicts == {"straight-fwd": "PASS", "rotate-cw": "INCOMPLETE"}
+    assert result.summary["overall"] == "INCOMPLETE"
+    assert result.message.startswith("validation incomplete")
+    prof = result.summary["profiles"][1]
+    assert prof["metrics"]["hold_radius_m"]["verdict"] == "MEASURED"
+    assert prof["metrics"]["hold_radius_m"]["threshold"] is None
+    assert "no baseline value for rotate-cw:hold_radius_m" in prof["notes"]
+
+
+def test_fail_dominates_incomplete_overall(tmp_path):
+    # straight-fwd mis-tracks (15 % authority shortfall against a floored
+    # near-zero threshold → FAIL) while rotate-cw has no baseline keys at
+    # all (INCOMPLETE): FAIL must dominate both the profile and the
+    # overall verdict.
+    baseline = Baseline(values={"straight-fwd:v_rms_mps": 1e-9})
+    board = FakePidBoard(VClock(), speed_gain=0.85)
+    code, result = run(
+        board, tmp_path, baseline=baseline, profiles=("straight-fwd", "rotate-cw")
+    )
+    verdicts = {p["name"]: p["verdict"] for p in result.summary["profiles"]}
+    assert verdicts == {"straight-fwd": "FAIL", "rotate-cw": "INCOMPLETE"}
+    assert result.summary["overall"] == "FAIL"
+    assert code == 6
+
+
+def _summary_with_verdicts(run_dir, *verdicts):
+    """Write a minimal summary.json whose profiles carry ``verdicts``."""
+    run_dir.mkdir(parents=True, exist_ok=True)
+    artifacts.write_json(
+        run_dir / artifacts.SUMMARY_NAME,
+        {
+            "schema": artifacts.SUMMARY_SCHEMA,
+            "board_id": 1,
+            "generated_utc": "2026-01-01T00:00:00Z",
+            "speed_scale": 1.0,
+            "baseline": "sim-v0",
+            "profiles": [
+                {
+                    "name": f"p{i}",
+                    "kind": "straight",
+                    "verdict": v,
+                    "metrics": {},
+                    "notes": [],
+                }
+                for i, v in enumerate(verdicts)
+            ],
+        },
+    )
+    return run_dir
+
+
+def test_summarize_verdict_precedence():
+    def overall(*verdicts):
+        return artifacts.summarize_verdict(
+            {"profiles": [{"verdict": v} for v in verdicts]}
+        )
+
+    assert overall("PASS") == "PASS"
+    assert artifacts.summarize_verdict({"profiles": []}) == "PASS"
+    assert overall("PASS", "MEASURED") == "MEASURED"
+    assert overall("PASS", "INCOMPLETE") == "INCOMPLETE"
+    assert overall("MEASURED", "INCOMPLETE") == "INCOMPLETE"
+    assert overall("INCOMPLETE", "FAIL") == "FAIL"
+    assert overall("MEASURED", "FAIL") == "FAIL"
+
+
+@pytest.mark.parametrize(
+    ("verdict", "expected"),
+    [("PASS", 0), ("MEASURED", 0), ("INCOMPLETE", 6), ("FAIL", 6)],
+)
+def test_report_exit_class(tmp_path, capsys, verdict, expected):
+    run_dir = _summary_with_verdicts(tmp_path / verdict.lower(), verdict)
+    assert cli_validate.report(str(run_dir)) == expected
 
 
 # -- exit class 3 / 4 / 5 -------------------------------------------------------

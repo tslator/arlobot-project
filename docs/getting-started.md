@@ -244,8 +244,11 @@ snapshot, then every STATUS/ODOM/SAMPLE frame) and `summary.json`, which is what
 `report` renders. Metrics are measured in a steady window that skips the accel
 ramp plus the plant's settle, so a profile started from a still-coasting robot
 does not get charged the previous run's motion. Without a baseline the run is
-`MEASURED` (exit 0, no gates); `run` requires the committed baseline in
-`host/src/arlobot/validate/baseline/`, and `report` exits 6 if any metric FAILs.
+`MEASURED` (exit 0, no gates); with a baseline, a metric whose key the baseline
+lacks leaves the run `INCOMPLETE` (exit 6; the summary notes name the missing
+keys) instead of silently passing. `run` requires the committed baseline in
+`host/src/arlobot/validate/baseline/`, and `report` exits 6 if any metric FAILs
+or the run is INCOMPLETE.
 Regenerate the baseline after any change to the sim plant, PID defaults, or
 metric definitions. **On the host** (the command launches its own tools
 container; needs network access for the first bootstrap):
