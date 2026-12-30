@@ -182,6 +182,38 @@ def odom_bytes(t_ms: int = 0) -> bytes:
     return codec.frame_encode(int(codec.MsgId.ODOM), 0, body)
 
 
+def encoders_bytes(t_ms: int = 0) -> bytes:
+    body = codec.encoders_encode(
+        codec.EncodersFields(enc_l=10, enc_r=11, cps_l=12, cps_r=13, t_ms=t_ms)
+    )
+    return codec.frame_encode(int(codec.MsgId.ENCODERS), 0, body)
+
+
+def sample_bytes(t_ms: int = 0) -> bytes:
+    body = codec.sample_encode(
+        codec.SampleFields(
+            t_ms=t_ms,
+            pwm_l_us=100,
+            pwm_r_us=100,
+            cps_l=12,
+            cps_r=13,
+            tgt_cps_l=12,
+            tgt_cps_r=13,
+        )
+    )
+    return codec.frame_encode(int(codec.MsgId.SAMPLE), 0, body)
+
+
+def malformed_telemetry_bytes(msg_id: int) -> bytes:
+    """CRC-valid envelope of ``msg_id`` with a body too short to decode.
+
+    4 bytes is below the exact length of every telemetry body (§4), so
+    the frame passes framing/CRC but fails its codec decoder — the
+    "malformed" case the loss detector must not credit as liveness.
+    """
+    return codec.frame_encode(msg_id, 0, b"\x00" * 4)
+
+
 def cfg_snapshot_bytes(value: float, key: int = STATUS_HZ_KEY) -> bytes:
     body = codec.cfg_snapshot_encode(codec.CfgSnapshotFields(key=key, value=value))
     return codec.frame_encode(int(codec.MsgId.CFG_SNAPSHOT), 0, body)

@@ -5,7 +5,9 @@ Protocol §3.2 / plan §7.1 behaviors, driven by the injected fake clock
 
 * 500 ms without telemetry → STALE: ``cmd_vel`` zeroed **once**,
   ``status.stale=true`` published at >= 1 Hz, ``odom`` stopped;
-* telemetry refreshes the loss detector;
+* telemetry refreshes the loss detector, but only telemetry whose body
+  decodes cleanly: CRC-valid-but-malformed frames are not liveness
+  evidence and cannot suppress the stale transition;
 * ``cmd_vel`` infeed is ignored while stale and nothing is replayed
   after a reconnect (no buffer exists — [E134] is structural);
 * B6: ``telem.status_hz`` read at HELLO and raised to 1 Hz live-only
@@ -24,7 +26,10 @@ from bridge_fakes import (
     FakeClock,
     ScriptedLink,
     cfg_set_values,
+    encoders_bytes,
+    malformed_telemetry_bytes,
     odom_bytes,
+    sample_bytes,
     sent_msgs,
     status_bytes,
 )
@@ -83,6 +88,74 @@ class TestLinkLoss:
         clock.advance(0.4)
         sup.step()
         assert sup.state is LinkState.LINK_UP
+
+    def test_decodable_encoders_and_sample_refresh_the_detector(self, env) -> None:
+        # ENCODERS/SAMPLE are never published, but a clean decode still
+        # counts as liveness evidence (validation-only decode).
+        link, clock, _sink, sup = env
+        link.last.script.append(encoders_bytes())
+        clock.advance(0.4)
+        sup.step()
+        assert sup.state is LinkState.LINK_UP
+        link.last.script.append(sample_bytes())
+        clock.advance(0.4)
+        sup.step()
+        assert sup.state is LinkState.LINK_UP
+
+    @pytest.mark.parametrize(
+        "msg_id",
+        [
+            int(codec.MsgId.STATUS),
+            int(codec.MsgId.ODOM),
+            int(codec.MsgId.ENCODERS),
+            int(codec.MsgId.SAMPLE),
+        ],
+    )
+    def test_malformed_telemetry_does_not_refresh_the_detector(
+        self, env, msg_id: int
+    ) -> None:
+        # CRC-valid but body-invalid: skipped from publishing *and* not
+        # liveness evidence, so the 500 ms window still expires.
+        link, clock, sink, sup = env
+        link.last.script.append(malformed_telemetry_bytes(msg_id))
+        clock.advance(0.6)
+        sup.step()
+        assert sup.state is LinkState.STALE
+        assert sink.zero_cmd_vel_calls == 1
+        assert sink.statuses == []  # malformed frames publish nothing
+
+    def test_malformed_only_stream_cannot_suppress_stale(self, env) -> None:
+        link, clock, sink, sup = env
+        link.last.script.extend(
+            [malformed_telemetry_bytes(int(codec.MsgId.STATUS))] * 8
+        )
+        for _ in range(8):  # a frame every 100 ms: none of them counts
+            clock.advance(0.1)
+            sup.step()
+        assert sup.state is LinkState.STALE
+        assert sink.zero_cmd_vel_calls == 1
+
+    def test_mixed_stream_refreshes_only_on_valid_frames(self, env) -> None:
+        link, clock, sink, sup = env
+        pattern = [
+            malformed_telemetry_bytes(int(codec.MsgId.STATUS)),
+            status_bytes(1),
+            malformed_telemetry_bytes(int(codec.MsgId.ODOM)),
+            status_bytes(2),
+        ]
+        link.last.script.extend(pattern * 2)
+        for _ in range(8):  # 200 ms steps: valid frames every 400 ms hold the link
+            clock.advance(0.2)
+            sup.step()
+        assert sup.state is LinkState.LINK_UP
+        assert len(sink.statuses) == 4  # only the decodable STATUS frames
+        # Validity stops, malformed frames keep flowing: loss fires.
+        link.last.script.extend(
+            [malformed_telemetry_bytes(int(codec.MsgId.STATUS))] * 3
+        )
+        clock.advance(0.6)
+        sup.step()
+        assert sup.state is LinkState.STALE
 
     def test_link_lost_exception_enters_stale(self, env) -> None:
         link, _clock, sink, sup = env

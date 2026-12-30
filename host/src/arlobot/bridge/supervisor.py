@@ -8,8 +8,9 @@ from its executor and implements the sink):
   so the entry point exits non-zero (v0.6 §2, ADR-0020 decision 1);
   never retried here.
 * **supervise**: poll telemetry, publish through the sink, and enforce
-  the 500 ms link-loss detector (§3.2). Muted-STATUS nuance (B6): if
-  STATUS goes silent while the bridge's own commands are still ACKed,
+  the 500 ms link-loss detector (§3.2) — only telemetry whose body
+  decodes cleanly counts as liveness evidence. Muted-STATUS nuance (B6):
+  if STATUS goes silent while the bridge's own commands are still ACKed,
   re-raise ``telem.status_hz`` before declaring loss.
 * **fail-safe**: one STALE state (design §3): zero ``cmd_vel`` once,
   ``status.stale=true`` at >= 1 Hz, stop ``odom``, ignore ``cmd_vel``
@@ -55,7 +56,12 @@ LINK_LOSS_S = codec.TIMING_HOST_LINK_LOSS_MS / 1000.0
 # plan §7.1: while stale the bridge keeps publishing ``status`` at >= 1 Hz.
 STALE_STATUS_PERIOD_S = 1.0
 
-# Telemetry class (0x2x, §4): any of these refreshes the loss detector.
+# Telemetry class (0x2x, §4): any of these refreshes the loss detector,
+# but only once its body decodes cleanly with its codec decoder — a
+# CRC-valid frame with a malformed body is not usable telemetry and is
+# not liveness evidence, so a stream of malformed frames cannot mask
+# link loss. STATUS/ODOM decode results are published; ENCODERS/SAMPLE
+# bodies are decoded and discarded purely as validation.
 _TELEMETRY_IDS = frozenset(
     {
         int(codec.MsgId.STATUS),
@@ -269,19 +275,31 @@ class BridgeSupervisor:
             self.enter_stale(f"link fault: {exc}")
             return
         for frame in frames:
-            if frame.msg_id in _TELEMETRY_IDS:
-                self._last_telemetry = now
-                self._muted_reraised = False
+            if frame.msg_id not in _TELEMETRY_IDS:
+                continue
+            # Liveness is earned by a clean decode, not by arrival: a
+            # CRC-valid frame whose body fails to decode is skipped and
+            # never refreshes the detector (see _TELEMETRY_IDS).
             try:
                 if frame.msg_id == int(codec.MsgId.STATUS):
-                    self._last_status = codec.status_decode(frame.body)
-                    self._sink.publish_status(self._last_status, stale=False)
+                    status = codec.status_decode(frame.body)
                 elif frame.msg_id == int(codec.MsgId.ODOM):
-                    self._sink.publish_odom(codec.odom_decode(frame.body))
+                    odom = codec.odom_decode(frame.body)
+                elif frame.msg_id == int(codec.MsgId.ENCODERS):
+                    codec.encoders_decode(frame.body)  # validation only
+                else:  # SAMPLE
+                    codec.sample_decode(frame.body)  # validation only
             except codec.CodecError:
                 # CRC-valid but body-invalid: not a ROS-side concern
                 # (plan §7.1); the decoder already counted any resync.
                 continue
+            self._last_telemetry = now
+            self._muted_reraised = False
+            if frame.msg_id == int(codec.MsgId.STATUS):
+                self._last_status = status
+                self._sink.publish_status(status, stale=False)
+            elif frame.msg_id == int(codec.MsgId.ODOM):
+                self._sink.publish_odom(odom)
 
     def _forward_pending_cmd(self) -> None:
         if self._pending_cmd is None or self._client is None:
