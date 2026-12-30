@@ -370,7 +370,7 @@ def test_T4_b6_floor_and_teardown_restore(probe, sim, bridge, tmp_path):
 
     proc, _relay = bridge(sim.port)
     # The floor is observable without stealing control: STATUS flow exists
-    # at >= 1 Hz only because the bridge raised telem.status_hz from 0.
+    # at >= 4 Hz only because the bridge raised telem.status_hz from 0.
     wait_until(
         lambda: probe.seen("/status"),
         5.0,

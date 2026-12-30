@@ -10,18 +10,22 @@ Protocol §3.2 / plan §7.1 behaviors, driven by the injected fake clock
   evidence and cannot suppress the stale transition;
 * ``cmd_vel`` infeed is ignored while stale and nothing is replayed
   after a reconnect (no buffer exists — [E134] is structural);
-* B6: ``telem.status_hz`` read at HELLO and raised to 1 Hz live-only
-  when 0 (never ``CFG_SAVE``); muted-heartbeat re-raise before declaring
-  loss when the bridge's own commands are still ACKed; guarded restore
-  on normal teardown (v0.6 concurrent-modification rule).
+* B6: ``telem.status_hz`` read at HELLO and raised to the 4 Hz floor
+  live-only when below it (never ``CFG_SAVE``); muted-heartbeat re-raise
+  before declaring loss when the bridge's own commands are still ACKed;
+  guarded restore on normal teardown (v0.6 concurrent-modification rule);
+* the floor rate feeds the 500 ms detector with margin: a STATUS-only
+  session at exactly the floor never goes stale, while the retired 1 Hz
+  rate provably oscillates stale (why the floor moved to 4 Hz).
 """
 
 from __future__ import annotations
 
 import pytest
 from arlobot.bridge import BridgeSupervisor, LinkState, RecordingSink
+from arlobot.bridge.b6 import TELEM_FLOOR_HZ
 from arlobot.gen import codec
-from arlobot.link import LinkLost
+from arlobot.link import LinkLost, ReadTimeout
 from bridge_fakes import (
     FakeClock,
     ScriptedLink,
@@ -256,7 +260,7 @@ class TestB6TelemetryFloor:
         link = ScriptedLink({"status_hz": 0.0})
         sup = BridgeSupervisor(link, sink=sink, clock=clock, poll_timeout=0.0)
         sup.connect_once()
-        assert cfg_set_values(link.last) == [1.0]
+        assert cfg_set_values(link.last) == [TELEM_FLOOR_HZ]
         # Never CFG_SAVE (nvram §10): the raise is live-only.
         assert not any(m == int(codec.MsgId.CFG_SAVE) for m, _ in sent_msgs(link.last))
 
@@ -275,7 +279,7 @@ class TestB6TelemetryFloor:
         clock.advance(0.6)  # STATUS silent past the 500 ms bound
         sup.step()
         assert sup.state is LinkState.LINK_UP  # NOT declared lost
-        assert cfg_set_values(link.last) == [1.0]  # the re-raise went out
+        assert cfg_set_values(link.last) == [TELEM_FLOOR_HZ]  # the re-raise went out
         # If STATUS stays silent, the next window declares loss.
         clock.advance(0.6)
         sup.step()
@@ -287,10 +291,10 @@ class TestB6TelemetryFloor:
         link = ScriptedLink({"status_hz": 0.0})
         sup = BridgeSupervisor(link, sink=sink, clock=clock, poll_timeout=0.0)
         sup.connect_once()
-        # The fake's live value followed the bridge's CFG_SET (still 1.0),
-        # so teardown restores the saved previous value (0.0).
+        # The fake's live value followed the bridge's CFG_SET (still the
+        # floor), so teardown restores the saved previous value (0.0).
         sup.shutdown()
-        assert cfg_set_values(link.last) == [1.0, 0.0]  # raise, then restore
+        assert cfg_set_values(link.last) == [TELEM_FLOOR_HZ, 0.0]  # raise, then restore
 
     def test_restore_skipped_when_third_party_changed_value(self) -> None:
         clock = FakeClock()
@@ -302,4 +306,83 @@ class TestB6TelemetryFloor:
         # bridge must leave the third-party value untouched (v0.6).
         link.last.status_hz = 10.0
         sup.shutdown()
-        assert cfg_set_values(link.last) == [1.0]  # only the original raise
+        assert cfg_set_values(link.last) == [TELEM_FLOOR_HZ]  # only the original raise
+
+
+class TestMinimumRateHeartbeat:
+    """B6 floor vs the 500 ms detector (protocol §3.2).
+
+    The floor exists to *feed* the detector with margin: at the floor
+    rate a healthy STATUS-only session must stay LINK_UP, while the
+    retired 1 Hz rate provably trips stale — the reason the floor moved
+    to 4 Hz (4 Hz => 250 ms gap, 2x margin under the 500 ms deadline).
+    """
+
+    def test_floor_value_is_pinned(self) -> None:
+        # Contract pin: the agreed floor is 4 Hz. An accidental revert
+        # to 1.0 fails here *and* in the minimum-rate test below.
+        assert TELEM_FLOOR_HZ == 4.0
+
+    def test_status_only_at_floor_never_goes_stale(self, env) -> None:
+        # A healthy peer streaming ONLY STATUS at exactly the floor rate
+        # (one frame every 1/TELEM_FLOOR_HZ) across 5 s of fake time:
+        # the supervisor must never enter stale.
+        link, clock, sink, sup = env
+        tick = 0.125  # supervisor polls finer than the STATUS period
+        period = 1.0 / TELEM_FLOOR_HZ
+        per_period = round(period / tick)
+        periods = int(5.0 / period)
+        # One STATUS at the end of each period; quiet polls in between.
+        script: list[object] = []
+        for i in range(periods):
+            script.extend([ReadTimeout("quiet step")] * (per_period - 1))
+            script.append(status_bytes(i))
+        link.last.script.extend(script)
+        for _ in range(periods * per_period):
+            clock.advance(tick)
+            sup.step()
+            assert sup.state is LinkState.LINK_UP
+        assert sink.zero_cmd_vel_calls == 0
+        assert sink.stale_edges == []
+        assert len(sink.statuses) == periods  # every STATUS published fresh
+
+    def test_one_hz_stream_trips_stale_under_500ms_detector(self, env) -> None:
+        # Documents WHY the floor moved: a healthy peer streaming STATUS
+        # at the retired 1 Hz rate still leaves 1000 ms gaps, which the
+        # unchanged 500 ms detector cannot tolerate — stale fires before
+        # the next (healthy) STATUS ever arrives.
+        link, clock, sink, sup = env
+        tick = 0.125
+        script: list[object] = []
+        for i in range(4):  # 4 s of 1 Hz STATUS
+            script.extend([ReadTimeout("quiet step")] * (8 - 1))
+            script.append(status_bytes(i))
+        link.last.script.extend(script)
+        tripped_at = None
+        for step in range(32):
+            clock.advance(tick)
+            sup.step()
+            if sup.state is LinkState.STALE:
+                tripped_at = (step + 1) * tick
+                break
+        assert tripped_at is not None  # the 1 Hz rate cannot hold the link
+        assert tripped_at <= 0.5 + tick  # fires on the first 1 s gap
+        assert sink.zero_cmd_vel_calls == 1
+
+    def test_total_silence_goes_stale_within_deadline_plus_one_tick(self, env) -> None:
+        # Actual link failure: no telemetry at all, and no ACKed commands
+        # to feed the muted-heartbeat path — stale must fire at the 500 ms
+        # deadline, late by at most one supervisor tick.
+        link, clock, sink, sup = env
+        tick = 0.125  # exactly representable: 4 ticks == 0.5 s
+        for _ in range(4):  # up to exactly 500 ms: still LINK_UP (inclusive)
+            clock.advance(tick)
+            sup.step()
+            assert sup.state is LinkState.LINK_UP
+        clock.advance(tick)  # first tick past the deadline
+        sup.step()
+        assert sup.state is LinkState.STALE
+        assert sink.zero_cmd_vel_calls == 1
+        assert sink.stale_edges == [True]
+        # The muted path never fired: nothing was ACKed after the last telemetry.
+        assert cfg_set_values(link.last) == []

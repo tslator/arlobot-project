@@ -2,11 +2,11 @@
 
 Protocol §3.2 (B6 + v0.6 teardown edge cases): every ``telem.*`` key may
 legitimately be 0, which would silence the 500 ms link-loss detector, so
-the bridge forces ``telem.status_hz >= 1`` for the whole session:
+the bridge forces ``telem.status_hz >= 4`` for the whole session:
 
-* at HELLO time read the live value (``CFG_GET``) and, if it is 0, raise
-  it to 1 Hz with a live-only ``CFG_SET`` — the bridge never sends
-  ``CFG_SAVE`` (nvram §10);
+* at HELLO time read the live value (``CFG_GET``) and, if it is below the
+  floor, raise it to 4 Hz with a live-only ``CFG_SET`` — the bridge never
+  sends ``CFG_SAVE`` (nvram §10);
 * if STATUS goes silent while the bridge's own commands are still ACKed,
   the heartbeat is muted by another client, not a dead link: re-raise
   ``telem.status_hz`` **before** declaring link loss;
@@ -24,8 +24,13 @@ from dataclasses import dataclass
 from arlobot.gen import codec
 from arlobot.link import LinkClient, LinkError
 
-# B6 floor: STATUS at >= 1 Hz is the guaranteed minimum link heartbeat.
-TELEM_FLOOR_HZ = 1.0
+# B6 floor: STATUS at >= 4 Hz is the guaranteed minimum link heartbeat.
+# The floor must feed the 500 ms loss detector (supervisor.LINK_LOSS_S)
+# with margin: 4 Hz means a <= 250 ms STATUS gap, a 2x margin against
+# the detector. A 1 Hz floor left a 1000 ms gap that the 500 ms detector
+# could never tolerate, so a healthy STATUS-only session oscillated
+# stale between consecutive messages.
+TELEM_FLOOR_HZ = 4.0
 
 _KEY = int(codec.ConfigKeyId.TELEM_STATUS_HZ)
 
@@ -76,7 +81,10 @@ def _set_status_hz(client: LinkClient, value: float) -> None:
 
 
 def apply_b6(client: LinkClient) -> B6Session:
-    """HELLO-time floor: raise ``telem.status_hz`` to 1 Hz if it is 0."""
+    """HELLO-time floor: raise ``telem.status_hz`` to the 4 Hz floor if it
+    is below it. The floor keeps the 500 ms loss detector fed with margin
+    (4 Hz => 250 ms STATUS gap, 2x margin); a lower rate leaves gaps the
+    detector cannot tolerate."""
     value = read_status_hz(client)
     if value >= TELEM_FLOOR_HZ:
         return B6Session(raised=False, previous=None)

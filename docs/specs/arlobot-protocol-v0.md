@@ -255,7 +255,7 @@ nothing.
   latch state from `STATUS.flags` / `FAULT_GET` after `HELLO_ACK`.
 - **Telemetry and config.** Live config (all `CFG_*` keys, including `telem.*`) is
   board state, not session state: `HELLO` does not change it. The bridge B6 rule
-  (§3.2) is unchanged — it raises `telem.status_hz ≥ 1` at HELLO time and restores
+  (§3.2) is unchanged — it raises `telem.status_hz ≥ 4` at HELLO time and restores
   the previous value on session teardown.
 - **Command window and sequences.** On `HELLO_ACK` the window-1 slot is freed (no
   command is pending) and the decoder flushes any partially received frame (same
@@ -324,27 +324,31 @@ integrator override that the shipped watchdog tick does not read.
 **B6 (2026-12-20) — link-loss detection with telemetry disabled.** Every
 `telem.*` key may legitimately be `0` (off), which would silence the 500 ms
 telemetry-silence detector above. Rule: **the bridge forces
-`telem.status_hz ≥ 1` for the entire duration of an active session.** At
+`telem.status_hz ≥ 4` for the entire duration of an active session.** At
 HELLO time the bridge reads the live config (`CFG_GET`) and, if
-`telem.status_hz = 0`, raises it to 1 Hz with `CFG_SET` (live only — the
+`telem.status_hz = 0`, raises it to 4 Hz with `CFG_SET` (live only — the
 bridge never sends `CFG_SAVE`); it restores the previous value on session
 teardown. If the bridge observes STATUS silence > 500 ms while its own
 commands are still ACKed (link alive, telemetry muted by another client),
-it re-raises `telem.status_hz` to ≥ 1 **before** declaring link loss —
+it re-raises `telem.status_hz` to ≥ 4 **before** declaring link loss —
 silent STATUS with live ACKs is a muted heartbeat, not a dead link.
-Consequence: `STATUS` at ≥ 1 Hz is the guaranteed minimum link heartbeat,
-so the 500 ms detector always works. A `PING`/`PONG` keepalive fallback was
-considered and rejected (host-side scheduler and extra traffic for no
-detector change). *Test requirement (bridge beads, repo-plan B1/B2):* with
-all `telem.*` keys set to 0, starting a bridge session must raise
-`telem.status_hz` to ≥ 1, and killing the sim mid-session must still
-trigger the 500 ms link-loss zeroing of `cmd_vel`.
+Consequence: `STATUS` at ≥ 4 Hz guarantees a ≤ 250 ms gap, comfortably
+inside the 500 ms detector (2x margin). The floor was originally 1 Hz, but
+a 1 Hz heartbeat leaves a 1000 ms gap that the 500 ms detector can never
+tolerate — a healthy STATUS-only session would oscillate stale between
+consecutive messages — so the floor was raised to 4 Hz (2026-12-30) while
+the 500 ms safe-stop deadline itself stayed unchanged. A `PING`/`PONG`
+keepalive fallback was considered and rejected (host-side scheduler and
+extra traffic for no detector change). *Test requirement (bridge beads,
+repo-plan B1/B2):* with all `telem.*` keys set to 0, starting a bridge
+session must raise `telem.status_hz` to ≥ 4, and killing the sim
+mid-session must still trigger the 500 ms link-loss zeroing of `cmd_vel`.
 
 **B6 teardown edge cases (v0.6).** Two cases the original B6 rule left open:
 
 - **Abnormal teardown.** If the bridge dies before restoring (crash, `SIGKILL`),
-  the raised live `telem.status_hz ≥ 1` persists until board reset. Ruled:
-  **accepted** — a 1 Hz live telemetry rate is harmless, never persisted (B6
+  the raised live `telem.status_hz ≥ 4` persists until board reset. Ruled:
+  **accepted** — a 4 Hz live telemetry rate is harmless, never persisted (B6
   never sends `CFG_SAVE`), and the next bridge session re-reads the live config
   at `HELLO` time and re-applies B6 as normal. No special recovery path exists.
 - **Concurrent-modification guard.** Restore-on-teardown writes back the bridge's
@@ -719,7 +723,7 @@ whole config blob to NVRAM.
 | 0x0303 | `lim.accel_w` | 3.0 | rad/s² per-sample accel limit |
 | 0x0400 | `tmo.cmd_s` | 2.0 | PID-mode command timeout, s |
 | 0x0401 | `tmo.raw_watchdog_ms` | 200 | RAW watchdog, ms; ROM bounds [50, 500] per safety-v0 §7 (C5, 2026-12-20) |
-| 0x0500 | `telem.status_hz` | 10 | 0 = off, cap 50; bridge forces ≥ 1 during an active session (B6, §3.2) |
+| 0x0500 | `telem.status_hz` | 10 | 0 = off, cap 50; bridge forces ≥ 4 during an active session (B6, §3.2) |
 | 0x0501 | `telem.odom_hz` | 50 | 0 = off, cap 100 |
 | 0x0502 | `telem.enc_hz` | 0 | 0 = off, cap 100 |
 | 0x0503 | `telem.sample_hz` | 0 | 0 = off, cap 100 |
