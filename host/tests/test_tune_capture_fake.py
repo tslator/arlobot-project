@@ -129,7 +129,48 @@ class TestCapture:
         assert iae_good < 0.75 * iae_factory
 
 
+class _NackNthCfgSetClient:
+    """Wraps a board; NACKs the Nth CFG_SET it sees, so a mid-sequence
+    apply failure can be observed while earlier writes stay live."""
+
+    def __init__(self, board: TuneFakeBoard, n: int) -> None:
+        self.board = board
+        self.n = n
+        self.cfg_set_count = 0
+
+    @property
+    def hello_ack(self):
+        return self.board.hello_ack
+
+    def command(self, msg_id: int, body: bytes = b"") -> CommandResult:
+        msg_id = int(msg_id)
+        if msg_id == int(codec.MsgId.CFG_SET):
+            self.cfg_set_count += 1
+            if self.cfg_set_count == self.n:
+                return CommandResult(
+                    msg_id, 0, nack_code=int(codec.NackCode.BAD_PAYLOAD)
+                )
+        return self.board.command(msg_id, body)
+
+    def poll(self, timeout: float = 0.0):
+        return self.board.poll(timeout)
+
+    def close(self) -> None:
+        self.board.close()
+
+
 class TestApplyGates:
+    LEFT_KEYS = (
+        codec.ConfigKeyId.PID_KP_L,
+        codec.ConfigKeyId.PID_KI_L,
+        codec.ConfigKeyId.PID_KD_L,
+    )
+    RIGHT_KEYS = (
+        codec.ConfigKeyId.PID_KP_R,
+        codec.ConfigKeyId.PID_KI_R,
+        codec.ConfigKeyId.PID_KD_R,
+    )
+
     def _captured(self, tmp_path):
         clock = VClock()
         board = TuneFakeBoard(clock)
@@ -137,6 +178,17 @@ class TestApplyGates:
         res = capture(board, clock, tmp_path / "run")
         assert res.exit_code == 0
         return board, res.run_dir
+
+    def _rewrite_proposal(self, run, wheels, values):
+        """Rewrite proposal.json keeping only ``wheels``, each carrying the
+        operator-clamped in-bounds (kp, ki, kd) from ``values``."""
+        prop = artifacts.read_json(run / artifacts.PROPOSAL_NAME)
+        prop["wheels"] = {w: prop["wheels"][w] for w in wheels}
+        for wheel, (kp, ki, kd) in values.items():
+            prop["wheels"][wheel]["proposal"].update(
+                kp=kp, ki=ki, kd=kd, in_bounds=True
+            )
+        artifacts.write_json(run / artifacts.PROPOSAL_NAME, prop)
 
     def test_needs_confirm(self, tmp_path):
         board, run = self._captured(tmp_path)
@@ -180,6 +232,115 @@ class TestApplyGates:
         assert board.cfg[int(codec.ConfigKeyId.PID_KD_R)] == pytest.approx(0.53)
         audit = artifacts.read_json(run / artifacts.APPLY_NAME)
         assert audit["mode"] == "rollback" and audit["saved"] is False
+
+    def test_left_only_proposal_writes_only_left_wheel(self, tmp_path):
+        # arlobot-47w9.8: a single-wheel proposal applies exactly that
+        # wheel — three CFG_SETs, right wheel untouched, audit lists 3.
+        board, run = self._captured(tmp_path)
+        self._rewrite_proposal(run, ["left"], {"left": (80.0, 70.0, 60.0)})
+        before = dict(board.cfg)
+        board.cfg_sets.clear()
+        res = apply_proposal(board, run, save=False, confirm=True)
+        assert res.exit_code == 0, res.message
+        assert board.cfg_sets == [
+            (int(codec.ConfigKeyId.PID_KP_L), 80.0),
+            (int(codec.ConfigKeyId.PID_KI_L), 70.0),
+            (int(codec.ConfigKeyId.PID_KD_L), 60.0),
+        ]
+        for key in self.RIGHT_KEYS:
+            assert board.cfg[int(key)] == before[int(key)]
+        audit = artifacts.read_json(run / artifacts.APPLY_NAME)
+        assert audit["applied"] == {
+            "pid.kp_l": 80.0,
+            "pid.ki_l": 70.0,
+            "pid.kd_l": 60.0,
+        }
+
+    def test_right_only_proposal_writes_only_right_wheel(self, tmp_path):
+        board, run = self._captured(tmp_path)
+        self._rewrite_proposal(run, ["right"], {"right": (55.0, 45.0, 35.0)})
+        before = dict(board.cfg)
+        board.cfg_sets.clear()
+        res = apply_proposal(board, run, save=False, confirm=True)
+        assert res.exit_code == 0, res.message
+        assert board.cfg_sets == [
+            (int(codec.ConfigKeyId.PID_KP_R), 55.0),
+            (int(codec.ConfigKeyId.PID_KI_R), 45.0),
+            (int(codec.ConfigKeyId.PID_KD_R), 35.0),
+        ]
+        for key in self.LEFT_KEYS:
+            assert board.cfg[int(key)] == before[int(key)]
+        audit = artifacts.read_json(run / artifacts.APPLY_NAME)
+        assert audit["applied"] == {
+            "pid.kp_r": 55.0,
+            "pid.ki_r": 45.0,
+            "pid.kd_r": 35.0,
+        }
+
+    @pytest.mark.parametrize(
+        "defect",
+        [
+            lambda p: p["left"]["proposal"].pop("kd"),
+            lambda p: p["left"]["proposal"].update(kp="abc"),
+        ],
+        ids=["missing-kd", "non-numeric-kp"],
+    )
+    def test_malformed_proposal_refused_without_link_traffic(self, tmp_path, defect):
+        board, run = self._captured(tmp_path)
+        self._rewrite_proposal(
+            run,
+            ["left", "right"],
+            {"left": (80.0, 70.0, 60.0), "right": (50.0, 40.0, 30.0)},
+        )
+        prop = artifacts.read_json(run / artifacts.PROPOSAL_NAME)
+        defect(prop["wheels"])
+        artifacts.write_json(run / artifacts.PROPOSAL_NAME, prop)
+        board.cfg_sets.clear()
+        res = apply_proposal(board, run, save=True, confirm=True)
+        assert res.exit_code == 4
+        assert "malformed proposal" in res.message
+        assert board.cfg_sets == []  # refused before any CFG_SET
+        assert not (run / artifacts.APPLY_NAME).exists()
+
+    def test_partial_write_failure_reports_live_gains(self, tmp_path):
+        # The 5th CFG_SET (pid.ki_r) NACKs: the four earlier gains are
+        # live and the refusal must name them (no silent partial apply).
+        board, run = self._captured(tmp_path)
+        self._rewrite_proposal(
+            run,
+            ["left", "right"],
+            {"left": (80.0, 70.0, 60.0), "right": (50.0, 40.0, 30.0)},
+        )
+        board.cfg_sets.clear()
+        client = _NackNthCfgSetClient(board, 5)
+        res = apply_proposal(client, run, save=True, confirm=True)
+        assert res.exit_code == 4
+        assert "partial apply" in res.message
+        for named in (
+            "pid.kp_l=80.0",
+            "pid.ki_l=70.0",
+            "pid.kd_l=60.0",
+            "pid.kp_r=50.0",
+        ):
+            assert named in res.message
+        assert "pid.ki_r" not in res.message
+        # the four earlier writes really landed; the NACKed one did not
+        assert board.cfg[int(codec.ConfigKeyId.PID_KP_L)] == 80.0
+        assert board.cfg[int(codec.ConfigKeyId.PID_KD_L)] == 60.0
+        assert board.cfg[int(codec.ConfigKeyId.PID_KP_R)] == 50.0
+        assert board.cfg[int(codec.ConfigKeyId.PID_KI_R)] == 100.0
+        assert not (run / artifacts.APPLY_NAME).exists()
+        assert board.saves == 0
+
+    def test_out_of_bounds_single_wheel_refused_before_link(self, tmp_path):
+        board, run = self._captured(tmp_path)
+        self._rewrite_proposal(run, ["left"], {"left": (500.0, 70.0, 60.0)})
+        board.cfg_sets.clear()
+        res = apply_proposal(board, run, save=True, confirm=True)
+        assert res.exit_code == 4
+        assert "out-of-bounds" in res.message
+        assert board.cfg_sets == []
+        assert not (run / artifacts.APPLY_NAME).exists()
 
     def test_rollback_needs_confirm(self, tmp_path):
         board, run = self._captured(tmp_path)

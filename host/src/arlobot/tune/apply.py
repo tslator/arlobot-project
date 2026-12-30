@@ -10,6 +10,7 @@ any CFG_SET touches the link.
 
 from __future__ import annotations
 
+import math
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -39,6 +40,14 @@ _GAIN_NAMES = {
     "left": ("pid.kp_l", "pid.ki_l", "pid.kd_l"),
     "right": ("pid.kp_r", "pid.ki_r", "pid.kd_r"),
 }
+# snapshot-name → config key id, and the stable write order (left
+# kp/ki/kd, then right kp/ki/kd) that _write_gains follows.
+_GAIN_NAME_TO_KEY = {
+    name: key
+    for wheel, names in _GAIN_NAMES.items()
+    for name, key in zip(names, _WHEEL_KEYS[wheel])
+}
+_GAIN_ORDER = [name for pair in _GAIN_NAMES.values() for name in pair]
 
 
 class ApplyRefusal(Exception):
@@ -78,31 +87,71 @@ def _cfg_set(client, key: int, value: float) -> None:
 
 
 def _write_gains(client, values: dict[str, float]) -> dict[str, float]:
-    """CFG_SET the six gains live, then read every one back; returns the
-    readback map (apply.json audit content). Raises on any NACK or
-    readback mismatch (partial writes stay live — reported verbatim)."""
+    """CFG_SET exactly the gains present in ``values`` (live), then read
+    each one back; returns the readback map (apply.json audit content).
+
+    Values-driven contract: the write plan is derived from the keys
+    present in ``values`` (stable order: left kp/ki/kd, then right
+    kp/ki/kd), so a single-wheel proposal touches only that wheel. The
+    complete plan is pre-validated before the first CFG_SET — an unknown
+    gain name or a non-finite value refuses with zero link traffic. If a
+    later write NACKs or a readback mismatches, the refusal lists the
+    gains already live ("partial apply: …") so the operator knows the
+    board state."""
+    problems: list[str] = []
+    for name, value in values.items():
+        if name not in _GAIN_NAME_TO_KEY:
+            problems.append(f"unknown gain name {name!r}")
+            continue
+        try:
+            v = float(value)
+        except (TypeError, ValueError):
+            problems.append(f"{name}={value!r} is not a number")
+            continue
+        if not math.isfinite(v):
+            problems.append(f"{name}={v!r} is not finite")
+    if problems:
+        raise ApplyRefusal("invalid write plan: " + "; ".join(problems))
+    plan = [
+        (name, int(_GAIN_NAME_TO_KEY[name])) for name in _GAIN_ORDER if name in values
+    ]
+    wanted = {name: float(values[name]) for name, _ in plan}
+
+    def _with_partial(original: Exception, applied: dict[str, float]) -> ApplyRefusal:
+        if not applied:
+            return ApplyRefusal(str(original))
+        live = ", ".join(f"{name}={val}" for name, val in applied.items())
+        return ApplyRefusal(f"partial apply: {live} live before failure: {original}")
+
     applied: dict[str, float] = {}
-    for wheel, (kp_k, ki_k, kd_k) in _WHEEL_KEYS.items():
-        names = _GAIN_NAMES[wheel]
-        for key, name in zip((kp_k, ki_k, kd_k), names):
-            _cfg_set(client, int(key), values[name])
+    for name, key in plan:
+        try:
+            _cfg_set(client, key, wanted[name])
+        except ApplyRefusal as exc:
+            raise _with_partial(exc, applied) from exc
+        applied[name] = wanted[name]
     readback: dict[str, float] = {}
-    for wheel, (kp_k, ki_k, kd_k) in _WHEEL_KEYS.items():
-        names = _GAIN_NAMES[wheel]
-        for key, name in zip((kp_k, ki_k, kd_k), names):
-            back = _cfg_get(client, int(key))
-            if abs(back - values[name]) > 1e-6:
-                raise ApplyRefusal(
-                    f"readback mismatch {name}: wrote {values[name]}, read {back}"
-                )
-            readback[name] = back
-    applied.update(readback)
-    return applied
+    for name, key in plan:
+        try:
+            back = _cfg_get(client, key)
+        except ApplyRefusal as exc:
+            raise _with_partial(exc, applied) from exc
+        if abs(back - wanted[name]) > 1e-6:
+            raise _with_partial(
+                ApplyRefusal(
+                    f"readback mismatch {name}: wrote {wanted[name]}, read {back}"
+                ),
+                applied,
+            )
+        readback[name] = back
+    return readback
 
 
 def apply_proposal(client, run_dir: Path, *, save: bool, confirm: bool) -> ApplyResult:
-    """CFG_SET the proposal's six gains (live); ``--save`` persists with
-    CFG_SAVE. Refuses (exit 4) on any out-of-bounds proposal (design (e))."""
+    """CFG_SET the proposal's gains (live; only the wheels the proposal
+    contains), ``--save`` persisting with CFG_SAVE. Refuses (exit 4) on
+    out-of-bounds or malformed proposals (design (e)) before any CFG_SET
+    touches the link."""
     if not confirm:
         return ApplyResult(
             EXIT_PRECONDITION, "apply needs --confirm (proposal reviewed and confirmed)"
@@ -115,7 +164,10 @@ def apply_proposal(client, run_dir: Path, *, save: bool, confirm: bool) -> Apply
     proposal = artifacts.read_json(proposal_path)
     if proposal.get("schema") != artifacts.PROPOSAL_SCHEMA:
         return ApplyResult(EXIT_PRECONDITION, "proposal.json schema not recognised")
-    values = _proposal_values(proposal)
+    try:
+        values = _proposal_values(proposal)
+    except ApplyRefusal as exc:
+        return ApplyResult(EXIT_REJECTED, str(exc))
     if values is None:
         return ApplyResult(
             EXIT_REJECTED,
@@ -194,19 +246,45 @@ def _proposal_values(proposal: dict) -> dict[str, float] | None:
     """Flatten the proposal to {config-name: value}; None when any wheel's
     proposal is out of bounds (the capture already ran the bounds check;
     re-check the arithmetic here so a hand-edited file cannot slip
-    through)."""
+    through). Structurally malformed proposals (missing or non-dict
+    wheels, missing terms, non-numeric or non-finite values) raise
+    ApplyRefusal with a message naming the defect, instead of crashing
+    mid-apply."""
     from .fit import GAIN_BOUNDS
 
     lo, hi = GAIN_BOUNDS
+    wheels = proposal.get("wheels")
+    if not isinstance(wheels, dict) or not wheels:
+        raise ApplyRefusal("malformed proposal: missing or empty 'wheels'")
     values: dict[str, float] = {}
-    for wheel, data in proposal.get("wheels", {}).items():
+    for wheel, data in wheels.items():
+        if wheel not in _GAIN_NAMES:
+            raise ApplyRefusal(f"malformed proposal: unknown wheel {wheel!r}")
+        if not isinstance(data, dict) or not isinstance(data.get("proposal"), dict):
+            raise ApplyRefusal(
+                f"malformed proposal: wheel {wheel!r} has no proposal terms"
+            )
         p = data["proposal"]
         names = dict(zip(("kp", "ki", "kd"), _GAIN_NAMES[wheel]))
         for term in ("kp", "ki", "kd"):
-            v = float(p[term])
+            if term not in p:
+                raise ApplyRefusal(
+                    f"malformed proposal: wheel {wheel!r} missing {term!r}"
+                )
+            try:
+                v = float(p[term])
+            except (TypeError, ValueError):
+                raise ApplyRefusal(
+                    f"malformed proposal: wheel {wheel!r} {term}={p[term]!r} "
+                    "is not a number"
+                ) from None
+            if not math.isfinite(v):
+                raise ApplyRefusal(
+                    f"malformed proposal: wheel {wheel!r} {term}={v!r} is not finite"
+                )
             if not lo <= v <= hi:
                 return None
             values[names[term]] = v
     if not values:
-        return None
+        raise ApplyRefusal("malformed proposal: no wheel gains to apply")
     return values
