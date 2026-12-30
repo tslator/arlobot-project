@@ -12,6 +12,7 @@ truth here is K = 9 cps/µs × 2πr/cpr ≈ 0.00219 (m/s)/µs, τ = 60 ms.
 
 from __future__ import annotations
 
+import itertools
 import math
 
 import pytest
@@ -23,7 +24,7 @@ from arlobot.tune import run as tune_run
 from arlobot.tune.apply import apply_proposal, rollback_from_snapshot
 from arlobot.tune.fit import iae
 from arlobot.tune.run import CaptureConfig, run_capture
-from tune_fakes import TuneFakeBoard, VClock
+from tune_fakes import TICK_S, TuneFakeBoard, VClock
 
 MPS_PER_CPS = 2.0 * math.pi * 0.0775 / 2000.0
 TRUE_K_MPS_PER_US = 9.0 * MPS_PER_CPS
@@ -508,3 +509,43 @@ class TestOwnedTelemetryRestore:
         assert any("restore" in line for line in logged)
         # the NACKed restore left the owned rate live (no silent success)
         assert board.cfg[TELEM_KEY] == 100.0
+
+
+# -- refresh cadence derived from tmo.cmd_s (arlobot-47w9.12) ----------------
+
+
+class TestRefreshCadenceFromTimeout:
+    """arlobot-47w9.12: the CMD_VEL refresh cadence is derived from the
+    snapshotted ``tmo.cmd_s`` (``max(0.1, tmo/4)``, the validate/run.py
+    formula), not a hardcoded 0.5 s. A short valid timeout must not
+    starve the refresh during the step window (each missed refresh lets
+    the ramp-to-zero distort the capture)."""
+
+    @pytest.mark.parametrize(
+        # min and default of the frozen [0.2, 10] s tmo.cmd_s range
+        # (safety-v0 §7); derived cadence = max(0.1, tmo/4).
+        "tmo_cmd_s,refresh_s",
+        [(0.2, 0.1), (2.0, 0.5)],
+    )
+    def test_refresh_gap_stays_inside_timeout(self, tmp_path, tmo_cmd_s, refresh_s):
+        clock = VClock()
+        board = TuneFakeBoard(clock)
+        set_gains(board, 100.0, 100.0)
+        set_cfg(board, codec.ConfigKeyId.TMO_CMD_S, tmo_cmd_s)
+        res = capture(board, clock, tmp_path / "run", record_s=3.0)
+        assert res.exit_code == 0, res.message
+
+        # Step window = first nonzero CMD_VEL (the step) through the end
+        # of the record window (the exit zero lands right after).
+        step_times = [t for t, v, w in board.cmd_vels if v or w]
+        assert step_times, "no step CMD_VEL recorded"
+        window = [t for t, _, _ in board.cmd_vels if t >= step_times[0]]
+        gaps = [b - a for a, b in itertools.pairwise(window)]
+        assert gaps, "no command refresh observed during the record window"
+        # No gap exceeds the configured timeout → the ramp-to-zero guard
+        # is never reached mid-capture.
+        assert max(gaps) <= tmo_cmd_s
+        # The cadence is the derived period, within one board tick.
+        assert max(gaps) <= refresh_s + TICK_S
+        # Refreshes cover the whole record window at the derived cadence.
+        assert len(window) >= int(3.0 / refresh_s)

@@ -70,6 +70,9 @@ class TuneFakeBoard:
         # Observability + fault hooks for tests.
         self.saves = 0
         self.cfg_sets: list[tuple[int, float]] = []
+        # (virtual time, v, w) of every CMD_VEL received in PID mode, so
+        # tests can audit the refresh cadence against tmo.cmd_s.
+        self.cmd_vels: list[tuple[float, float, float]] = []
         self.estop_at: float | None = None
         self.link_dead_at: float | None = None
         # True models a peer that accepts telem.sample_hz but never
@@ -101,6 +104,7 @@ class TuneFakeBoard:
                     msg_id, self._next_seq(), nack_code=int(codec.NackCode.WRONG_MODE)
                 )
             f = codec.cmd_vel_decode(body)
+            self.cmd_vels.append((self.clock.t, f.v_m_s, f.w_rad_s))
             v_max = self.cfg[int(codec.ConfigKeyId.LIM_V_MAX)]
             w_max = self.cfg[int(codec.ConfigKeyId.LIM_W_MAX)]
             self._target = (

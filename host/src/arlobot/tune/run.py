@@ -1,9 +1,9 @@
 """run.py — the ``arlo tune capture`` driver (X1 design (a)/(b)/(e)).
 
 Single-threaded scheduler in the cal/run.py house style: one pump loop
-owns telemetry ingestion, the CMD_VEL refresh (well inside the frozen
-``tmo.cmd_s`` ramp-to-zero, which is the sole host-death guard in PID
-mode), and the abort-fast checks. Client, clock, and print hook are
+owns telemetry ingestion, the CMD_VEL refresh (derived from the
+configured ``tmo.cmd_s`` ramp-to-zero, which is the sole host-death guard
+in PID mode), and the abort-fast checks. Client, clock, and print hook are
 injected so the procedure is testable without a board.
 
 Exit-code classes (design (e), CLI-wide per host-link design R4): 0 ok,
@@ -31,9 +31,15 @@ EXIT_ABORT = 3
 EXIT_REJECTED = 4
 EXIT_PRECONDITION = 5
 
-# CMD_VEL refresh period: a 4x margin inside the frozen tmo.cmd_s default
-# (2.0 s, protocol §4) so one lost refresh never trips the ramp-to-zero.
-CMD_REFRESH_S = 0.5
+# Fallback tmo.cmd_s used only if the config snapshot lacks the key
+# (protocol §4 default). The live refresh cadence is derived per run from
+# the snapshotted timeout — see _refresh_s.
+_TMO_CMD_S_DEFAULT = 2.0
+# Refresh at >= 4x inside the configured tmo.cmd_s so one lost refresh
+# never trips the ramp-to-zero. Supported tmo.cmd_s range is [0.2, 10] s
+# (safety-v0 §7 bounds), so the cadence stays within [0.1, 2.5] s.
+_TMO_REFRESH_DIVISOR = 4.0
+_MIN_REFRESH_S = 0.1
 # Telemetry probe window after CFG_SET telem.sample_hz (cal precedent).
 SAMPLE_PROBE_S = 0.5
 # Abort when no telemetry frame of any kind arrives for this long while
@@ -116,6 +122,9 @@ class _Runner:
         self.run_dir: Path | None = None
         self.art: artifacts.ArtifactWriter | None = None
         self.snapshot: dict[int, float] = {}
+        # CMD_VEL refresh cadence, derived from the config snapshot in
+        # _run (validate/run.py precedent); set before any pump window.
+        self._refresh_s = _MIN_REFRESH_S
         self._cfg_saved: dict[int, float] = {}
         self._cfg_set_values: dict[int, float] = {}
         self._last_status: codec.StatusFields | None = None
@@ -331,16 +340,23 @@ class _Runner:
             self.print("warning: SET_MODE(IDLE) not acknowledged")
 
     def _pump_with_refresh(self, duration_s: float, collect: list) -> None:
-        """Record window: pump + CMD_VEL refresh inside tmo.cmd_s."""
+        """Record window: pump + CMD_VEL refresh inside tmo.cmd_s.
+
+        The cadence (``self._refresh_s``) is derived from the snapshotted
+        tmo.cmd_s before the first capture (see ``_run``); a NACKed or
+        lost refresh is not retried here — the next scheduled refresh
+        lands >= 4x inside the timeout, so the ramp-to-zero guard is
+        never reached from a single miss.
+        """
         self._collect = collect
         try:
             end = self.clock() + duration_s
-            next_refresh = self.clock() + CMD_REFRESH_S
+            next_refresh = self.clock() + self._refresh_s
             while True:
                 now = self.clock()
                 if now >= next_refresh:
                     self._cmd_vel(self._step_v, self._step_w)
-                    next_refresh = self.clock() + CMD_REFRESH_S
+                    next_refresh = self.clock() + self._refresh_s
                 timeout = max(_DRAIN_S, min(next_refresh - now, end - now, 0.05))
                 try:
                     frames = self.client.poll(timeout)
@@ -482,6 +498,15 @@ class _Runner:
     def _run(self) -> CaptureResult:
         self._precheck_status()
         self._snapshot_config()
+        # Refresh cadence derived from the validated board timeout (same
+        # formula as validate/run.py): >= 4x inside tmo.cmd_s so one lost
+        # refresh never trips the ramp-to-zero. tmo.cmd_s is bounded to
+        # [0.2, 10] s by the ROM config table (safety-v0 §7), so the
+        # cadence stays within [0.1, 2.5] s across the whole supported
+        # range — a hardcoded 0.5 s would exceed short valid timeouts and
+        # repeatedly ramp the board down mid-capture.
+        tmo = self.snapshot.get(int(codec.ConfigKeyId.TMO_CMD_S), _TMO_CMD_S_DEFAULT)
+        self._refresh_s = max(_MIN_REFRESH_S, tmo / _TMO_REFRESH_DIVISOR)
         self._step_v, self._step_w = self._plan_step()
         rate = self._setup_telemetry()
 
