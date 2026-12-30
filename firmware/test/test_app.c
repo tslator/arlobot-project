@@ -160,10 +160,18 @@ static size_t g_in_pos;
 static uint8_t g_out[FAKE_CAP];
 static size_t g_out_len;
 static int g_link_fail;
+/* When nonzero, the FIRST link_read of a drain returns exactly this many
+ * bytes (later reads return everything left), so a test can stage several
+ * frames yet force them into separate reads (0 = one read returns
+ * everything staged). */
+static size_t g_first_read_len;
 
 uint16_t link_read(uint8_t *buf, uint16_t cap) {
     size_t avail = g_in_len - g_in_pos;
     size_t n = avail < (size_t)cap ? avail : (size_t)cap;
+    if (g_first_read_len != 0U && g_in_pos == 0U && n > g_first_read_len) {
+        n = g_first_read_len;
+    }
     if (n == 0U) {
         return 0U;
     }
@@ -197,7 +205,9 @@ void link_flush(void) {}
 static arlo_app_t app;
 static uint8_t g_seq;
 
-static void send_msg(uint8_t id, const uint8_t *body, size_t blen) {
+/* Stage one encoded frame in the link fake's read buffer; returns the
+ * number of bytes appended (so a test can size a g_first_read_len chunk). */
+static size_t send_msg(uint8_t id, const uint8_t *body, size_t blen) {
     uint8_t frame[ARLO_FRAME_MAX_PAYLOAD_BYTES + 3U];
     size_t n = 0;
     TEST_ASSERT_EQUAL_INT(ARLO_OK,
@@ -205,6 +215,7 @@ static void send_msg(uint8_t id, const uint8_t *body, size_t blen) {
     TEST_ASSERT_TRUE(g_in_len + n <= FAKE_CAP);
     memcpy(&g_in[g_in_len], frame, n);
     g_in_len += n;
+    return n;
 }
 
 static void send_hello(void) {
@@ -337,6 +348,7 @@ void setUp(void) {
     g_nvm_fail_write = 0;
     g_nvm_fail_erase = 0;
     g_link_fail = 0;
+    g_first_read_len = 0U;
     g_wdt_feeds = 0;
     g_lvd_pending = 0;
     g_nevt = 0;
@@ -785,6 +797,151 @@ static void test_nvm_erase_failure_path_keeps_safe_outputs_first(void) {
     uint16_t code = 0xFFFFU;
     TEST_ASSERT_EQUAL_INT(1, arlo_app_take_reboot(&app, &code));
     TEST_ASSERT_EQUAL_UINT(ARLO_FAULT_NVM_ERASE_FAILED, code);
+}
+
+/* ---- trailing frames after a reboot request (arlobot-thlj.9) ------------
+ * One link read can carry [reboot request][further commands], and
+ * arlo_framing_feed dispatches EVERY complete frame in that buffer. Once
+ * a reboot is requested the link is dead until the boot handshake, so the
+ * sink must silently drop any later frame in the same drain: no state
+ * change, no response, before the reboot. */
+
+/* RESET + trailing SET_MODE(PID) in one read: the RESET ACK is the last
+ * frame on the wire and the mode never leaves IDLE. */
+static void test_reset_drops_trailing_frame_in_same_read(void) {
+    arlo_reset_fields_t rst = {ARLO_RESET_MAGIC};
+    arlo_set_mode_fields_t mode = {ARLO_MODE_PID};
+    uint8_t body[ARLO_RESET_BODY_BYTES];
+    size_t n = 0;
+
+    send_hello();
+    step();
+    TEST_ASSERT_EQUAL_UINT(ARLO_MODE_IDLE, app.modectl.mode);
+
+    g_out_len = 0;
+    TEST_ASSERT_EQUAL_INT(ARLO_OK, arlo_reset_encode(&rst, body, sizeof body, &n));
+    send_msg(ARLO_MSG_RESET, body, n);
+    n = 0;
+    TEST_ASSERT_EQUAL_INT(ARLO_OK, arlo_set_mode_encode(&mode, body, sizeof body, &n));
+    send_msg(ARLO_MSG_SET_MODE, body, n);
+    TEST_ASSERT_EQUAL_INT(1, step()); /* reboot pending */
+
+    /* The RESET ACK is the LAST emitted frame: the trailing SET_MODE
+     * neither responded nor moved the FSM. */
+    TEST_ASSERT_EQUAL_UINT(1U, g_nreplies);
+    TEST_ASSERT_EQUAL_UINT(ARLO_MSG_ACK, g_replies[0].id);
+    arlo_ack_fields_t ack;
+    TEST_ASSERT_EQUAL_INT(ARLO_OK, arlo_ack_decode(g_replies[0].body, g_replies[0].blen, &ack));
+    TEST_ASSERT_EQUAL_UINT(ARLO_MSG_RESET, ack.ref_id);
+    TEST_ASSERT_EQUAL_UINT(ARLO_MODE_IDLE, app.modectl.mode);
+}
+
+/* NVM_ERASE + trailing CFG_SET in one read: the erase is applied, the
+ * NVM_ERASE ACK is the last frame, and the trailing CFG_SET changed
+ * neither the live config nor the wire. */
+static void test_nvm_erase_drops_trailing_frame_in_same_read(void) {
+    arlo_nvm_erase_fields_t erase = {ARLO_NVM_ERASE_MAGIC};
+    uint8_t body[ARLO_NVM_ERASE_BODY_BYTES];
+    size_t n = 0;
+    float before = 0.0f;
+    float after = 0.0f;
+
+    send_hello();
+    step();
+    TEST_ASSERT_EQUAL_INT(ARLO_CFG_OK, arlo_config_get(&app.cfg, ARLO_CFG_KIN_CPR, &before));
+
+    g_out_len = 0;
+    g_nevt = 0;
+    TEST_ASSERT_EQUAL_INT(ARLO_OK, arlo_nvm_erase_encode(&erase, body, sizeof body, &n));
+    send_msg(ARLO_MSG_NVM_ERASE, body, n);
+    send_cfg_set(ARLO_CFG_KIN_CPR, 2000.0f);
+    TEST_ASSERT_EQUAL_INT(1, step()); /* reboot pending either way */
+
+    /* The erase itself happened: rows reached the medium, clean command
+     * reboot. */
+    TEST_ASSERT_TRUE_MESSAGE(first_erase_evt() >= 0, "no erase-row call reached the medium");
+    uint16_t code = 0xFFFFU;
+    TEST_ASSERT_EQUAL_INT(1, arlo_app_take_reboot(&app, &code));
+    TEST_ASSERT_EQUAL_UINT(0U, code);
+
+    /* The trailing CFG_SET neither responded nor changed the config. */
+    TEST_ASSERT_EQUAL_UINT(1U, g_nreplies);
+    TEST_ASSERT_EQUAL_UINT(ARLO_MSG_ACK, g_replies[0].id);
+    arlo_ack_fields_t ack;
+    TEST_ASSERT_EQUAL_INT(ARLO_OK, arlo_ack_decode(g_replies[0].body, g_replies[0].blen, &ack));
+    TEST_ASSERT_EQUAL_UINT(ARLO_MSG_NVM_ERASE, ack.ref_id);
+    TEST_ASSERT_EQUAL_INT(ARLO_CFG_OK, arlo_config_get(&app.cfg, ARLO_CFG_KIN_CPR, &after));
+    TEST_ASSERT_EQUAL_FLOAT(before, after);
+}
+
+/* Ordering preserved: CFG_SET + RESET in one read — the CFG_SET is
+ * applied and ACKed FIRST, then the RESET ACK, then the reboot request
+ * (ACK-then-act and preceding-frame ordering intact). */
+static void test_frame_before_reset_is_applied_and_acked_first(void) {
+    arlo_reset_fields_t rst = {ARLO_RESET_MAGIC};
+    uint8_t body[ARLO_RESET_BODY_BYTES];
+    size_t n = 0;
+
+    send_hello();
+    step();
+    g_out_len = 0;
+    send_cfg_set(ARLO_CFG_KIN_CPR, 2000.0f);
+    uint8_t cfg_seq = g_seq;
+    TEST_ASSERT_EQUAL_INT(ARLO_OK, arlo_reset_encode(&rst, body, sizeof body, &n));
+    send_msg(ARLO_MSG_RESET, body, n);
+    TEST_ASSERT_EQUAL_INT(1, step());
+
+    TEST_ASSERT_EQUAL_UINT(2U, g_nreplies);
+    TEST_ASSERT_EQUAL_UINT(ARLO_MSG_ACK, g_replies[0].id);
+    TEST_ASSERT_EQUAL_UINT(ARLO_MSG_ACK, g_replies[1].id);
+    /* The ACK bodies pin the order: CFG_SET's ACK first, RESET's second. */
+    arlo_ack_fields_t a0;
+    arlo_ack_fields_t a1;
+    TEST_ASSERT_EQUAL_INT(ARLO_OK, arlo_ack_decode(g_replies[0].body, g_replies[0].blen, &a0));
+    TEST_ASSERT_EQUAL_INT(ARLO_OK, arlo_ack_decode(g_replies[1].body, g_replies[1].blen, &a1));
+    TEST_ASSERT_EQUAL_UINT(ARLO_MSG_CFG_SET, a0.ref_id);
+    TEST_ASSERT_EQUAL_UINT(cfg_seq, a0.ref_seq);
+    TEST_ASSERT_EQUAL_UINT(ARLO_MSG_RESET, a1.ref_id);
+    /* The preceding CFG_SET really applied (live kin value). */
+    TEST_ASSERT_FLOAT_WITHIN(1e-6f, 2000.0f, app.odom_params.cpr);
+}
+
+/* Reboot request arriving in a SECOND read of the same step, with a
+ * trailing frame behind it in that read: the sink guard drops the
+ * trailing frame (the loop break only stops later reads). */
+static void test_reboot_in_second_read_drops_trailing_frame(void) {
+    arlo_cfg_get_fields_t get = {ARLO_CFG_KIN_CPR};
+    arlo_reset_fields_t rst = {ARLO_RESET_MAGIC};
+    arlo_set_mode_fields_t mode = {ARLO_MODE_PID};
+    uint8_t body[ARLO_RESET_BODY_BYTES];
+    size_t n = 0;
+
+    send_hello();
+    step();
+    g_out_len = 0;
+    /* Stage three frames, but the first read returns only the CFG_GET:
+     * read 1 = [CFG_GET], read 2 = [RESET][SET_MODE] in one buffer. */
+    TEST_ASSERT_EQUAL_INT(ARLO_OK, arlo_cfg_get_encode(&get, body, sizeof body, &n));
+    size_t first_len = send_msg(ARLO_MSG_CFG_GET, body, n);
+    n = 0;
+    TEST_ASSERT_EQUAL_INT(ARLO_OK, arlo_reset_encode(&rst, body, sizeof body, &n));
+    send_msg(ARLO_MSG_RESET, body, n);
+    n = 0;
+    TEST_ASSERT_EQUAL_INT(ARLO_OK, arlo_set_mode_encode(&mode, body, sizeof body, &n));
+    send_msg(ARLO_MSG_SET_MODE, body, n);
+    g_first_read_len = first_len;
+    TEST_ASSERT_EQUAL_INT(1, step());
+
+    /* Read 1 answered the CFG_GET (snapshot + ACK); read 2 emitted only
+     * the RESET ACK — the trailing SET_MODE was dropped silently. */
+    TEST_ASSERT_EQUAL_UINT(3U, g_nreplies);
+    TEST_ASSERT_EQUAL_UINT(ARLO_MSG_CFG_SNAPSHOT, g_replies[0].id);
+    TEST_ASSERT_EQUAL_UINT(ARLO_MSG_ACK, g_replies[1].id);
+    TEST_ASSERT_EQUAL_UINT(ARLO_MSG_ACK, g_replies[2].id);
+    arlo_ack_fields_t ack;
+    TEST_ASSERT_EQUAL_INT(ARLO_OK, arlo_ack_decode(g_replies[2].body, g_replies[2].blen, &ack));
+    TEST_ASSERT_EQUAL_UINT(ARLO_MSG_RESET, ack.ref_id); /* last frame: the RESET ACK */
+    TEST_ASSERT_EQUAL_UINT(ARLO_MODE_IDLE, app.modectl.mode);
 }
 
 /* ---- low-voltage → safe motor shutdown (arlobot-thlj.3) -------------------
@@ -1818,6 +1975,10 @@ int main(void) {
     RUN_TEST(test_reboot_handshake_and_boot_fault_report);
     RUN_TEST(test_nvm_erase_safe_outputs_before_first_erase_row);
     RUN_TEST(test_nvm_erase_failure_path_keeps_safe_outputs_first);
+    RUN_TEST(test_reset_drops_trailing_frame_in_same_read);
+    RUN_TEST(test_nvm_erase_drops_trailing_frame_in_same_read);
+    RUN_TEST(test_frame_before_reset_is_applied_and_acked_first);
+    RUN_TEST(test_reboot_in_second_read_drops_trailing_frame);
     RUN_TEST(test_lvd_while_driving_forces_safe_outputs_same_tick);
     RUN_TEST(test_lvd_mid_erase_writes_safe_outputs_between_rows);
     RUN_TEST(test_lvd_mid_commit_writes_safe_outputs_between_rows);

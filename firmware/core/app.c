@@ -590,6 +590,16 @@ static void handle_system_frame(arlo_app_t *app, const arlo_frame_t *frame) {
  */
 static void framing_frame_sink(void *user, const arlo_frame_t *frame) {
     arlo_app_t *app = user;
+    /* Once a reboot is requested the link is dead until the boot
+     * handshake: a trailing frame in the same read buffer must neither
+     * execute nor respond before the reboot. Drop it silently (no NACK)
+     * so the host's framing stays honest about the dead link. The reboot
+     * frame itself is unaffected — its handler ran before the flag was
+     * set — and frames dispatched earlier in the buffer already ran. The
+     * arlo_app_step loop break stays as defense-in-depth for later reads. */
+    if (app->reboot_pending != 0U) {
+        return;
+    }
     int raw_for_modectl = app->session.state == ARLO_SESSION_READY &&
                           (frame->msg_id == ARLO_MSG_RAW_MOTOR || frame->msg_id == ARLO_MSG_PING);
     arlo_session_result_t r =
