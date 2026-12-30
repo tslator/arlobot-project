@@ -11,8 +11,11 @@ from __future__ import annotations
 import json
 
 import pytest
+from arlobot.cal.artifacts import ArtifactWriter
 from arlobot.gen import codec
+from arlobot.link import CommandResult
 from arlobot.validate import artifacts
+from arlobot.validate import run as validate_run
 from arlobot.validate.baseline import Baseline
 from arlobot.validate.run import ValidateConfig, run_validation
 from cal_fakes import VClock
@@ -239,3 +242,130 @@ def test_speed_scale_scales_down_only(tmp_path):
 def test_default_cal_body_round_trips():
     table = codec.cal_table_decode(default_cal_body(n=6, cps_max=3000))
     assert table.n_left == 6 and table.cps_l[5] == 3000
+
+
+# -- motion cleanup on unexpected failure (arlobot-47w9.2) ---------------------
+
+
+class _MotionState:
+    """Shared flags between the faulting client and the faulting writer."""
+
+    def __init__(self) -> None:
+        self.motion_started = False
+        self.zero_vel_sent = False
+
+
+class _FaultInjectingClient:
+    """Wraps a FakePidBoard to observe/inject faults during a moving profile.
+
+    Records when a nonzero CMD_VEL (motion) is commanded, and can raise a
+    ``KeyboardInterrupt`` the instant motion starts. ``fail_cleanup`` makes
+    the zero/IDLE commands the driver sends during cleanup fail, so a
+    cleanup failure can be observed.
+    """
+
+    def __init__(
+        self,
+        board: FakePidBoard,
+        state: _MotionState,
+        *,
+        interrupt_on_motion: bool = False,
+        fail_cleanup: bool = False,
+    ) -> None:
+        self.board = board
+        self.state = state
+        self.interrupt_on_motion = interrupt_on_motion
+        self.fail_cleanup = fail_cleanup
+
+    @property
+    def hello_ack(self):
+        return self.board.hello_ack
+
+    def command(self, msg_id: int, body: bytes = b"") -> CommandResult:
+        msg_id = int(msg_id)
+        if msg_id == int(codec.MsgId.CMD_VEL):
+            f = codec.cmd_vel_decode(body)
+            if f.v_m_s or f.w_rad_s:
+                self.state.motion_started = True
+                if self.interrupt_on_motion:
+                    raise KeyboardInterrupt()
+            elif self.state.motion_started:
+                # A zero command after motion == the cleanup zeroing.
+                if self.fail_cleanup:
+                    return CommandResult(msg_id, 0, nack_code=2)
+                self.state.zero_vel_sent = True
+        elif (
+            msg_id == int(codec.MsgId.SET_MODE)
+            and codec.set_mode_decode(body).mode == int(codec.Mode.IDLE)
+            and self.fail_cleanup
+        ):
+            return CommandResult(msg_id, 0, nack_code=2)
+        return self.board.command(msg_id, body)
+
+    def poll(self, timeout: float = 0.0):
+        return self.board.poll(timeout)
+
+    def close(self) -> None:
+        self.board.close()
+
+
+def _fail_writer_on_motion(monkeypatch, state: _MotionState, exc_cls: type) -> None:
+    """Make the profile artifact writer raise ``exc_cls`` on the first record
+    after motion starts — a one-shot artifact write/flush error mid-profile.
+    This is a genuine unexpected error: it surfaces from ``_ingest`` (not the
+    command path), so the driver does not wrap it into a typed board fault."""
+    fired = {"done": False}
+
+    class _FaultyWriter(ArtifactWriter):
+        def record(self, kind, **fields):
+            if state.motion_started and not fired["done"]:
+                fired["done"] = True
+                raise exc_cls("artifact flush failed")
+            return super().record(kind, **fields)
+
+    monkeypatch.setattr(validate_run.artifacts, "ArtifactWriter", _FaultyWriter)
+
+
+def run_client(client, tmp_path, *, print_fn=None, **cfg_kwargs):
+    cfg = ValidateConfig(out_dir=tmp_path / "run", **cfg_kwargs)
+    return run_validation(
+        client, cfg, clock=client.board.clock.now, print_fn=print_fn or (lambda s: None)
+    )
+
+
+@pytest.mark.parametrize("exc_cls", [RuntimeError])
+def test_unexpected_error_during_motion_cleans_up(tmp_path, monkeypatch, exc_cls):
+    board = FakePidBoard(VClock())
+    state = _MotionState()
+    client = _FaultInjectingClient(board, state)
+    _fail_writer_on_motion(monkeypatch, state, exc_cls)
+    with pytest.raises(exc_cls):
+        run_client(client, tmp_path, profiles=("straight-fwd",))
+    # cleanup ran despite the crash: zero velocity sent, IDLE reached
+    assert state.zero_vel_sent
+    assert board.mode == int(codec.Mode.IDLE)
+    # config ownership restore still ran on the unexpected path
+    assert board.cfg[int(codec.ConfigKeyId.TELEM_SAMPLE_HZ)] == 0.0
+
+
+def test_keyboard_interrupt_during_motion_cleans_up(tmp_path):
+    board = FakePidBoard(VClock())
+    state = _MotionState()
+    client = _FaultInjectingClient(board, state, interrupt_on_motion=True)
+    with pytest.raises(KeyboardInterrupt):
+        run_client(client, tmp_path, profiles=("straight-fwd",))
+    assert state.zero_vel_sent
+    assert board.mode == int(codec.Mode.IDLE)
+
+
+def test_cleanup_failure_reported_without_concealing(tmp_path, monkeypatch):
+    board = FakePidBoard(VClock())
+    state = _MotionState()
+    client = _FaultInjectingClient(board, state, fail_cleanup=True)
+    _fail_writer_on_motion(monkeypatch, state, RuntimeError)
+    logged: list[str] = []
+    # the original error still propagates (not concealed by cleanup)
+    with pytest.raises(RuntimeError):
+        run_client(client, tmp_path, profiles=("straight-fwd",), print_fn=logged.append)
+    # the failed IDLE cleanup is explicitly reported
+    assert any("IDLE" in line or "cleanup" in line for line in logged)

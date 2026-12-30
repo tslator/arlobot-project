@@ -15,8 +15,11 @@ from __future__ import annotations
 import math
 
 import pytest
+from arlobot.cal.artifacts import ArtifactWriter
 from arlobot.gen import codec
+from arlobot.link import CommandResult
 from arlobot.tune import artifacts
+from arlobot.tune import run as tune_run
 from arlobot.tune.apply import apply_proposal, rollback_from_snapshot
 from arlobot.tune.fit import iae
 from arlobot.tune.run import CaptureConfig, run_capture
@@ -259,3 +262,140 @@ class TestReportCli:
         from arlobot.cli.main import main
 
         assert main(["tune", "report", str(tmp_path / "nope")]) == 5
+
+
+# -- motion cleanup on unexpected failure (arlobot-47w9.2) ---------------------
+
+
+class _MotionState:
+    """Shared flags between the faulting client and the faulting writer."""
+
+    def __init__(self) -> None:
+        self.motion_started = False
+        self.zero_vel_sent = False
+
+
+class _FaultInjectingClient:
+    """Wraps a TuneFakeBoard to observe/inject faults during a moving capture.
+
+    Records when a nonzero CMD_VEL (motion) is commanded, and can raise a
+    ``KeyboardInterrupt`` the instant motion starts (an operator interrupt
+    landing mid-motion). ``fail_cleanup`` makes the zero/IDLE commands the
+    driver sends during cleanup fail, so a cleanup failure can be observed.
+    """
+
+    def __init__(
+        self,
+        board: TuneFakeBoard,
+        state: _MotionState,
+        *,
+        interrupt_on_motion: bool = False,
+        fail_cleanup: bool = False,
+    ) -> None:
+        self.board = board
+        self.state = state
+        self.interrupt_on_motion = interrupt_on_motion
+        self.fail_cleanup = fail_cleanup
+
+    @property
+    def hello_ack(self):
+        return self.board.hello_ack
+
+    def command(self, msg_id: int, body: bytes = b"") -> CommandResult:
+        msg_id = int(msg_id)
+        if msg_id == int(codec.MsgId.CMD_VEL):
+            f = codec.cmd_vel_decode(body)
+            if f.v_m_s or f.w_rad_s:
+                self.state.motion_started = True
+                if self.interrupt_on_motion:
+                    raise KeyboardInterrupt()
+            elif self.state.motion_started:
+                # A zero command after motion == the cleanup zeroing.
+                if self.fail_cleanup:
+                    return CommandResult(
+                        msg_id, 0, nack_code=int(codec.NackCode.BAD_PAYLOAD)
+                    )
+                self.state.zero_vel_sent = True
+        elif (
+            msg_id == int(codec.MsgId.SET_MODE)
+            and codec.set_mode_decode(body).mode == int(codec.Mode.IDLE)
+            and self.fail_cleanup
+        ):
+            return CommandResult(msg_id, 0, nack_code=int(codec.NackCode.BAD_PAYLOAD))
+        return self.board.command(msg_id, body)
+
+    def poll(self, timeout: float = 0.0):
+        return self.board.poll(timeout)
+
+    def close(self) -> None:
+        self.board.close()
+
+
+def _fail_writer_on_motion(monkeypatch, state: _MotionState, exc_cls: type) -> None:
+    """Make the capture artifact writer raise ``exc_cls`` on the first record
+    after motion starts — a one-shot artifact write/flush error mid-capture.
+    This is a genuine unexpected error: it surfaces from ``_ingest`` (not the
+    command path), so the driver does not wrap it into a typed board fault."""
+    fired = {"done": False}
+
+    class _FaultyWriter(ArtifactWriter):
+        def record(self, kind, **fields):
+            if state.motion_started and not fired["done"]:
+                fired["done"] = True
+                raise exc_cls("artifact flush failed")
+            return super().record(kind, **fields)
+
+    monkeypatch.setattr(tune_run.artifacts, "ArtifactWriter", _FaultyWriter)
+
+
+def capture_client(client, clock, out, *, print_fn=None, **kw):
+    cfg = CaptureConfig(out_dir=out, assume_yes=True, **kw)
+    return run_capture(
+        client, cfg, clock=clock.now, print_fn=print_fn or (lambda s: None)
+    )
+
+
+class TestMotionCleanupOnUnexpectedFailure:
+    """Unexpected failures / interruption during a moving capture must still
+    zero the wheels and drop to IDLE (finally-guarded cleanup), report a
+    cleanup failure, and never conceal the original error."""
+
+    def test_unexpected_error_during_motion_cleans_up(self, tmp_path, monkeypatch):
+        clock = VClock()
+        board = TuneFakeBoard(clock)
+        set_gains(board, 100.0, 100.0)
+        state = _MotionState()
+        client = _FaultInjectingClient(board, state)
+        _fail_writer_on_motion(monkeypatch, state, RuntimeError)
+        with pytest.raises(RuntimeError):
+            capture_client(client, clock, tmp_path / "r")
+        # cleanup ran despite the crash: zero velocity sent, IDLE reached
+        assert state.zero_vel_sent
+        assert board.mode == int(codec.Mode.IDLE)
+        # config ownership restore still ran on the unexpected path
+        assert board.cfg[int(codec.ConfigKeyId.TELEM_SAMPLE_HZ)] == 0.0
+
+    def test_keyboard_interrupt_during_motion_cleans_up(self, tmp_path):
+        clock = VClock()
+        board = TuneFakeBoard(clock)
+        set_gains(board, 100.0, 100.0)
+        state = _MotionState()
+        client = _FaultInjectingClient(board, state, interrupt_on_motion=True)
+        with pytest.raises(KeyboardInterrupt):
+            capture_client(client, clock, tmp_path / "r")
+        assert state.zero_vel_sent
+        assert board.mode == int(codec.Mode.IDLE)
+
+    def test_cleanup_failure_reported_without_concealing(self, tmp_path, monkeypatch):
+        clock = VClock()
+        board = TuneFakeBoard(clock)
+        set_gains(board, 100.0, 100.0)
+        state = _MotionState()
+        client = _FaultInjectingClient(board, state, fail_cleanup=True)
+        _fail_writer_on_motion(monkeypatch, state, RuntimeError)
+        logged: list[str] = []
+        # the original error still propagates (not concealed by cleanup)
+        with pytest.raises(RuntimeError):
+            capture_client(client, clock, tmp_path / "r", print_fn=logged.append)
+        # the failed IDLE cleanup is explicitly reported
+        assert any("IDLE" in line or "cleanup" in line for line in logged)

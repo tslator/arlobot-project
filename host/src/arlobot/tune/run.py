@@ -451,19 +451,30 @@ class _Runner:
             ):
                 return CaptureResult(EXIT_PRECONDITION, "capture declined by operator")
         try:
-            return self._run()
-        except TunePrecondition as exc:
-            return CaptureResult(EXIT_PRECONDITION, f"precondition: {exc}")
-        except TuneNack as exc:
-            self._cleanup()
-            return CaptureResult(EXIT_REJECTED, f"board rejected: {exc}")
-        except TuneAbort as exc:
-            self._cleanup()
-            return CaptureResult(EXIT_ABORT, f"aborted: {exc}")
-        except FitError as exc:
-            self._cleanup()
-            return CaptureResult(EXIT_PRECONDITION, f"fit failed: {exc}")
+            try:
+                return self._run()
+            except TunePrecondition as exc:
+                return CaptureResult(EXIT_PRECONDITION, f"precondition: {exc}")
+            except TuneNack as exc:
+                return CaptureResult(EXIT_REJECTED, f"board rejected: {exc}")
+            except TuneAbort as exc:
+                return CaptureResult(EXIT_ABORT, f"aborted: {exc}")
+            except FitError as exc:
+                return CaptureResult(EXIT_PRECONDITION, f"fit failed: {exc}")
         finally:
+            # Motion cleanup on EVERY exit path, not just the typed board
+            # faults above: an unexpected error (artifact write/flush, a
+            # bug) or a KeyboardInterrupt during a moving capture must
+            # still zero the wheels and drop to IDLE. _cleanup is guarded
+            # by _in_pid so it is a no-op when PID was never taken, and
+            # its zero/IDLE sequence is best-effort and idempotent. A
+            # cleanup failure is reported but never allowed to replace the
+            # in-flight exception — the original error and its chain are
+            # the caller's exit signal.
+            try:
+                self._cleanup()
+            except Exception as exc:  # noqa: BLE001 — report, never mask
+                self.print(f"warning: motion cleanup failed: {exc}")
             if self.art is not None:
                 self.art.close()
                 self.art = None
@@ -532,11 +543,11 @@ class _Runner:
         return CaptureResult(EXIT_OK, msg, self.run_dir)
 
     def _cleanup(self) -> None:
-        try:
-            if self._in_pid:
-                self._exit_to_idle()
-        except Exception:  # noqa: BLE001, S110 — cleanup must never mask the exit class
-            pass
+        # Zero/IDLE only while PID is still held (the happy path already
+        # exited inline in _run). A failure here propagates so run()'s
+        # finally can report it without concealing the original error.
+        if self._in_pid:
+            self._exit_to_idle()
         try:
             self._restore_config()
         except Exception:  # noqa: BLE001

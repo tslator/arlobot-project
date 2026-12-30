@@ -576,16 +576,28 @@ class _Runner:
         if "all" in names:
             names = PROFILE_NAMES
         try:
-            return self._run(names)
-        except ValidatePrecondition as exc:
-            return ValidateResult(EXIT_PRECONDITION, f"precondition: {exc}")
-        except ValidateNack as exc:
-            self._cleanup()
-            return ValidateResult(EXIT_REJECTED, f"board rejected: {exc}")
-        except ValidateAbort as exc:
-            self._cleanup()
-            return ValidateResult(EXIT_ABORT, f"aborted: {exc}")
+            try:
+                return self._run(names)
+            except ValidatePrecondition as exc:
+                return ValidateResult(EXIT_PRECONDITION, f"precondition: {exc}")
+            except ValidateNack as exc:
+                return ValidateResult(EXIT_REJECTED, f"board rejected: {exc}")
+            except ValidateAbort as exc:
+                return ValidateResult(EXIT_ABORT, f"aborted: {exc}")
         finally:
+            # Motion cleanup on EVERY exit path, not just the typed board
+            # faults above: an unexpected error (artifact write/flush, a
+            # bug) or a KeyboardInterrupt during a moving profile must
+            # still zero the wheels and drop to IDLE. _cleanup is guarded
+            # by _in_pid so it is a no-op when PID was never taken, and
+            # its zero/IDLE sequence is best-effort and idempotent. A
+            # cleanup failure is reported but never allowed to replace the
+            # in-flight exception — the original error and its chain are
+            # the caller's exit signal.
+            try:
+                self._cleanup()
+            except Exception as exc:  # noqa: BLE001 — report, never mask
+                self.print(f"warning: motion cleanup failed: {exc}")
             if self.art is not None:
                 self.art.close()
                 self.art = None
@@ -656,11 +668,11 @@ class _Runner:
         return worst
 
     def _cleanup(self) -> None:
-        try:
-            if self._in_pid:
-                self._exit_to_idle()
-        except Exception:  # noqa: BLE001, S110 — cleanup must never mask the exit class
-            pass
+        # Zero/IDLE only while PID is still held (the profile path already
+        # exits inline in _run_profile). A failure here propagates so run()'s
+        # finally can report it without concealing the original error.
+        if self._in_pid:
+            self._exit_to_idle()
         try:
             self._restore_config()
         except Exception:  # noqa: BLE001
