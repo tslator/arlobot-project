@@ -104,15 +104,18 @@ static int g_boot_fault_push_pending;
 /* Nominal sim kinematics + control defaults (these mirror safety-v0 §7
  * ROM defaults; the live config store in the app overrides them at runtime).
  * The wheel PID gains are retuned for the plant closed loop in the
- * wheel-cps domain (kp/ki are cps-per-cps-error against the plant's
- * ~9 cps/us ground truth; the values are the legacy m/s-domain 150/1500
- * divided by the sim kinematic factor k = cpr/(2*pi*r) = 4547.9, so the
- * closed-loop dynamics are unchanged; the placeholder gains predate the
+ * wheel-cps domain (kp/ki are cps-per-cps-error). The final cps -> PWM
+ * stage is the calibration table, whose captured slope on this plant is
+ * ~1 us per 9 cps, so the legacy m/s-domain 150/1500 become 150*9/k and
+ * 1500*9/k with k = cpr/(2*pi*r) = 4547.9 — i.e. 0.3/3.0 — to keep the
+ * calibrated closed-loop dynamics unchanged (under the identity
+ * fallback the same gains see a 9x hotter loop, still stable: the
+ * per-tick loop gain stays below 1). The placeholder gains predate the
  * plant and could not reach the ~150 us steady-state PWM for 0.3 m/s in
- * any practical time); the ROM config-store defaults for pid.* are
+ * any practical time; the ROM config-store defaults for pid.* are
  * unchanged. */
 static const arlo_pid_params_t sim_pid_params = {
-    0.033f, 0.33f, 0.0f, 0.033f, 0.33f, 0.0f, 0.16f, 0.035f, 1000.0f,
+    0.3f, 3.0f, 0.0f, 0.3f, 3.0f, 0.0f, 0.16f, 0.035f, 1000.0f,
 };
 static const arlo_pid_limits_t sim_pid_limits = {0.5f, 2.0f, 1.0f, 4.0f};
 static const arlo_odom_params_t sim_odom_params = {0.035f, 0.16f, 1000.0f};

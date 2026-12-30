@@ -271,7 +271,10 @@ class TestTuneE2ESim:
 
         # --- baseline: factory gains written through the store so the live
         # PID and the config snapshot agree (the sim boots the store at ROM
-        # defaults but runs compiled 150/1500 until the first CFG_SET).
+        # defaults but runs its compiled plant-tuned gains until the first
+        # CFG_SET). In the wheel-cps PID domain the ROM 2.95/2.8 are far
+        # above the sim plant's stability limit under the identity caltab
+        # fallback, so the factory leg oscillates instead of tracking.
         _set_gains(sim_port, 2.95, 2.8)
         run_f = tmp_path / "factory"
         proc_f = _run_capture(sim_port, run_f)
@@ -281,8 +284,10 @@ class TestTuneE2ESim:
         iae_factory = _iae_left_from_record(run_f)
         assert iae_factory > 0.9 * 0.2 * header_f["record_s"] * 0.5  # ≈ no tracking
 
-        # --- tuned capture at the in-bounds ceiling.
-        _set_gains(sim_port, 100.0, 100.0)
+        # --- tuned capture at the sim's plant-tuned cps-domain gains
+        # (0.3/3.0: stable under the identity caltab fallback, where any
+        # gain above ~0.6 makes the per-tick loop gain exceed 1).
+        _set_gains(sim_port, 0.3, 3.0)
         run_g = tmp_path / "tuned"
         proc_g = _run_capture(sim_port, run_g)
         assert proc_g.returncode == 0, proc_g.stderr + proc_g.stdout
@@ -314,7 +319,7 @@ class TestTuneE2ESim:
         client = _session(sim_port)
         try:
             assert _cfg_get(client, int(codec.ConfigKeyId.PID_KP_L)) == pytest.approx(
-                100.0
+                0.3
             )
         finally:
             client.close()
@@ -345,7 +350,7 @@ class TestTuneE2ESim:
             time.sleep(INTER_SESSION_S * SCALE)
 
         # --- rollback restores the tuned capture's pre-capture snapshot
-        # (100/100), not the applied 80/80.
+        # (0.3/3.0), not the applied 80/80.
         rc = _main_linked(
             ["tune", "apply", str(run_g), "--port", str(sim_port), "--rollback"]
         )
@@ -365,7 +370,9 @@ class TestTuneE2ESim:
         client = _session(sim_port)
         try:
             for key in SIM_PID_KEYS:
-                assert _cfg_get(client, int(key)) == pytest.approx(100.0)
+                assert _cfg_get(client, int(key)) == pytest.approx(
+                    0.3 if "KP" in key.name else 3.0
+                )
         finally:
             client.close()
             time.sleep(INTER_SESSION_S * SCALE)
