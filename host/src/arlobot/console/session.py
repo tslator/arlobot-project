@@ -22,9 +22,13 @@ and presents the three things a console UI needs:
 testability rule); tests drive a fake clock and the fake transport's
 scripted-peer replies with no sleeps. ``connect()`` runs the HELLO
 gate before the reader starts; ``shutdown()`` sets the stop event,
-joins the thread, and closes the transport cleanly even if the reader
-is parked inside a ``poll`` (the poll timeout bounds the wait, and the
-reader's teardown closes the transport on every exit path).
+purges every pending session-bound command (FIFO, priority slot,
+CMD_VEL slot), joins the thread, and closes the transport cleanly
+even if the reader is parked inside a ``poll`` (the poll timeout
+bounds the wait, and the reader's teardown closes the transport on
+every exit path). The same purge runs at link-death detection, so a
+command queued in one HELLO session — e.g. a mode change followed by
+motion — can never execute in the next one.
 """
 
 from __future__ import annotations
@@ -214,12 +218,24 @@ class ConsoleSession:
         self._require_client()
         self._fifo.put(_Command(int(codec.MsgId.PING), b"", is_ping=True))
 
-    def shutdown(self) -> None:
-        """Stop the reader, join it, close the transport. Idempotent."""
+    def shutdown(self) -> bool:
+        """Stop the reader, purge pending commands, join, close transport.
+
+        Idempotent. Returns ``True`` when the reader stopped (or was
+        never running) and ``False`` when it was still alive after
+        ``join_timeout`` — the caller cannot assume a clean stop, and
+        the closed transport bounds whatever the parked reader does
+        when it finally wakes. Pending commands are purged *before*
+        the join so even an unstoppable reader cannot execute them
+        after this call.
+        """
         self._stop.set()
+        self._purge_pending()
+        stopped = True
         thread = self._thread
         if thread is not None:
             thread.join(self._join_timeout)
+            stopped = not thread.is_alive()
             self._thread = None
         self._close_transport()
         if self._client is not None and not self._link_died:
@@ -227,18 +243,23 @@ class ConsoleSession:
             self.events.publish(ConsoleEvent(ConsoleEventKind.DISCONNECTED, "shutdown"))
         else:
             self._client = None
+        return stopped
 
     # -- reader thread ---------------------------------------------------------
 
     def _run(self) -> None:
         """The one reader loop: commands first, else poll + ingest."""
         assert self._client is not None
+        # Hold a local reference: shutdown() may clear ``self._client``
+        # after a join timeout while this thread is mid-command, and the
+        # reader must finish its current iteration on its own client.
+        client = self._client
         try:
             while not self._stop.is_set():
                 command = self._take_command()
                 try:
                     if command is not None:
-                        if not self._execute(command):
+                        if not self._execute(client, command):
                             return  # link died; disconnected already published
                         # Telemetry that arrived during the command's
                         # ACK wait sits in the client's queue; drain it
@@ -247,9 +268,9 @@ class ConsoleSession:
                         # so polling only in the idle gaps starves STATUS
                         # ingestion (frozen v_meas readout) and the
                         # store's link-loss check (bead arlobot-yoqe).
-                        frames = self._client.poll(0.0)
+                        frames = client.poll(0.0)
                     else:
-                        frames = self._client.poll(self._poll_timeout)
+                        frames = client.poll(self._poll_timeout)
                 except (LinkLost, LinkFaultError, TransportError) as exc:
                     self._die(f"link fault: {exc}")
                     return
@@ -274,9 +295,8 @@ class ConsoleSession:
         except queue.Empty:
             return None
 
-    def _execute(self, command: _Command) -> bool:
+    def _execute(self, client: LinkClient, command: _Command) -> bool:
         """Run one command on the (thread-owned) client; False = link died."""
-        assert self._client is not None
         result: CommandResult
         try:
             if command.is_ping:
@@ -285,7 +305,7 @@ class ConsoleSession:
                 # not an ACK — is the liveness answer.
                 self._ping_sent_at = self._clock()
                 t_ms = int(self._clock() * 1000.0) & 0xFFFFFFFF
-                self._client.send_unacked(
+                client.send_unacked(
                     command.msg_id, codec.ping_encode(codec.PingFields(t_ms=t_ms))
                 )
                 return True
@@ -299,9 +319,7 @@ class ConsoleSession:
                 # silence — CMD_VEL_ACK_TIMEOUT_LIMIT in a row — is a
                 # fault. The MCU's own CMD_VEL timeout covers the robot.
                 try:
-                    result = self._client.command(
-                        command.msg_id, command.body, retries=0
-                    )
+                    result = client.command(command.msg_id, command.body, retries=0)
                 except AckTimeoutError:
                     self._cmd_vel_ack_timeouts += 1
                     with self._slot_lock:
@@ -314,7 +332,7 @@ class ConsoleSession:
                         return False
                     return True
             else:
-                result = self._client.command(command.msg_id, command.body)
+                result = client.command(command.msg_id, command.body)
         except (LinkLost, LinkFaultError, TransportError) as exc:
             self._die(f"link fault during command 0x{command.msg_id:02x}: {exc}")
             return False
@@ -342,11 +360,33 @@ class ConsoleSession:
             return  # CRC-valid but body-invalid: skip the frame
 
     def _die(self, reason: str) -> None:
-        """Link death observed by the reader: flag loss once, announce,
+        """Link death observed by the reader: flag loss once, purge any
+        commands still queued for this (now dead) session, announce,
         and let the ``finally`` in :meth:`_run` close the transport."""
         self._link_died = True
+        self._purge_pending()
         self.store.note_link_down()
         self.events.publish(ConsoleEvent(ConsoleEventKind.DISCONNECTED, reason))
+
+    def _purge_pending(self) -> None:
+        """Discard every pending session-bound command so nothing queued
+        in this session can execute after a reconnect (bead
+        arlobot-47w9.1): drain the FIFO, clear the ESTOP priority and
+        CMD_VEL latest-value slots, and reset the per-session counters
+        that a stale command could corrupt (the CMD_VEL ACK streak and
+        the in-flight PING stamp). ``cmd_vel_drops`` is deliberately
+        *not* reset: it is a cumulative diagnostic for the TUI, not
+        pending state."""
+        while True:
+            try:
+                self._fifo.get_nowait()
+            except queue.Empty:
+                break
+        with self._slot_lock:
+            self._priority = None
+            self._cmd_vel = None
+        self._cmd_vel_ack_timeouts = 0
+        self._ping_sent_at = None
 
     # -- internals ---------------------------------------------------------
 

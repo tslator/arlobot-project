@@ -12,6 +12,9 @@ deterministically instead of raced:
   recovery, clean shutdown (including parked mid-poll);
 * command paths: FIFO serialization (window-1), ESTOP priority-slot
   preemption, CMD_VEL latest-value drop-intermediate;
+* session boundaries: shutdown and link death purge the FIFO and both
+  slots so queued commands never replay into a reconnected session,
+  and shutdown reports an unstoppable reader;
 * TelemetryStore: cadence rate, loss-window boundary/edges, PONG RTT.
 """
 
@@ -463,6 +466,101 @@ class TestCmdVelAckTimeout:
         session.send_cmd_vel(0.9, 0.0)  # and now the streak completes
         recorder.wait_count(ConsoleEventKind.DISCONNECTED, 1)
         session.shutdown()
+
+
+class TestPendingCommandPurge:
+    """Pending session-bound commands must never cross a session
+    boundary (bead arlobot-47w9.1): shutdown and link-death purge the
+    FIFO and both slots, so a queued mode change followed by motion
+    cannot execute in the next HELLO session."""
+
+    @staticmethod
+    def _parked_session() -> (
+        tuple[GateTransport, FakeTransport, ConsoleSession, EventRecorder]
+    ):
+        """Session over two scripted transports (reconnect target is the
+        second) with a tiny join timeout, then a parked reader."""
+        gate = GateTransport(int(codec.MsgId.ESTOP_CLEAR))
+        second = FakeTransport()
+        transports = [gate, second]
+        session = ConsoleSession(
+            lambda: transports.pop(0),
+            clock=FakeClock(),
+            poll_timeout=0.0,
+            join_timeout=0.05,
+        )
+        recorder = EventRecorder()
+        session.subscribe(recorder)
+        session.connect()
+        return gate, second, session, recorder
+
+    @staticmethod
+    def _queue_across_all_paths(session: ConsoleSession) -> None:
+        """Queue a mode change (FIFO), motion (latest-value slot), and
+        ESTOP (priority slot) while the reader cannot consume them."""
+        session.submit(int(codec.MsgId.SET_MODE))
+        session.send_cmd_vel(0.5, 0.0)
+        session.send_estop()
+
+    @staticmethod
+    def _assert_never_sent(transport: FakeTransport) -> None:
+        sent = [mid for mid, _seq in sent_msgs(transport)]
+        for msg_id in (codec.MsgId.SET_MODE, codec.MsgId.CMD_VEL, codec.MsgId.ESTOP):
+            assert int(msg_id) not in sent
+
+    def test_shutdown_purges_fifo_and_slots_across_reconnect(self) -> None:
+        gate, second, session, recorder = self._parked_session()
+        session.submit(int(codec.MsgId.ESTOP_CLEAR))  # parks the reader
+        assert gate.entered.wait(2.0)
+        self._queue_across_all_paths(session)
+        assert session.shutdown() is False  # reader parked past join_timeout
+        gate.release.set()  # wake the parked reader: it sees stop and exits
+        recorder.wait_count(ConsoleEventKind.COMMAND_RESULT, 1)  # only the parked cmd
+        self._assert_never_sent(gate)
+        session.connect()  # new HELLO session on the second transport
+        assert session.connected
+        self._assert_never_sent(second)  # nothing stale replayed into the new session
+        session.submit(int(codec.MsgId.CFG_SAVE))  # new-session commands work
+        recorder.wait_count(ConsoleEventKind.COMMAND_RESULT, 2)
+        assert int(codec.MsgId.CFG_SAVE) in [mid for mid, _s in sent_msgs(second)]
+        session.shutdown()
+
+    def test_link_death_purges_fifo_and_slots_across_reconnect(self) -> None:
+        gate, second, session, recorder = self._parked_session()
+        session.submit(int(codec.MsgId.ESTOP_CLEAR))  # parks the reader
+        assert gate.entered.wait(2.0)
+        self._queue_across_all_paths(session)
+        gate.script.append(LinkLost("cable out"))  # the parked read dies
+        gate.release.set()
+        recorder.wait_count(ConsoleEventKind.DISCONNECTED, 1)
+        wait_until(lambda: not session.connected, what="reader exit after link death")
+        self._assert_never_sent(gate)
+        session.shutdown()
+        session.connect()  # reconnect on the second transport
+        assert session.connected
+        self._assert_never_sent(second)
+        session.submit(int(codec.MsgId.CFG_SAVE))  # new-session commands work
+        recorder.wait_count(ConsoleEventKind.COMMAND_RESULT, 1)
+        assert int(codec.MsgId.CFG_SAVE) in [mid for mid, _s in sent_msgs(second)]
+        session.shutdown()
+
+    def test_shutdown_reports_unstoppable_reader(self) -> None:
+        clock = FakeClock()
+        gate = GateTransport(int(codec.MsgId.ESTOP_CLEAR))
+        session = ConsoleSession(
+            lambda: gate, clock=clock, poll_timeout=0.0, join_timeout=0.05
+        )
+        session.connect()
+        session.submit(int(codec.MsgId.ESTOP_CLEAR))  # parks the reader
+        assert gate.entered.wait(2.0)
+        assert session.shutdown() is False  # join timed out: reader still parked
+        gate.release.set()
+        session.shutdown()  # idempotent once the parked reader exits
+
+    def test_clean_shutdown_reports_true(self) -> None:
+        session, _recorder = make_session(FakeTransport(), FakeClock())
+        session.connect()
+        assert session.shutdown() is True
 
 
 class TestTelemetryStore:
