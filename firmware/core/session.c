@@ -7,20 +7,20 @@
  * See session.h for the rule summary and scope.
  *
  * Pure C11: codec calls (arlo_* from gen/arlobot_codec.h) plus the
- * caltab validator and the odom clears, no libc
+ * caltab validator, no libc
  * beyond string, no ports/ dependency. The §2.2 decoder flush is a callback
  * (the integrator wraps arlo_framing_flush from framing.h), so the session
  * stays independent of the framing reader. The session additionally owns
- * the odometry integrator state: the
- * ODOM_CLEAR/ENC_CLEAR dispatch applies the matching arlo_odom clear
- * (protocol §4.1(1)) before handing the command to the dispatcher.
+ * the odometry integrator state, but applies no clear effect itself:
+ * the ODOM_CLEAR/ENC_CLEAR commands fall through to the dispatcher, which
+ * owns the §4.1(1) effect and applies it only after the §5.2 mode gate
+ * accepts the command (a rejected clear must leave all state untouched).
  */
 #include "session.h"
 
 #include <string.h>
 
 #include "caltab.h"
-#include "odom.h"
 
 /* Reply buffer size: exact worst-case wire frame for the frozen §1 bound —
  * COBS(n) ≤ n + ceil(n/254) = 161 for n ≤ 160, plus the 0x00 delimiter
@@ -331,21 +331,13 @@ arlo_session_result_t arlo_session_handle_from(arlo_session_t *s, uint32_t clien
                 return ARLO_SESSION_HANDLED;
             }
         }
-        if (msg_id == ARLO_MSG_ODOM_CLEAR || msg_id == ARLO_MSG_ENC_CLEAR) {
-            /* §4.1(1): the session owns the odom integrator state
-             * and applies the clear effect here — ODOM_CLEAR zeroes the
-             * pose (x, y, theta, v, w) and leaves the counters, ENC_CLEAR
-             * zeroes the counters and leaves the pose; the two are
-             * independent. Reached only for the controlling client in READY
-             * (the §2/C7/NACK gates above already rejected everything
-             * else); the command still falls through to the pending slot
-             * and the dispatcher's ACK + §5.2 mode gate unchanged. */
-            if (msg_id == ARLO_MSG_ODOM_CLEAR) {
-                arlo_odom_clear_pose(&s->odom);
-            } else {
-                arlo_odom_clear_counters(&s->odom);
-            }
-        }
+        /* ODOM_CLEAR / ENC_CLEAR (0x14/0x15): no effect here. The session
+         * owns the odom integrator state but the dispatcher owns the
+         * §4.1(1) clear effect: it applies it only after the §5.2 mode
+         * gate (modectl) ACCEPTS the command, so a clear NACK'd in IDLE
+         * (WRONG_MODE) leaves pose, counters, and every encoder baseline
+         * untouched. The command falls through to the pending slot below
+         * and the dispatcher's ACK + §5.2 mode gate unchanged. */
         if (arlo_session_ack_scope(msg_id) == ARLO_ACK_SCOPE_ACKED) {
             /* §3.1/§3.4: an ACKed-class command handed to the
              * dispatcher occupies the single pending slot — the dispatcher

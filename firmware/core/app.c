@@ -624,6 +624,37 @@ static void framing_frame_sink(void *user, const arlo_frame_t *frame) {
             if (arlo_cmd_vel_decode(frame->body, frame->body_len, &cv) == ARLO_OK) {
                 arlo_pid_set_target(&app->pid, cv.v_m_s, cv.w_rad_s);
             }
+        } else if (mr == ARLO_MODECTL_ACCEPTED &&
+                   (frame->msg_id == ARLO_MSG_ODOM_CLEAR || frame->msg_id == ARLO_MSG_ENC_CLEAR)) {
+            /* §4.1(1) clear effects, applied only after the §5.2 mode
+             * gate ACCEPTED the command (the ACK is already on the wire —
+             * modectl emits it before returning, the same ACK-before-act
+             * pattern as ESTOP above). A clear NACK'd in IDLE never gets
+             * here, so a rejected command leaves every observable
+             * untouched. The two clears are independent:
+             * ODOM_CLEAR zeroes the pose (x, y, theta, v, w) and keeps all
+             * counters; ENC_CLEAR is one atomic reset of the whole encoder
+             * chain — physical port counts, the loop's last-read mirror
+             * and wrap-safe baselines, the virtual counts and their
+             * fractional accumulators, and the odometer's dN baseline —
+             * so the next tick's delta restarts at zero instead of
+             * injecting a fake step from the stale baseline; the pose is
+             * preserved. */
+            if (frame->msg_id == ARLO_MSG_ODOM_CLEAR) {
+                arlo_odom_clear_pose(&app->session.odom);
+            } else {
+                encoder_clear(ENCODER_LEFT);
+                encoder_clear(ENCODER_RIGHT);
+                app->enc_l = 0;
+                app->enc_r = 0;
+                app->prev_enc_l = 0;
+                app->prev_enc_r = 0;
+                app->virt_enc_l = 0;
+                app->virt_enc_r = 0;
+                app->odom_acc_l = 0.0f;
+                app->odom_acc_r = 0.0f;
+                arlo_odom_clear_counters(&app->session.odom);
+            }
         }
     }
 }

@@ -1343,6 +1343,253 @@ static void test_cfg_set_kin_out_of_bounds_rejected(void) {
     TEST_ASSERT_FLOAT_WITHIN(1e-6f, 2000.0f, last_cfg_snapshot_value());
 }
 
+/* ---- ENC_CLEAR / ODOM_CLEAR dispatch (arlobot-thlj.6) --------------------
+ * The clear effects live in the dispatcher and run only after the §5.2 mode
+ * gate ACCEPTS the command: an accepted ENC_CLEAR atomically resets the
+ * physical port counts, the loop's baselines, and the odometer's dN
+ * counters while preserving the pose (no fake step on the next tick); an
+ * accepted ODOM_CLEAR zeroes the pose and keeps every counter; a clear
+ * sent in IDLE is NACK'd WRONG_MODE and leaves every observable
+ * untouched. */
+
+/* Every clear-relevant observable, for the "rejected command changed
+ * nothing" assertions. */
+typedef struct {
+    int32_t enc_l; /* physical port counts */
+    int32_t enc_r;
+    int32_t mirror_l; /* app last-read mirror */
+    int32_t mirror_r;
+    int32_t prev_l; /* wrap-safe delta baselines */
+    int32_t prev_r;
+    int32_t virt_l; /* virtual counts fed to the odometer */
+    int32_t virt_r;
+    float acc_l; /* fractional count accumulators */
+    float acc_r;
+    int32_t odom_l; /* odometer dN baselines */
+    int32_t odom_r;
+    float x;
+    float y;
+    float theta;
+    float v;
+    float w;
+    int enc_clears; /* encoder_clear port calls */
+} clear_state_t;
+
+static clear_state_t snapshot_clear_state(void) {
+    clear_state_t s;
+    s.enc_l = encoder_get_counts(ENCODER_LEFT);
+    s.enc_r = encoder_get_counts(ENCODER_RIGHT);
+    s.mirror_l = app.enc_l;
+    s.mirror_r = app.enc_r;
+    s.prev_l = app.prev_enc_l;
+    s.prev_r = app.prev_enc_r;
+    s.virt_l = app.virt_enc_l;
+    s.virt_r = app.virt_enc_r;
+    s.acc_l = app.odom_acc_l;
+    s.acc_r = app.odom_acc_r;
+    s.odom_l = app.session.odom.enc_l;
+    s.odom_r = app.session.odom.enc_r;
+    s.x = app.session.odom.x;
+    s.y = app.session.odom.y;
+    s.theta = app.session.odom.theta;
+    s.v = app.session.odom.v;
+    s.w = app.session.odom.w;
+    s.enc_clears = g_enc_clears;
+    return s;
+}
+
+static void assert_clear_state_equal(const clear_state_t *a, const char *msg) {
+    clear_state_t b = snapshot_clear_state();
+    TEST_ASSERT_EQUAL_INT32_MESSAGE(a->enc_l, b.enc_l, msg);
+    TEST_ASSERT_EQUAL_INT32_MESSAGE(a->enc_r, b.enc_r, msg);
+    TEST_ASSERT_EQUAL_INT32_MESSAGE(a->mirror_l, b.mirror_l, msg);
+    TEST_ASSERT_EQUAL_INT32_MESSAGE(a->mirror_r, b.mirror_r, msg);
+    TEST_ASSERT_EQUAL_INT32_MESSAGE(a->prev_l, b.prev_l, msg);
+    TEST_ASSERT_EQUAL_INT32_MESSAGE(a->prev_r, b.prev_r, msg);
+    TEST_ASSERT_EQUAL_INT32_MESSAGE(a->virt_l, b.virt_l, msg);
+    TEST_ASSERT_EQUAL_INT32_MESSAGE(a->virt_r, b.virt_r, msg);
+    TEST_ASSERT_EQUAL_FLOAT_MESSAGE(a->acc_l, b.acc_l, msg);
+    TEST_ASSERT_EQUAL_FLOAT_MESSAGE(a->acc_r, b.acc_r, msg);
+    TEST_ASSERT_EQUAL_INT32_MESSAGE(a->odom_l, b.odom_l, msg);
+    TEST_ASSERT_EQUAL_INT32_MESSAGE(a->odom_r, b.odom_r, msg);
+    TEST_ASSERT_EQUAL_FLOAT_MESSAGE(a->x, b.x, msg);
+    TEST_ASSERT_EQUAL_FLOAT_MESSAGE(a->y, b.y, msg);
+    TEST_ASSERT_EQUAL_FLOAT_MESSAGE(a->theta, b.theta, msg);
+    TEST_ASSERT_EQUAL_FLOAT_MESSAGE(a->v, b.v, msg);
+    TEST_ASSERT_EQUAL_FLOAT_MESSAGE(a->w, b.w, msg);
+    TEST_ASSERT_EQUAL_INT_MESSAGE(a->enc_clears, b.enc_clears, msg);
+}
+
+/* HELLO + PID mode + ODOM telemetry on: the §5.2 gate accepts the clears
+ * and ticks report v/w. Returns nothing; fails on any bad reply. */
+static void enter_pid_with_odom(void) {
+    arlo_set_mode_fields_t mode = {ARLO_MODE_PID};
+    uint8_t body[ARLO_SET_MODE_BODY_BYTES];
+    size_t n = 0;
+    send_hello();
+    step();
+    TEST_ASSERT_EQUAL_INT(ARLO_OK, arlo_set_mode_encode(&mode, body, sizeof body, &n));
+    send_msg(ARLO_MSG_SET_MODE, body, n);
+    send_cfg_set(ARLO_CFG_TELEM_ODOM_HZ, 100.0f);
+    step();
+    TEST_ASSERT_EQUAL_UINT(ARLO_MODE_PID, app.modectl.mode);
+    g_out_len = 0;
+}
+
+/* Accepted ENC_CLEAR at nonzero counts: physical counts, the loop's
+ * mirror/baselines, the virtual counts + fractions, and the odometer's dN
+ * baselines all zero together, the pose is preserved, and the next tick
+ * integrates a normal step (identical to the pre-clear step size) instead
+ * of a fake jump from the stale baseline. */
+static void test_enc_clear_accepted_resets_baselines_keeps_pose(void) {
+    float v, w;
+    enter_pid_with_odom();
+
+    /* Drive ten +20-count ticks: nonzero physical counts, virtual counts,
+     * dN baselines, and a forward pose. */
+    float x_prev = app.session.odom.x;
+    for (int i = 0; i < 10; i++) {
+        x_prev = app.session.odom.x;
+        tick_with_counts(20, 20, &v, &w);
+    }
+    TEST_ASSERT_EQUAL_INT32(200, g_enc_l);
+    TEST_ASSERT_EQUAL_INT32(200, app.virt_enc_l);
+    TEST_ASSERT_TRUE(app.session.odom.x > 0.0f);
+    const float normal_dx = app.session.odom.x - x_prev; /* one clean tick */
+    const float x_before = app.session.odom.x;
+    const float y_before = app.session.odom.y;
+    const float theta_before = app.session.odom.theta;
+
+    g_out_len = 0;
+    send_msg(ARLO_MSG_ENC_CLEAR, NULL, 0);
+    step();
+    TEST_ASSERT_EQUAL_UINT(1U, count_reply(ARLO_MSG_ACK));
+    TEST_ASSERT_EQUAL_UINT(0U, count_reply(ARLO_MSG_NACK));
+
+    /* One atomic reset: port counts, mirror, baselines, virtual counts,
+     * fractions, and the odometer's dN baselines are all zero. */
+    TEST_ASSERT_EQUAL_INT32(0, g_enc_l);
+    TEST_ASSERT_EQUAL_INT32(0, g_enc_r);
+    TEST_ASSERT_EQUAL_INT32(0, app.enc_l);
+    TEST_ASSERT_EQUAL_INT32(0, app.enc_r);
+    TEST_ASSERT_EQUAL_INT32(0, app.prev_enc_l);
+    TEST_ASSERT_EQUAL_INT32(0, app.prev_enc_r);
+    TEST_ASSERT_EQUAL_INT32(0, app.virt_enc_l);
+    TEST_ASSERT_EQUAL_INT32(0, app.virt_enc_r);
+    TEST_ASSERT_EQUAL_FLOAT(0.0f, app.odom_acc_l);
+    TEST_ASSERT_EQUAL_FLOAT(0.0f, app.odom_acc_r);
+    TEST_ASSERT_EQUAL_INT32(0, app.session.odom.enc_l);
+    TEST_ASSERT_EQUAL_INT32(0, app.session.odom.enc_r);
+    /* Pose preserved. */
+    TEST_ASSERT_EQUAL_FLOAT(x_before, app.session.odom.x);
+    TEST_ASSERT_EQUAL_FLOAT(y_before, app.session.odom.y);
+    TEST_ASSERT_EQUAL_FLOAT(theta_before, app.session.odom.theta);
+
+    /* The next tick restarts the baseline at zero: a +20-count tick
+     * measures the same v as before the clear and advances x by exactly
+     * the normal step (no artificial odometry jump). */
+    tick_with_counts(20, 20, &v, &w);
+    TEST_ASSERT_FLOAT_WITHIN(1e-4f, 0.2199f, v); /* 0.035 * 2π * 1000/1000 */
+    TEST_ASSERT_FLOAT_WITHIN(1e-6f, normal_dx, app.session.odom.x - x_before);
+}
+
+/* Accepted ODOM_CLEAR at nonzero counts: pose (x, y, theta, v, w) zeroes,
+ * every counter/baseline is untouched, and the next tick integrates
+ * normally from the fresh origin. */
+static void test_odom_clear_accepted_zeroes_pose_keeps_counters(void) {
+    float v, w;
+    enter_pid_with_odom();
+
+    float x_prev = app.session.odom.x;
+    for (int i = 0; i < 10; i++) {
+        x_prev = app.session.odom.x;
+        tick_with_counts(20, 20, &v, &w);
+    }
+    TEST_ASSERT_TRUE(app.session.odom.x > 0.0f);
+    const float normal_dx = app.session.odom.x - x_prev;
+    const clear_state_t before = snapshot_clear_state();
+
+    g_out_len = 0;
+    send_msg(ARLO_MSG_ODOM_CLEAR, NULL, 0);
+    step();
+    TEST_ASSERT_EQUAL_UINT(1U, count_reply(ARLO_MSG_ACK));
+    TEST_ASSERT_EQUAL_UINT(0U, count_reply(ARLO_MSG_NACK));
+
+    /* Pose zeroed... */
+    TEST_ASSERT_EQUAL_FLOAT(0.0f, app.session.odom.x);
+    TEST_ASSERT_EQUAL_FLOAT(0.0f, app.session.odom.y);
+    TEST_ASSERT_EQUAL_FLOAT(0.0f, app.session.odom.theta);
+    TEST_ASSERT_EQUAL_FLOAT(0.0f, app.session.odom.v);
+    TEST_ASSERT_EQUAL_FLOAT(0.0f, app.session.odom.w);
+    /* ...counters kept: everything except the pose is untouched. */
+    TEST_ASSERT_EQUAL_INT32(before.enc_l, encoder_get_counts(ENCODER_LEFT));
+    TEST_ASSERT_EQUAL_INT32(before.enc_r, encoder_get_counts(ENCODER_RIGHT));
+    TEST_ASSERT_EQUAL_INT32(before.mirror_l, app.enc_l);
+    TEST_ASSERT_EQUAL_INT32(before.mirror_r, app.enc_r);
+    TEST_ASSERT_EQUAL_INT32(before.prev_l, app.prev_enc_l);
+    TEST_ASSERT_EQUAL_INT32(before.prev_r, app.prev_enc_r);
+    TEST_ASSERT_EQUAL_INT32(before.virt_l, app.virt_enc_l);
+    TEST_ASSERT_EQUAL_INT32(before.virt_r, app.virt_enc_r);
+    TEST_ASSERT_EQUAL_FLOAT(before.acc_l, app.odom_acc_l);
+    TEST_ASSERT_EQUAL_FLOAT(before.acc_r, app.odom_acc_r);
+    TEST_ASSERT_EQUAL_INT32(before.odom_l, app.session.odom.enc_l);
+    TEST_ASSERT_EQUAL_INT32(before.odom_r, app.session.odom.enc_r);
+    TEST_ASSERT_EQUAL_INT(before.enc_clears, g_enc_clears);
+
+    /* Next tick: normal step from the new origin (the odometer keeps
+     * integrating from the preserved counters, no jump). */
+    tick_with_counts(20, 20, &v, &w);
+    TEST_ASSERT_FLOAT_WITHIN(1e-4f, 0.2199f, v);
+    TEST_ASSERT_FLOAT_WITHIN(1e-6f, normal_dx, app.session.odom.x);
+}
+
+/* Both clears in IDLE (session READY): the §5.2 gate NACKs WRONG_MODE and
+ * every observable — physical counts, virtual counts, baselines, pose,
+ * counters — is unchanged, and the following tick is a normal one. */
+static void test_clears_in_idle_rejected_leave_state_unchanged(void) {
+    float v, w;
+    arlo_nack_fields_t nack;
+
+    send_hello();
+    step();
+    send_cfg_set(ARLO_CFG_TELEM_ODOM_HZ, 100.0f);
+    step();
+    TEST_ASSERT_EQUAL_UINT(ARLO_MODE_IDLE, app.modectl.mode);
+    g_out_len = 0;
+
+    for (int i = 0; i < 10; i++) {
+        tick_with_counts(20, 20, &v, &w);
+    }
+    TEST_ASSERT_TRUE(app.session.odom.x > 0.0f);
+    const clear_state_t before = snapshot_clear_state();
+
+    g_out_len = 0;
+    send_msg(ARLO_MSG_ENC_CLEAR, NULL, 0);
+    step();
+    TEST_ASSERT_EQUAL_UINT(1U, g_nreplies);
+    TEST_ASSERT_EQUAL_UINT(ARLO_MSG_NACK, g_replies[0].id);
+    TEST_ASSERT_EQUAL_INT(ARLO_OK, arlo_nack_decode(g_replies[0].body, g_replies[0].blen, &nack));
+    TEST_ASSERT_EQUAL_UINT(ARLO_MSG_ENC_CLEAR, nack.ref_id);
+    TEST_ASSERT_EQUAL_UINT(ARLO_NACK_WRONG_MODE, nack.err_code);
+    assert_clear_state_equal(&before, "ENC_CLEAR in IDLE must not change state");
+
+    g_out_len = 0;
+    send_msg(ARLO_MSG_ODOM_CLEAR, NULL, 0);
+    step();
+    TEST_ASSERT_EQUAL_UINT(1U, g_nreplies);
+    TEST_ASSERT_EQUAL_UINT(ARLO_MSG_NACK, g_replies[0].id);
+    TEST_ASSERT_EQUAL_INT(ARLO_OK, arlo_nack_decode(g_replies[0].body, g_replies[0].blen, &nack));
+    TEST_ASSERT_EQUAL_UINT(ARLO_MSG_ODOM_CLEAR, nack.ref_id);
+    TEST_ASSERT_EQUAL_UINT(ARLO_NACK_WRONG_MODE, nack.err_code);
+    assert_clear_state_equal(&before, "ODOM_CLEAR in IDLE must not change state");
+
+    /* The next tick is a normal one: the preserved baselines produce the
+     * same step as before (no artificial jump from a half-applied clear). */
+    tick_with_counts(20, 20, &v, &w);
+    TEST_ASSERT_FLOAT_WITHIN(1e-4f, 0.2199f, v);
+    TEST_ASSERT_FLOAT_WITHIN(1e-6f, 0.2199f * 0.02f, app.session.odom.x - before.x);
+}
+
 int main(void) {
     UNITY_BEGIN();
     RUN_TEST(test_reply_capture_capacity);
@@ -1372,5 +1619,8 @@ int main(void) {
     RUN_TEST(test_cfg_set_kin_live_applies_to_odometry);
     RUN_TEST(test_cfg_clear_and_load_restore_live_values);
     RUN_TEST(test_cfg_set_kin_out_of_bounds_rejected);
+    RUN_TEST(test_enc_clear_accepted_resets_baselines_keeps_pose);
+    RUN_TEST(test_odom_clear_accepted_zeroes_pose_keeps_counters);
+    RUN_TEST(test_clears_in_idle_rejected_leave_state_unchanged);
     return UNITY_END();
 }
