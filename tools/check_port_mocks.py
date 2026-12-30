@@ -61,7 +61,12 @@ EXPECTED_APIS: dict[str, set[str]] = {
         "fault_marker_take",
         "fault_lvd_event",
     },
-    "nvm.h": {"nvm_read", "nvm_write_rows", "nvm_erase_rows"},
+    "nvm.h": {
+        "nvm_read",
+        "nvm_write_rows",
+        "nvm_erase_rows",
+        "nvm_wdt_feed",
+    },
 }
 
 # CMock's generator requires this Unity helper (pruned from the vendored
