@@ -39,13 +39,16 @@ static int g_nvm_fail_write;
 static int g_nvm_fail_erase;
 static int g_wdt_feeds;
 
-/* Ordered actuator/erase event log: every motor-port write and every
- * erase-row call appends an entry, so a test can pin the physical output
- * state AT the first erase row — the last-value fakes alone cannot see
- * ordering across the two seams. kind: 'L'/'R' = pwm write (value is the
- * center offset), 'K' = relay write, 'E' = erase-row call, 'W' = row-write
- * call (the blocking-commit rows, for the mid-commit LVD ordering). */
-#define EVT_CAP 512U
+/* Ordered actuator/erase/frame event log: every motor-port write, every
+ * erase-row call, and every emitted wire frame appends an entry, so a
+ * test can pin the physical output state AT the first erase row — the
+ * last-value fakes alone cannot see ordering across the two seams — and
+ * pin ACK-before-act ordering between a reply and the safe write that
+ * follows it. kind: 'L'/'R' = pwm write (value is the center offset),
+ * 'K' = relay write, 'E' = erase-row call, 'W' = row-write call (the
+ * blocking-commit rows, for the mid-commit LVD ordering), 'T' = emitted
+ * frame (value is the frame's msg id). */
+#define EVT_CAP 1024U
 static struct {
     char kind;
     int value;
@@ -169,6 +172,15 @@ uint16_t link_read(uint8_t *buf, uint16_t cap) {
 }
 
 bool link_write_all(const uint8_t *data, uint16_t len) {
+    /* Record the emit on the shared event timeline (value = msg id) so a
+     * test can pin frame-vs-motor-write ordering (ACK-before-act). */
+    uint8_t id = 0U;
+    uint8_t seq = 0U;
+    uint8_t body[64];
+    size_t blen = 0U;
+    if (arlo_frame_decode(data, len, &id, &seq, body, sizeof body, &blen) == ARLO_OK) {
+        evt_push('T', (int)id);
+    }
     if (g_link_fail) {
         return false;
     }
@@ -248,6 +260,17 @@ static bool collect_replies(void) {
 
 static void parse_replies(void) {
     TEST_ASSERT_TRUE_MESSAGE(collect_replies(), "reply capture exceeds MAX_REPLIES");
+}
+
+/* Number of captured replies with msg id `id`. */
+static int count_reply(uint8_t id) {
+    int n = 0;
+    for (size_t i = 0; i < g_nreplies; i++) {
+        if (g_replies[i].id == id) {
+            n++;
+        }
+    }
+    return n;
 }
 
 static int step(void) {
@@ -589,6 +612,26 @@ static int idx_last_evt_before(char kind, int limit) {
     return -1;
 }
 
+/* Index of the first event of `kind` carrying `value`, or -1 when none. */
+static int idx_first_evt(char kind, int value) {
+    for (size_t i = 0; i < g_nevt; i++) {
+        if (g_evt[i].kind == kind && g_evt[i].value == value) {
+            return (int)i;
+        }
+    }
+    return -1;
+}
+
+/* Index of the last event of `kind` carrying `value`, or -1 when none. */
+static int idx_last_evt(char kind, int value) {
+    for (int i = (int)g_nevt - 1; i >= 0; i--) {
+        if (g_evt[i].kind == kind && g_evt[i].value == value) {
+            return i;
+        }
+    }
+    return -1;
+}
+
 /* Drive the loop into RAW with the relay energized and an off-center PWM
  * actually applied to the ports. Entry arms the 500 ms settle hold, so
  * the RAW request only lands once the window elapses; the PINGs feed the
@@ -810,6 +853,199 @@ static void test_no_lvd_event_never_writes_safe_outputs(void) {
                              "safe write appeared between commit rows without LVD");
 }
 
+/* ---- ESTOP / runtime-fault safe outputs (arlobot-thlj.4) ------------------
+ * The required maximum shutdown latency, pinned at the motor-port seam:
+ *  - ESTOP: safe physical outputs (centered PWM, relay off) land in the
+ *    SAME step that consumes the frame — zero extra control ticks — even
+ *    while the inbound queue is busy, and only after the ACK (the
+ *    documented ACK-before-act ordering, protocol §3).
+ *  - runtime fault: the tick in which the fault latches ends with safe
+ *    physical outputs (the latched-fault → force-IDLE mirror runs
+ *    before the tick's PWM write-out), including with a busy drain.
+ * The WDT feed cadence (one feed per control tick) is unchanged. */
+
+/* ESTOP while driving in RAW, clock frozen: no control tick can run in
+ * the consuming step, so the safe writes on the ports can only come from
+ * the synchronous push in the frame sink. */
+static void test_estop_pushes_safe_outputs_in_the_consuming_step(void) {
+    send_hello();
+    step();
+    enter_raw_with_motion();
+
+    g_nevt = 0;
+    g_out_len = 0;
+    int feeds_before = g_wdt_feeds;
+    uint32_t uptime_before = app.uptime_ms;
+    send_msg(ARLO_MSG_ESTOP, NULL, 0);
+    step(); /* clock does not advance: link drain only */
+
+    /* Exactly the ACK came back, and it was the FIRST emitted frame:
+     * the act (safe write) follows the ACK, never precedes it. */
+    TEST_ASSERT_EQUAL_UINT(1U, g_nreplies);
+    TEST_ASSERT_EQUAL_UINT(ARLO_MSG_ACK, g_replies[0].id);
+    TEST_ASSERT_EQUAL_CHAR_MESSAGE('T', g_evt[0].kind, "first event is not an emitted frame");
+    TEST_ASSERT_EQUAL_INT_MESSAGE(ARLO_MSG_ACK, g_evt[0].value,
+                                  "ESTOP ACK is not the first emitted frame");
+
+    /* The safe physical outputs landed in this same step... */
+    TEST_ASSERT_EQUAL_INT_MESSAGE(0, last_evt_before('L', (int)g_nevt),
+                                  "left PWM not centered on the ESTOP step");
+    TEST_ASSERT_EQUAL_INT_MESSAGE(0, last_evt_before('R', (int)g_nevt),
+                                  "right PWM not centered on the ESTOP step");
+    TEST_ASSERT_EQUAL_INT_MESSAGE(0, last_evt_before('K', (int)g_nevt),
+                                  "relay not off on the ESTOP step");
+    TEST_ASSERT_TRUE_MESSAGE(idx_last_evt_before('K', (int)g_nevt) > 0,
+                             "no relay write after the ESTOP ACK");
+
+    /* ...with no control tick: the safe write is the sink's, not the
+     * tick's, and the watchdog feed cadence is untouched. */
+    TEST_ASSERT_EQUAL_UINT(uptime_before, app.uptime_ms);
+    TEST_ASSERT_EQUAL_INT(feeds_before, g_wdt_feeds);
+
+    /* The latch took: FSM IDLE + estop_latched (re-entry blocked). */
+    TEST_ASSERT_EQUAL_UINT(ARLO_MODE_IDLE, app.modectl.mode);
+    TEST_ASSERT_EQUAL_UINT(1U, app.modectl.estop_latched);
+}
+
+/* Sustained incoming traffic around the ESTOP in one drain: the safe
+ * writes must still land between the ACK and the frames handled after
+ * the ESTOP — the drop is not deferred past the busy drain to the next
+ * tick — and the reply order (PONGs, ACK, PONGs) is unchanged. */
+static void test_estop_safe_outputs_hold_under_busy_inbound_queue(void) {
+    arlo_ping_fields_t ping = {9U};
+    uint8_t body[16];
+    size_t n = 0;
+
+    send_hello();
+    step();
+    enter_raw_with_motion();
+
+    g_nevt = 0;
+    g_out_len = 0;
+    for (int i = 0; i < 5; i++) { /* traffic before the ESTOP */
+        n = 0;
+        TEST_ASSERT_EQUAL_INT(ARLO_OK, arlo_ping_encode(&ping, body, sizeof body, &n));
+        send_msg(ARLO_MSG_PING, body, n);
+    }
+    send_msg(ARLO_MSG_ESTOP, NULL, 0);
+    for (int i = 0; i < 5; i++) { /* traffic keeps coming after it */
+        n = 0;
+        TEST_ASSERT_EQUAL_INT(ARLO_OK, arlo_ping_encode(&ping, body, sizeof body, &n));
+        send_msg(ARLO_MSG_PING, body, n);
+    }
+    step(); /* clock frozen: drain only, no tick */
+
+    /* Documented ACK ordering preserved: five PONGs, the ESTOP ACK, five
+     * PONGs — one reply per frame, in arrival order. */
+    TEST_ASSERT_EQUAL_UINT(11U, g_nreplies);
+    for (int i = 0; i < 5; i++) {
+        TEST_ASSERT_EQUAL_UINT(ARLO_MSG_PONG, g_replies[i].id);
+        TEST_ASSERT_EQUAL_UINT(ARLO_MSG_PONG, g_replies[6 + i].id);
+    }
+    TEST_ASSERT_EQUAL_UINT(ARLO_MSG_ACK, g_replies[5].id);
+
+    /* The safe writes sit after the ACK and before the last post-ESTOP
+     * PONG: the ports went safe inside the drain, not after it. */
+    int acki = idx_first_evt('T', ARLO_MSG_ACK);
+    int lastpong = idx_last_evt('T', ARLO_MSG_PONG);
+    int li = idx_last_evt_before('L', (int)g_nevt);
+    TEST_ASSERT_TRUE_MESSAGE(acki >= 0, "no ACK frame on the event timeline");
+    TEST_ASSERT_TRUE_MESSAGE(li > acki, "safe PWM write not after the ESTOP ACK");
+    TEST_ASSERT_EQUAL_INT(0, g_evt[li].value);
+    TEST_ASSERT_EQUAL_INT(0, last_evt_before('R', (int)g_nevt));
+    TEST_ASSERT_EQUAL_INT(0, last_evt_before('K', (int)g_nevt));
+    TEST_ASSERT_TRUE_MESSAGE(idx_last_evt_before('K', (int)g_nevt) < lastpong,
+                             "safe relay write deferred past the busy drain");
+    TEST_ASSERT_EQUAL_UINT(ARLO_MODE_IDLE, app.modectl.mode);
+}
+
+/* Runtime fault (loop_overrun: 5 consecutive missed ticks, safety-v0 §4):
+ * the latching tick itself must end with safe physical outputs, not stale
+ * motion that persists until the NEXT tick. */
+static void test_runtime_fault_latching_tick_writes_safe_outputs(void) {
+    send_hello();
+    step();
+    enter_raw_with_motion();
+
+    /* Starve the loop: 25 ms tick gaps build the missed-tick streak; the
+     * fault latches on the 5th consecutive missed tick. */
+    for (int i = 0; i < 4; i++) {
+        g_now += 25U;
+        step();
+    }
+    /* Still driving: no fault latched yet, the RAW pair is live. */
+    TEST_ASSERT_EQUAL_UINT(0U, app.safety.latched_mask);
+    TEST_ASSERT_EQUAL_INT(1, g_relay);
+    TEST_ASSERT_EQUAL_INT(120, g_pwm_l);
+
+    g_nevt = 0;
+    g_out_len = 0;
+    int feeds_before = g_wdt_feeds;
+    g_now += 25U;
+    step(); /* the latching tick */
+
+    TEST_ASSERT_NOT_EQUAL_MESSAGE(0U,
+                                  app.safety.latched_mask & ARLO_FAULT_BIT(ARLO_FAULT_LOOP_OVERRUN),
+                                  "loop_overrun did not latch");
+    TEST_ASSERT_EQUAL_UINT(1U, app.modectl.fw_fault);
+    TEST_ASSERT_EQUAL_UINT(ARLO_MODE_IDLE, app.modectl.mode);
+    /* The latching tick's final port state is safe (the mirror ran
+     * before the tick's write-out, so zeros were written this tick). */
+    TEST_ASSERT_EQUAL_INT_MESSAGE(0, last_evt_before('L', (int)g_nevt),
+                                  "left PWM still off-center on the latching tick");
+    TEST_ASSERT_EQUAL_INT_MESSAGE(0, last_evt_before('R', (int)g_nevt),
+                                  "right PWM still off-center on the latching tick");
+    TEST_ASSERT_EQUAL_INT_MESSAGE(0, last_evt_before('K', (int)g_nevt),
+                                  "relay still on after the latching tick");
+    /* The event-driven FAULT push went out in the same tick, and the
+     * watchdog feed is exactly the one feed this tick owes. */
+    TEST_ASSERT_EQUAL_INT_MESSAGE(1, count_reply(ARLO_MSG_FAULT),
+                                  "no FAULT push on the latch tick");
+    TEST_ASSERT_EQUAL_INT(feeds_before + 1, g_wdt_feeds);
+}
+
+/* Same latch with a busy inbound queue drained ahead of the tick in the
+ * latching step: every PONG comes back in order (liveness/ACK ordering
+ * unchanged) and the tick still ends with the ports safe. */
+static void test_runtime_fault_safe_outputs_with_busy_inbound_queue(void) {
+    arlo_ping_fields_t ping = {11U};
+    uint8_t body[16];
+    size_t n = 0;
+
+    send_hello();
+    step();
+    enter_raw_with_motion();
+    for (int i = 0; i < 4; i++) {
+        g_now += 25U;
+        step();
+    }
+    TEST_ASSERT_EQUAL_UINT(0U, app.safety.latched_mask);
+
+    g_nevt = 0;
+    g_out_len = 0;
+    for (int i = 0; i < 20; i++) { /* sustained traffic into the latch step */
+        n = 0;
+        TEST_ASSERT_EQUAL_INT(ARLO_OK, arlo_ping_encode(&ping, body, sizeof body, &n));
+        send_msg(ARLO_MSG_PING, body, n);
+    }
+    g_now += 25U;
+    step(); /* the drain runs first, then the latching tick */
+
+    TEST_ASSERT_NOT_EQUAL(0U, app.safety.latched_mask & ARLO_FAULT_BIT(ARLO_FAULT_LOOP_OVERRUN));
+    /* All 20 PONGs came back (the busy drain was not cut short), then the
+     * tick's FAULT push. */
+    TEST_ASSERT_EQUAL_INT(20, count_reply(ARLO_MSG_PONG));
+    TEST_ASSERT_EQUAL_INT(1, count_reply(ARLO_MSG_FAULT));
+    /* The last motor writes of the step are the safe set. */
+    TEST_ASSERT_EQUAL_INT_MESSAGE(0, last_evt_before('L', (int)g_nevt),
+                                  "left PWM still off-center on the latching tick");
+    TEST_ASSERT_EQUAL_INT_MESSAGE(0, last_evt_before('R', (int)g_nevt),
+                                  "right PWM still off-center on the latching tick");
+    TEST_ASSERT_EQUAL_INT_MESSAGE(0, last_evt_before('K', (int)g_nevt),
+                                  "relay still on after the latching tick");
+    TEST_ASSERT_EQUAL_UINT(ARLO_MODE_IDLE, app.modectl.mode);
+}
+
 /* With no link to report on, a fault boot latches silently (the report
  * belongs to the boot, but there is no wire): the S6 marker pattern. */
 static void test_boot_fault_without_link_is_silent(void) {
@@ -860,6 +1096,10 @@ int main(void) {
     RUN_TEST(test_lvd_mid_erase_writes_safe_outputs_between_rows);
     RUN_TEST(test_lvd_mid_commit_writes_safe_outputs_between_rows);
     RUN_TEST(test_no_lvd_event_never_writes_safe_outputs);
+    RUN_TEST(test_estop_pushes_safe_outputs_in_the_consuming_step);
+    RUN_TEST(test_estop_safe_outputs_hold_under_busy_inbound_queue);
+    RUN_TEST(test_runtime_fault_latching_tick_writes_safe_outputs);
+    RUN_TEST(test_runtime_fault_safe_outputs_with_busy_inbound_queue);
     RUN_TEST(test_boot_fault_without_link_is_silent);
     RUN_TEST(test_tx_error_is_sticky_and_consumed);
     RUN_TEST(test_timeout_clamp);
