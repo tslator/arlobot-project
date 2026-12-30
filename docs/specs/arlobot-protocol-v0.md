@@ -440,9 +440,18 @@ High nibble = class. `Dir`: H = host→MCU, M = MCU→host.
 | ID | Name | Body | Default rate | Cap |
 |---|---|---|---|---|
 | 0x20 | `STATUS` | §5.1 | 10 Hz | 50 Hz |
-| 0x21 | `ODOM` | `f32 x, y, theta, v, w; i32 enc_l, enc_r; u32 t_ms` | 50 Hz | 100 Hz |
-| 0x22 | `ENCODERS` | `i32 enc_l, enc_r, cps_l, cps_r; u32 t_ms` | off | 100 Hz |
-| 0x23 | `SAMPLE` | `u32 t_ms; i16 pwm_l_us, pwm_r_us, cps_l, cps_r, tgt_cps_l, tgt_cps_r` | off | 100 Hz |
+| 0x21 | `ODOM` | `f32 x, y, theta, v, w; i32 enc_l, enc_r; u32 t_ms` | 50 Hz | 50 Hz |
+| 0x22 | `ENCODERS` | `i32 enc_l, enc_r, cps_l, cps_r; u32 t_ms` | off | 50 Hz |
+| 0x23 | `SAMPLE` | `u32 t_ms; i16 pwm_l_us, pwm_r_us, cps_l, cps_r, tgt_cps_l, tgt_cps_r` | off | 50 Hz |
+
+**Emission-ceiling note (2026-12-30):** the 50 Hz control tick (20 ms) is
+the effective emission ceiling for every `telem.*` stream — the Cap column
+states that ceiling, not the config validation bound. Rates above it emit
+every tick; sub-tick rates average their configured rate (the MCU's rate
+accumulator carries its remainder across ticks). The `telem.*` keys still
+accept values up to their §7 ROM bounds (max 100 for `telem.odom_hz` /
+`telem.enc_hz` / `telem.sample_hz`), and `NACK(RATE_LIMIT)` fires only on
+a ROM-bound violation, not above 50 Hz.
 
 `SAMPLE` is the single high-rate stream used for both PID tuning and
 calibration capture (replaces the reference's debug-flag JSON lines / `atune.py`).
@@ -453,7 +462,9 @@ Rates are set via `CFG_SET` on `telem.*` keys; over-cap requests → `NACK(RATE_
 Worst-case traffic ≈ 10 kB/s (C9, 2026-12-20: recomputed with envelope +
 COBS + delimiter — STATUS 50 Hz × 35 B + ODOM/ENCODERS/SAMPLE 100 Hz ×
 (38 + 26 + 22) B ≈ 10.3 kB/s; the earlier ~9 kB/s omitted framing overhead) —
-trivial for CDC; caps exist to bound MCU work.
+trivial for CDC; caps exist to bound MCU work. (2026-12-30: at the 50 Hz
+emission ceiling above the worst case is ≈ 6 kB/s; the C9 figure is kept
+as the historical computation at the old caps.)
 
 ### 4.1 Odometry model (frozen — amendment v0.5, 2026-12-20)
 
@@ -596,6 +607,14 @@ u16 resync_count    decoder resync events since boot
 ```
 Total body: 29 bytes.
 
+**STATUS resync fields note (2026-12-30):** `resynced` (bit8) means *at
+least one decoder resync (§1.3) happened since the previous STATUS frame*:
+the MCU sets it when `resync_count` has incremented since the last STATUS
+emission and clears it by reporting it in that frame (so a host sees the
+flag for exactly one frame per resync burst). `resync_count` is the u16
+view of the MCU's u32 since-boot counter — past 65535 it wraps modulo
+2^16, an accepted truncation for a diagnostic counter.
+
 ### 5.2 Mode state machine
 
 ```
@@ -724,9 +743,9 @@ whole config blob to NVRAM.
 | 0x0400 | `tmo.cmd_s` | 2.0 | PID-mode command timeout, s |
 | 0x0401 | `tmo.raw_watchdog_ms` | 200 | RAW watchdog, ms; ROM bounds [50, 500] per safety-v0 §7 (C5, 2026-12-20) |
 | 0x0500 | `telem.status_hz` | 10 | 0 = off, cap 50; bridge forces ≥ 4 during an active session (B6, §3.2) |
-| 0x0501 | `telem.odom_hz` | 50 | 0 = off, cap 100 |
-| 0x0502 | `telem.enc_hz` | 0 | 0 = off, cap 100 |
-| 0x0503 | `telem.sample_hz` | 0 | 0 = off, cap 100 |
+| 0x0501 | `telem.odom_hz` | 50 | 0 = off; effective emission ceiling 50 Hz (§4 note, 2026-12-30), ROM bound max 100 |
+| 0x0502 | `telem.enc_hz` | 0 | 0 = off; effective emission ceiling 50 Hz (§4 note, 2026-12-30), ROM bound max 100 |
+| 0x0503 | `telem.sample_hz` | 0 | 0 = off; effective emission ceiling 50 Hz (§4 note, 2026-12-30), ROM bound max 100 |
 
 **Default provenance (A3, 2026-12-20):** the eight previously-unpinned defaults are
 pinned from the reference firmware (`arlobot_freesoc`, read-only). PID gains are

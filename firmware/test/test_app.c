@@ -1962,6 +1962,194 @@ static void test_caltab_write_clear_and_reboot_reload(void) {
     TEST_ASSERT_TRUE_MESSAGE(g_pwm_l > 0 && g_pwm_l < 100, "persisted table reloads at boot");
 }
 
+/* ---- telemetry scheduling + STATUS diagnostics (arlobot-thlj.12) -------- */
+
+/* Advance exactly one 20 ms control tick and return how many frames with
+ * the given msg id the tick emitted (the reply capture is reset first so
+ * each tick's count stands alone). */
+static int tick_count_id(uint8_t id) {
+    g_out_len = 0U;
+    g_now += 20U;
+    step();
+    return count_reply(id);
+}
+
+/* Advance one tick and capture both stream counts (a tick may emit on
+ * two streams; tick_count_id would attribute them to separate ticks). */
+static void tick_count_two(int *odom_out, int *status_out) {
+    g_out_len = 0U;
+    g_now += 20U;
+    step();
+    *odom_out = count_reply(ARLO_MSG_ODOM);
+    *status_out = count_reply(ARLO_MSG_STATUS);
+}
+
+/* HELLO to reach READY, then pin telem.status_hz / telem.odom_hz. The
+ * CFG_SET steps do not advance the clock, so the tick loop that follows
+ * starts with a deterministic accumulator state. */
+static void ready_with_telem(float status_hz, float odom_hz) {
+    send_hello();
+    step();
+    send_cfg_set(ARLO_CFG_TELEM_STATUS_HZ, status_hz);
+    step();
+    send_cfg_set(ARLO_CFG_TELEM_ODOM_HZ, odom_hz);
+    step();
+}
+
+/* Stage a well-formed PING frame whose payload is then corrupted, so the
+ * reader's CRC check fails at the delimiter: exactly one §1.3 resync. */
+static void send_corrupt_frame(void) {
+    arlo_ping_fields_t p = {1234U};
+    uint8_t body[ARLO_PING_BODY_BYTES];
+    uint8_t frame[ARLO_FRAME_MAX_PAYLOAD_BYTES + 3U];
+    size_t n = 0;
+    size_t fn = 0;
+    TEST_ASSERT_EQUAL_INT(ARLO_OK, arlo_ping_encode(&p, body, sizeof body, &n));
+    TEST_ASSERT_EQUAL_INT(
+        ARLO_OK, arlo_frame_encode(frame, sizeof frame, &fn, ARLO_MSG_PING, ++g_seq, body, n));
+    frame[2] ^= 0xA5U; /* corrupt inside the COBS payload: CRC fails */
+    TEST_ASSERT_TRUE(g_in_len + fn <= FAKE_CAP);
+    memcpy(&g_in[g_in_len], frame, fn);
+    g_in_len += fn;
+}
+
+/* Decode the last captured STATUS frame; fails the test if none. */
+static arlo_status_fields_t last_status(void) {
+    arlo_status_fields_t st;
+    memset(&st, 0, sizeof st);
+    for (size_t i = g_nreplies; i-- > 0U;) {
+        if (g_replies[i].id == ARLO_MSG_STATUS) {
+            TEST_ASSERT_EQUAL_INT(ARLO_OK,
+                                  arlo_status_decode(g_replies[i].body, g_replies[i].blen, &st));
+            return st;
+        }
+    }
+    TEST_FAIL_MESSAGE("no STATUS reply captured");
+    return st;
+}
+
+/* (a) Non-divisor rate: 30 Hz on the 50 Hz tick must average 30 Hz.
+ * The remainder carry produces a repeating 2,2,1-tick emit pattern
+ * (ticks 2,4,5 of every 5-tick group): 30 frames per 50 ticks. The
+ * pre-fix accumulator (zeroed on emit) emitted every 2nd tick = 25. */
+static void test_telem_nondivisor_rate_average(void) {
+    static const int expected[5] = {0, 1, 0, 1, 1};
+    ready_with_telem(0.0f, 30.0f);
+    int total = 0;
+    for (int group = 0; group < 10; group++) {
+        for (int t = 0; t < 5; t++) {
+            int n = tick_count_id(ARLO_MSG_ODOM);
+            TEST_ASSERT_EQUAL_INT_MESSAGE(expected[t], n, "30 Hz per-tick pattern 0,1,0,1,1");
+            total += n;
+        }
+    }
+    TEST_ASSERT_EQUAL_INT(30, total);
+}
+
+/* (b) Rate 0 disables its stream (READY session, no frames at all). */
+static void test_telem_zero_rate_off(void) {
+    ready_with_telem(0.0f, 0.0f);
+    for (int t = 0; t < 50; t++) {
+        int odom = 0, status = 0;
+        tick_count_two(&odom, &status);
+        TEST_ASSERT_EQUAL_INT(0, odom);
+        TEST_ASSERT_EQUAL_INT(0, status);
+    }
+}
+
+/* (b) ROM defaults (fresh boot: no CFG_SET): telem.status_hz = 10,
+ * telem.odom_hz = 50 — ODOM every tick (the tick ceiling), STATUS every
+ * 5th tick. */
+static void test_telem_rom_default_rates(void) {
+    send_hello();
+    step();
+    for (int t = 1; t <= 50; t++) {
+        int odom = 0, status = 0;
+        tick_count_two(&odom, &status);
+        TEST_ASSERT_EQUAL_INT_MESSAGE(1, odom, "default 50 Hz ODOM emits every tick");
+        TEST_ASSERT_EQUAL_INT_MESSAGE((t % 5 == 0) ? 1 : 0, status,
+                                      "default 10 Hz STATUS emits every 5th tick");
+    }
+}
+
+/* (c) Achievable maximum: 50 Hz (the tick) emits every tick, and an
+ * above-tick rate (100, inside the ROM bound) also emits every tick —
+ * the documented emission ceiling (spec §4 note, 2026-12-30). */
+static void test_telem_tick_ceiling_rates(void) {
+    ready_with_telem(0.0f, 50.0f);
+    for (int t = 0; t < 20; t++) {
+        TEST_ASSERT_EQUAL_INT(1, tick_count_id(ARLO_MSG_ODOM));
+    }
+    send_cfg_set(ARLO_CFG_TELEM_ODOM_HZ, 100.0f);
+    step();
+    for (int t = 0; t < 20; t++) {
+        TEST_ASSERT_EQUAL_INT(1, tick_count_id(ARLO_MSG_ODOM));
+    }
+}
+
+/* (d) STATUS cadence follows telem.status_hz: 0 suppresses the stream,
+ * 4 Hz emits the 4-per-50-tick pattern (ticks 13,25,38,50), and the
+ * 10 Hz default streams every 5th tick (the bridge B6 floor of 4 Hz
+ * keeps healthy sessions flowing). */
+static void test_status_cadence_follows_config(void) {
+    ready_with_telem(0.0f, 0.0f);
+    for (int t = 0; t < 50; t++) {
+        TEST_ASSERT_EQUAL_INT(0, tick_count_id(ARLO_MSG_STATUS));
+    }
+
+    ready_with_telem(4.0f, 0.0f);
+    int total = 0;
+    for (int t = 1; t <= 50; t++) {
+        int n = tick_count_id(ARLO_MSG_STATUS);
+        int expected = (t == 13 || t == 25 || t == 38 || t == 50) ? 1 : 0;
+        TEST_ASSERT_EQUAL_INT_MESSAGE(expected, n, "4 Hz STATUS pattern 13,25,38,50");
+        total += n;
+    }
+    TEST_ASSERT_EQUAL_INT(4, total);
+}
+
+/* (e) STATUS.resync_count / resynced flag: the reader's real §1.3
+ * counter surfaces on the wire; the flag marks exactly the one STATUS
+ * frame that first reports each resync burst, and the count stays
+ * monotonic across a second resync. */
+static void test_status_resync_count_and_flag(void) {
+    ready_with_telem(10.0f, 0.0f);
+
+    for (int t = 0; t < 5; t++) {
+        tick_count_id(ARLO_MSG_STATUS);
+    }
+    arlo_status_fields_t st = last_status();
+    TEST_ASSERT_EQUAL_UINT(0U, st.resync_count);
+    TEST_ASSERT_EQUAL_UINT(0U, st.flags & ARLO_STATUS_RESYNCED);
+
+    send_corrupt_frame();
+    for (int t = 0; t < 5; t++) {
+        tick_count_id(ARLO_MSG_STATUS);
+    }
+    TEST_ASSERT_EQUAL_UINT(1U, app.reader.resync_count);
+    st = last_status();
+    TEST_ASSERT_EQUAL_UINT(1U, st.resync_count);
+    TEST_ASSERT_NOT_EQUAL(0U, st.flags & ARLO_STATUS_RESYNCED);
+
+    /* Flag clears after being reported; the count persists. */
+    for (int t = 0; t < 5; t++) {
+        tick_count_id(ARLO_MSG_STATUS);
+    }
+    st = last_status();
+    TEST_ASSERT_EQUAL_UINT(1U, st.resync_count);
+    TEST_ASSERT_EQUAL_UINT(0U, st.flags & ARLO_STATUS_RESYNCED);
+
+    /* Second resync: count keeps climbing, flag re-arms. */
+    send_corrupt_frame();
+    for (int t = 0; t < 5; t++) {
+        tick_count_id(ARLO_MSG_STATUS);
+    }
+    TEST_ASSERT_EQUAL_UINT(2U, app.reader.resync_count);
+    st = last_status();
+    TEST_ASSERT_EQUAL_UINT(2U, st.resync_count);
+    TEST_ASSERT_NOT_EQUAL(0U, st.flags & ARLO_STATUS_RESYNCED);
+}
+
 int main(void) {
     UNITY_BEGIN();
     RUN_TEST(test_reply_capture_capacity);
@@ -2002,5 +2190,11 @@ int main(void) {
     RUN_TEST(test_caltab_mirror_symmetry);
     RUN_TEST(test_caltab_identity_fallback_drives);
     RUN_TEST(test_caltab_write_clear_and_reboot_reload);
+    RUN_TEST(test_telem_nondivisor_rate_average);
+    RUN_TEST(test_telem_zero_rate_off);
+    RUN_TEST(test_telem_rom_default_rates);
+    RUN_TEST(test_telem_tick_ceiling_rates);
+    RUN_TEST(test_status_cadence_follows_config);
+    RUN_TEST(test_status_resync_count_and_flag);
     return UNITY_END();
 }

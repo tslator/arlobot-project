@@ -721,9 +721,9 @@ static void mode_exit_hook(void *user, uint8_t mode) {
     }
 }
 /* Emit one STATUS telemetry frame (protocol §5.1) through the shared tx
- * sink. The loop streams STATUS at a fixed 5 Hz while READY; the ODOM /
- * ENCODERS / SAMPLE streams are separately rate-gated by the telem.*
- * config keys (protocol §7, telem_due below). */
+ * sink. The loop streams STATUS at telem.status_hz while READY (0 = off,
+ * same rate gate as the ODOM / ENCODERS / SAMPLE streams below; protocol
+ * §4, telem_due). */
 static void emit_status(arlo_app_t *app, uint32_t now) {
     arlo_status_fields_t st;
     uint8_t body[ARLO_STATUS_BODY_BYTES];
@@ -749,6 +749,13 @@ static void emit_status(arlo_app_t *app, uint32_t now) {
     if (arlo_nvm_nvm_error(&app->nvm)) {
         flags |= ARLO_STATUS_NVM_ERROR; /* bit3 (nvram §10): blob-fault OR */
     }
+    /* STATUS.resynced (bit8, §1.3/§5.1): at least one framing-reader
+     * resync happened since the previous STATUS frame; cleared by being
+     * reported (ruling 2026-12-30, spec §5.1 note). */
+    if (app->reader.resync_count != app->status_resync_last) {
+        flags |= ARLO_STATUS_RESYNCED;
+        app->status_resync_last = app->reader.resync_count;
+    }
     st.mode = app->modectl.mode;
     st.flags = flags;
     st.cmd_age_ms =
@@ -759,7 +766,11 @@ static void emit_status(arlo_app_t *app, uint32_t now) {
     st.w_meas = (app->meas_r - app->meas_l) / app->odom_params.L;
     st.uptime_ms = app->uptime_ms;
     st.packet_number = ++app->status_pkt;
-    st.resync_count = 0U;
+    /* STATUS.resync_count (§5.1: "decoder resync events since boot"):
+     * the framing reader's real §1.3 counter. The wire field is u16, so
+     * the u32 counter is reported modulo 2^16 — an accepted truncation
+     * for a diagnostic counter (spec §5.1 note, 2026-12-30). */
+    st.resync_count = (uint16_t)app->reader.resync_count;
 
     if (arlo_status_encode(&st, body, sizeof body, &blen) != ARLO_OK) {
         return;
@@ -769,14 +780,24 @@ static void emit_status(arlo_app_t *app, uint32_t now) {
 
 /* Telemetry rate gate (protocol §4): a telem.* rate of hz frames/s fed by
  * the 50 Hz tick emits when the rate accumulator crosses one tick's
- * budget (hz <= 0 = off; hz above the tick rate emits every tick). */
+ * budget, and the OVERSHOOT carries into the next tick (hz <= 0 = off).
+ * The remainder carry makes non-divisor rates average the configured
+ * rate: 30 Hz emits on a 2,2,1-tick pattern (30 frames per 50 ticks),
+ * not the 25 Hz a zeroed accumulator would produce. hz above the tick
+ * rate emits every tick (the tick is the effective ceiling); the
+ * accumulator is clamped at one tick's budget so the above-tick surplus
+ * cannot grow without bound. */
 static int telem_due(float *acc, float hz) {
+    const float tick_hz = (float)(1000U / ARLO_APP_TICK_MS);
     if (hz <= 0.0f) {
         return 0;
     }
     *acc += hz;
-    if (*acc >= (float)(1000U / ARLO_APP_TICK_MS)) {
-        *acc = 0.0f;
+    if (*acc >= tick_hz) {
+        *acc -= tick_hz;
+        if (*acc > tick_hz) {
+            *acc = tick_hz;
+        }
         return 1;
     }
     return 0;
@@ -867,9 +888,10 @@ static void emit_odom(arlo_app_t *app) {
  * CMD_VEL 2 s + ramp seam), the safety monitor tick, the PID/accel-limiter
  * update, the actuator outputs (motor_set_pwm pair + relay — the sim's
  * plant steps behind the port adapter), the encoder read + sanity
- * sanitize, the session odometer, the WDT feed, 5 Hz STATUS telemetry,
- * and the telem-key-gated ODOM / ENCODERS / SAMPLE streams (protocol §4:
- * telem.odom_hz / telem.enc_hz / telem.sample_hz, 0 = off).
+ * sanitize, the session odometer, the WDT feed, and the telem-key-gated
+ * STATUS / ODOM / ENCODERS / SAMPLE streams (protocol §4:
+ * telem.status_hz / telem.odom_hz / telem.enc_hz / telem.sample_hz,
+ * 0 = off).
  * The applied PWM follows the mode: PID wheel outputs in PID, the
  * RAW outputs in RAW, zero otherwise; the relay and the settle hold gate
  * both (safety-v0 §3). */
@@ -975,13 +997,11 @@ void arlo_app_control_tick(arlo_app_t *app) {
     }
     fault_wdt_feed();
     app->uptime_ms += ARLO_APP_TICK_MS;
-    if (++app->status_div >= ARLO_APP_STATUS_TICK_DIV) {
-        app->status_div = 0;
-        if (app->session.state == ARLO_SESSION_READY) {
+    if (app->session.state == ARLO_SESSION_READY) {
+        if (arlo_config_get(&app->cfg, ARLO_CFG_TELEM_STATUS_HZ, &telem_hz) == ARLO_CFG_OK &&
+            telem_due(&app->telem_status_acc, telem_hz)) {
             emit_status(app, now);
         }
-    }
-    if (app->session.state == ARLO_SESSION_READY) {
         if (arlo_config_get(&app->cfg, ARLO_CFG_TELEM_ODOM_HZ, &telem_hz) == ARLO_CFG_OK &&
             telem_due(&app->telem_odom_acc, telem_hz)) {
             emit_odom(app);
@@ -1009,8 +1029,8 @@ void arlo_app_control_tick(arlo_app_t *app) {
  * active+latched at boot, mirrors into modectl so the rebooted app stays
  * IDLE-blocked, and pushes one FAULT frame while the link is still open
  * (§3: report before the adapter severs it); a clean boot runs the §5
- * RESET-only recovery primitive instead. status_div/status_pkt
- * deliberately persist (the sim's historical boot table). */
+ * RESET-only recovery primitive instead. status_pkt deliberately
+ * persists (the sim's historical boot table). */
 static void boot_core(arlo_app_t *app, uint16_t boot_code) {
     arlo_session_init_t id;
     size_t gi;
@@ -1118,9 +1138,11 @@ static void boot_core(arlo_app_t *app, uint16_t boot_code) {
     app->virt_enc_r = 0;
     app->odom_acc_l = 0.0f;
     app->odom_acc_r = 0.0f;
+    app->telem_status_acc = 0.0f;
     app->telem_odom_acc = 0.0f;
     app->telem_enc_acc = 0.0f;
     app->telem_sample_acc = 0.0f;
+    app->status_resync_last = 0U; /* the reader re-inits above: count is since-boot */
     app->uptime_ms = 0U;
 
     /* Fresh boot: clean latches + counters, then the boot-cause handling

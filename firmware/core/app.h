@@ -74,9 +74,6 @@ extern "C" {
 /* The control tick period, ms (repo-plan §7, fixed-dt rule E4/B10). */
 #define ARLO_APP_TICK_MS 20U
 
-/* STATUS telemetry divider: 5 Hz = every 10th tick (protocol §4). */
-#define ARLO_APP_STATUS_TICK_DIV 10U
-
 /* Upper bound for the poll timeout handed to the adapter (ms). The link
  * is drained every loop pass anyway, so this only bounds clock-skew
  * stalls; it matches the sim's historical SIM_POLL_TIMEOUT_MS. */
@@ -145,17 +142,21 @@ typedef struct arlo_app {
     float odom_acc_r;
 
     /* Telemetry rate accumulators (telem.* hz fed per tick, emitted when
-     * the accumulator crosses one tick period's budget). */
+     * the accumulator crosses one tick period's budget; the overshoot
+     * carries — see telem_due). */
+    float telem_status_acc;
     float telem_odom_acc;
     float telem_enc_acc;
     float telem_sample_acc;
 
     /* Since-boot uptime the policy tracks (ms). */
     uint32_t uptime_ms;
-    /* STATUS divider counter + STATUS.packet_number (persist across a
-     * simulated reboot, matching the sim's historical boot table). */
-    uint8_t status_div;
+    /* STATUS.packet_number (persists across a simulated reboot, matching
+     * the sim's historical boot table) and the reader resync count seen
+     * at the last STATUS (STATUS.resynced source; resets with the reader
+     * at boot). */
     uint16_t status_pkt;
+    uint32_t status_resync_last;
 
     /* The active config (CFG_SET applies immediately, protocol §7). */
     /* The committed cal-blob body (CAL_GET_TABLE source). */
