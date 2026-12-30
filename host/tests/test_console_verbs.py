@@ -14,7 +14,7 @@ from arlobot.cli import verbs as cli_verbs
 from arlobot.console import verbs
 from arlobot.gen import codec
 from arlobot.link import LinkClient, ReadTimeout
-from bridge_fakes import FakeTransport, sent_msgs, status_bytes
+from bridge_fakes import FakeTransport, ack_bytes, sent_msgs, status_bytes
 
 
 def make_transport(script: list[bytes] | None = None) -> FakeTransport:
@@ -173,6 +173,110 @@ def test_run_cmd_orders_commands_and_streams_watch() -> None:
 def test_run_cmd_without_watch_returns_none_watch() -> None:
     result = verbs.run_cmd(make_client(), 0.1, 0.0, 0.0)
     assert result.watch is None
+
+
+def set_mode_modes(transport: FakeTransport) -> list[int]:
+    """Mode values of every SET_MODE frame written to ``transport``."""
+    modes = []
+    for raw in transport.written:
+        frame = codec.frame_decode(raw)
+        if frame.msg_id == int(codec.MsgId.SET_MODE):
+            modes.append(int(codec.set_mode_decode(frame.body).mode))
+    return modes
+
+
+def test_run_cmd_cmd_vel_failure_still_returns_to_idle() -> None:
+    # PID accepted, CMD_VEL NACKed: the IDLE hygiene transition must
+    # still be attempted so the board never stays live in PID.
+    err = int(codec.NackCode.WRONG_MODE)
+    transport = FakeTransport(
+        script=[
+            ack_bytes(int(codec.MsgId.SET_MODE), 0),
+            nack_bytes(int(codec.MsgId.CMD_VEL), 1, err),
+            ack_bytes(int(codec.MsgId.SET_MODE), 2),
+        ],
+        auto_ack=False,
+    )
+    with pytest.raises(verbs.NackRejected) as excinfo:
+        verbs.run_cmd(LinkClient(transport), 0.2, 0.0, 0.0)
+    assert excinfo.value.msg_id == int(codec.MsgId.CMD_VEL)
+    assert set_mode_modes(transport) == [int(codec.Mode.PID), int(codec.Mode.IDLE)]
+
+
+def test_run_cmd_callback_failure_still_returns_to_idle() -> None:
+    transport = make_transport()
+    boom = RuntimeError("accepted callback boom")
+
+    def on_accepted() -> None:
+        raise boom
+
+    with pytest.raises(RuntimeError) as excinfo:
+        verbs.run_cmd(LinkClient(transport), 0.2, 0.0, 0.0, on_accepted=on_accepted)
+    assert excinfo.value is boom
+    assert set_mode_modes(transport) == [int(codec.Mode.PID), int(codec.Mode.IDLE)]
+
+
+def test_run_cmd_watch_failure_still_returns_to_idle() -> None:
+    # The scripted exception surfaces from the watch stream's poll; the
+    # IDLE ack behind it must still be reached and consumed.
+    transport = FakeTransport(
+        script=[
+            ack_bytes(int(codec.MsgId.SET_MODE), 0),
+            ack_bytes(int(codec.MsgId.CMD_VEL), 1),
+            RuntimeError("watch boom"),
+            ack_bytes(int(codec.MsgId.SET_MODE), 2),
+        ],
+        auto_ack=False,
+    )
+    with pytest.raises(RuntimeError, match="watch boom"):
+        verbs.run_cmd(LinkClient(transport), 0.2, 0.0, 0.2)
+    assert set_mode_modes(transport) == [int(codec.Mode.PID), int(codec.Mode.IDLE)]
+
+
+def test_run_cmd_idle_failure_raises_when_flow_succeeded() -> None:
+    # Everything accepted but the closing IDLE NACKed: with no other
+    # failure in flight, the stop failure itself propagates.
+    err = int(codec.NackCode.ESTOP_ACTIVE)
+    transport = FakeTransport(
+        script=[
+            ack_bytes(int(codec.MsgId.SET_MODE), 0),
+            ack_bytes(int(codec.MsgId.CMD_VEL), 1),
+            nack_bytes(int(codec.MsgId.SET_MODE), 2, err),
+        ],
+        auto_ack=False,
+    )
+    with pytest.raises(verbs.NackRejected) as excinfo:
+        verbs.run_cmd(LinkClient(transport), 0.2, 0.0, 0.0)
+    assert excinfo.value.msg_id == int(codec.MsgId.SET_MODE)
+    assert excinfo.value.nack_code == err
+    assert set_mode_modes(transport) == [int(codec.Mode.PID), int(codec.Mode.IDLE)]
+
+
+def test_run_cmd_idle_failure_does_not_mask_original() -> None:
+    # A failed stop must not replace the in-flight failure: the original
+    # propagates unchanged with the stop failure recorded as a note.
+    err = int(codec.NackCode.ESTOP_ACTIVE)
+    transport = FakeTransport(
+        script=[
+            ack_bytes(int(codec.MsgId.SET_MODE), 0),
+            ack_bytes(int(codec.MsgId.CMD_VEL), 1),
+            nack_bytes(int(codec.MsgId.SET_MODE), 2, err),
+        ],
+        auto_ack=False,
+    )
+    boom = RuntimeError("accepted callback boom")
+
+    def on_accepted() -> None:
+        raise boom
+
+    with pytest.raises(RuntimeError) as excinfo:
+        verbs.run_cmd(LinkClient(transport), 0.2, 0.0, 0.0, on_accepted=on_accepted)
+    assert excinfo.value is boom  # original exception propagates unchanged
+    assert set_mode_modes(transport) == [int(codec.Mode.PID), int(codec.Mode.IDLE)]
+    notes = getattr(excinfo.value, "__notes__", [])
+    assert any(
+        "SET_MODE(IDLE)" in note and "NackRejected" in note for note in notes
+    ), notes
 
 
 # -- CLI error translation stays in the CLI ------------------------------------

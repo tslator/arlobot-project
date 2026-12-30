@@ -107,6 +107,24 @@ def _command(client: LinkClient, msg_id: int, body: bytes = b"") -> None:
         raise NackRejected(msg_id, result.nack_code)
 
 
+def _add_stop_note(exc: BaseException, note: str) -> None:
+    """Attach ``note`` to ``exc`` the way PEP 678's ``add_note`` does.
+
+    ``add_note`` is 3.11+ but the dist floor is 3.10 (ADR-0014), so fall
+    back to maintaining the same ``__notes__`` list by hand; 3.11+
+    tracebacks render it either way.
+    """
+    add_note = getattr(exc, "add_note", None)
+    if add_note is not None:
+        add_note(note)
+        return
+    notes: list[str] = getattr(exc, "__notes__", None)  # type: ignore[attr-defined]
+    if notes is None:
+        notes = []
+        exc.__notes__ = notes  # type: ignore[attr-defined]
+    notes.append(note)
+
+
 def _first_status(
     client: LinkClient, wait_s: float = _STATUS_LOOKBACK_S
 ) -> codec.StatusFields | None:
@@ -214,32 +232,53 @@ def run_cmd(
     The one-shot flow always starts from a fresh ``HELLO``, and §2.2
     hands control over with the board forced to IDLE — so PID must be
     entered before the PID-only ``CMD_VEL`` is accepted. The closing
-    ``SET_MODE(IDLE)`` is the design §4.2 session-hygiene rule (every
-    exit path leaves the board IDLE); ``watch_s`` streams telemetry
-    through ``on_frame`` while the command is live. ``on_accepted`` fires
-    after CMD_VEL is accepted and before the watch stream, so renderers
-    keep the operator-visible ordering without printing here.
+    ``SET_MODE(IDLE)`` is the design §4.2 session-hygiene rule: once PID
+    entry is accepted it is attempted on **every** exit path, so a
+    failure in ``CMD_VEL``, ``on_accepted``, or the ``watch_s`` stream
+    cannot leave the board tracking a live setpoint until its command
+    timeout expires. A failed stop is never swallowed: when the flow
+    already raised, the stop failure is attached to that exception as a
+    note (the original propagates unchanged); otherwise it is raised.
+    ``watch_s`` streams telemetry through ``on_frame`` while the command
+    is live. ``on_accepted`` fires after CMD_VEL is accepted and before
+    the watch stream, so renderers keep the operator-visible ordering
+    without printing here.
     """
     _command(
         client,
         codec.MsgId.SET_MODE,
         codec.set_mode_encode(codec.SetModeFields(mode=int(codec.Mode.PID))),
     )
-    _command(
-        client,
-        codec.MsgId.CMD_VEL,
-        codec.cmd_vel_encode(codec.CmdVelFields(v_m_s=v_m_s, w_rad_s=w_rad_s)),
-    )
-    if on_accepted is not None:
-        on_accepted()
-    watch = None
-    if watch_s > 0:
-        watch = stream_status(client, None, watch_s, on_frame=on_frame)
-    _command(
-        client,
-        codec.MsgId.SET_MODE,
-        codec.set_mode_encode(codec.SetModeFields(mode=int(codec.Mode.IDLE))),
-    )
+    # PID accepted: the board may now hold a live PID command, so the
+    # IDLE transition in the finally below must run on every exit path.
+    failure: BaseException | None = None
+    watch: StatusResult | None = None
+    try:
+        _command(
+            client,
+            codec.MsgId.CMD_VEL,
+            codec.cmd_vel_encode(codec.CmdVelFields(v_m_s=v_m_s, w_rad_s=w_rad_s)),
+        )
+        if on_accepted is not None:
+            on_accepted()
+        if watch_s > 0:
+            watch = stream_status(client, None, watch_s, on_frame=on_frame)
+    except BaseException as exc:
+        failure = exc
+        raise
+    finally:
+        try:
+            _command(
+                client,
+                codec.MsgId.SET_MODE,
+                codec.set_mode_encode(codec.SetModeFields(mode=int(codec.Mode.IDLE))),
+            )
+        except BaseException as idle_exc:
+            if failure is None:
+                raise
+            # The in-flight failure is the operator's diagnosis; keep it
+            # propagating and record the failed stop alongside it.
+            _add_stop_note(failure, f"SET_MODE(IDLE) failed: {idle_exc!r}")
     return CmdResult(watch=watch)
 
 
