@@ -143,6 +143,9 @@ class _Runner:
         self._cfg_set_values: dict[int, float] = {}
         self._last_status: codec.StatusFields | None = None
         self._last_telem_s = clock()
+        # Freshness of the last STATUS frame specifically: ODOM/SAMPLE keep
+        # _last_telem_s fresh, but only STATUS proves the board is quiet.
+        self._last_status_s = clock()
         # Decoded frames collected for the metrics of the profile in
         # flight; None between profiles.
         self._collect: dict[str, list] | None = None
@@ -196,6 +199,7 @@ class _Runner:
         for f in frames:
             if f.msg_id == int(codec.MsgId.STATUS):
                 self._last_telem_s = self.clock()
+                self._last_status_s = self.clock()
                 st = codec.status_decode(f.body)
                 self._last_board_ms = max(self._last_board_ms, st.uptime_ms)
                 flags = codec.StatusFlag
@@ -414,9 +418,14 @@ class _Runner:
         A previous session (cal-capture spins, a sweep exit ramp) can leave
         the robot rolling for about a second. Zeroing odometry mid-roll
         would charge that residual coast to this profile's heading drift.
-        Poll STATUS until measured motion is below the idle noise floor;
-        after QUIET_WAIT_S proceed anyway (a stuck wheel must not hang the
-        run — the profile metrics will expose the fault).
+        Poll STATUS until a STATUS frame observed *during this wait*
+        (tracked by ``_last_status_s``, not the any-frame ``_last_telem_s``:
+        fresh ODOM/SAMPLE do not prove the board stopped) reports measured
+        motion below the idle noise floor. After QUIET_WAIT_S proceed
+        anyway (a stuck wheel must not hang the run — the profile metrics
+        will expose the fault) and print one bounded warning naming the
+        cause: no STATUS arrived during the wait, versus a fresh STATUS
+        that stayed non-quiet.
         """
         start = self.clock()
         while self.clock() - start < QUIET_WAIT_S:
@@ -424,12 +433,15 @@ class _Runner:
             st = self._last_status
             if (
                 st is not None
-                and self._last_telem_s >= start
+                and self._last_status_s >= start
                 and abs(st.v_meas) < QUIET_V_EPS_MPS
                 and abs(st.w_meas) < QUIET_W_EPS_RPS
             ):
                 return
-        self.print("warning: board not quiet before profile start")
+        if self._last_status_s < start:
+            self.print("warning: no fresh STATUS during quiet wait")
+        else:
+            self.print("warning: board not quiet before profile start")
 
     def _run_profile(self, plan: ProfileParams, index: int) -> dict:
         """Run one profile end-to-end; returns its summary entry."""

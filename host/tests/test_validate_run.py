@@ -485,3 +485,92 @@ def test_restore_failure_reported_exit_class_kept(tmp_path):
     assert any("restore" in line for line in logged)
     # the NACKed restore left the owned rate live (no silent success)
     assert board.cfg[TELEM_KEY] == 100.0
+
+
+# -- STATUS freshness for the quiet standstill check (arlobot-47w9.14) ---------
+
+
+class _QuietWindowProbe:
+    """Wraps a board to time the first quiet wait and optionally cut its
+    STATUS stream while ODOM/SAMPLE keep flowing.
+
+    The runner's last command before the first quiet wait is the
+    telem.sample_hz ownership write (the probe pump follows), and the first
+    command after the wait is SET_MODE(PID). With ``suppress_status`` the
+    STATUS stream stops at the ownership write and resumes at PID entry, so
+    the wait sees only a stale (pre-wait) quiet STATUS plus fresh non-STATUS
+    telemetry. ``quiet_window_s`` spans the 0.6 s probe pump plus the wait:
+    >= QUIET_WAIT_S means the wait was never accepted early.
+    """
+
+    def __init__(self, board: FakePidBoard, *, suppress_status: bool) -> None:
+        self.board = board
+        self.suppress_status = suppress_status
+        self.t_telem_set: float | None = None
+        self.t_first_pid: float | None = None
+
+    @property
+    def quiet_window_s(self) -> float:
+        assert self.t_telem_set is not None and self.t_first_pid is not None
+        return self.t_first_pid - self.t_telem_set
+
+    @property
+    def hello_ack(self):
+        return self.board.hello_ack
+
+    def command(self, msg_id: int, body: bytes = b"") -> CommandResult:
+        msg_id = int(msg_id)
+        if (
+            self.t_telem_set is None
+            and msg_id == int(codec.MsgId.CFG_SET)
+            and codec.cfg_set_decode(body).key == TELEM_KEY
+        ):
+            self.t_telem_set = self.board.clock.t
+            self.board.suppress_status = self.suppress_status
+        elif (
+            self.t_first_pid is None
+            and msg_id == int(codec.MsgId.SET_MODE)
+            and codec.set_mode_decode(body).mode == int(codec.Mode.PID)
+        ):
+            self.t_first_pid = self.board.clock.t
+            self.board.suppress_status = False
+        return self.board.command(msg_id, body)
+
+    def poll(self, timeout: float = 0.0):
+        return self.board.poll(timeout)
+
+    def close(self) -> None:
+        self.board.close()
+
+
+def test_quiet_wait_rejects_stale_status_with_fresh_telemetry(tmp_path):
+    # A quiet STATUS from before the wait is not a current standstill just
+    # because ODOM/SAMPLE keep arriving: with the STATUS stream cut for the
+    # whole wait, the check must burn the full QUIET_WAIT_S and name the
+    # missing-STATUS cause (with the old any-frame freshness condition this
+    # fails: fresh ODOM/SAMPLE masked the stale STATUS and it accepted early).
+    board = FakePidBoard(VClock())
+    probe = _QuietWindowProbe(board, suppress_status=True)
+    logged: list[str] = []
+    res = run_client(
+        probe, tmp_path, profiles=("straight-fwd",), print_fn=logged.append
+    )
+    assert res.exit_code == 0, res.message
+    assert probe.quiet_window_s >= validate_run.QUIET_WAIT_S
+    assert any("no fresh STATUS" in line for line in logged)
+    assert not any("board not quiet" in line for line in logged)
+
+
+def test_quiet_wait_accepts_fresh_quiet_status(tmp_path):
+    # Control: STATUS keeps streaming, so the idle board is accepted as
+    # quiet well before the wait bound and nothing is warned about.
+    board = FakePidBoard(VClock())
+    probe = _QuietWindowProbe(board, suppress_status=False)
+    logged: list[str] = []
+    res = run_client(
+        probe, tmp_path, profiles=("straight-fwd",), print_fn=logged.append
+    )
+    assert res.exit_code == 0, res.message
+    # probe pump (0.6 s) + one 0.05 s pump, not the 3 s bound
+    assert probe.quiet_window_s < 1.0
+    assert not any("quiet" in line or "STATUS" in line for line in logged)

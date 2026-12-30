@@ -71,6 +71,7 @@ class FakePidBoard:
         speed_gain: float = 1.0,
         suppress_odom: bool = False,
         suppress_sample: bool = False,
+        suppress_status: bool = False,
     ) -> None:
         self.clock = clock
         self.hello_ack = SimpleNamespace(board_id=0x5EED_0001, max_sample_hz=200)
@@ -93,6 +94,10 @@ class FakePidBoard:
         # config store still records the CFG_SET, only the stream is absent.
         self.suppress_odom = suppress_odom
         self.suppress_sample = suppress_sample
+        # Same model for STATUS: the quiet-check tests need a board whose
+        # STATUS stream stops while ODOM/SAMPLE keep flowing (mutable, so a
+        # test can open and close the gap mid-run).
+        self.suppress_status = suppress_status
 
         # Plant state (board units).
         self._v_cmd = 0.0
@@ -272,6 +277,8 @@ class FakePidBoard:
 
         # Telemetry streams (sim superloop mirror).
         st_hz = self.cfg[int(codec.ConfigKeyId.TELEM_STATUS_HZ)]
+        if self.suppress_status:
+            st_hz = 0.0
         self._acc_status += TICK_S
         if st_hz > 0 and self._acc_status >= 1.0 / st_hz:
             self._acc_status = 0.0
