@@ -371,6 +371,17 @@ static void handle_config_frame(arlo_app_t *app, const arlo_frame_t *frame) {
     }
 }
 
+/* Write the actuator outputs to the ports (ports/motor.h): absolute servo
+ * pulse widths — the offsets rebased on the 1500 µs center — and the relay
+ * (the port is idempotent). Shared by the control tick and the NVM_ERASE
+ * pre-erase safe state so the two write-outs cannot drift (safety-v0
+ * S18). */
+static void write_motor_outputs(int pwm_l, int pwm_r, int relay_on) {
+    motor_set_pwm(MOTOR_LEFT, (int16_t)(MOTOR_PWM_CENTER_US + pwm_l));
+    motor_set_pwm(MOTOR_RIGHT, (int16_t)(MOTOR_PWM_CENTER_US + pwm_r));
+    motor_set_relay(relay_on != 0U);
+}
+
 /* System-class dispatcher (protocol §4, ADR-0033): RESET (0x08) and
  * NVM_ERASE (0x09). The session has already applied the pre-HELLO
  * (NOT_READY) and controlling-client (BUSY) gates and classifies both as
@@ -413,6 +424,12 @@ static void handle_system_frame(arlo_app_t *app, const arlo_frame_t *frame) {
         emit_ack(app, frame->msg_id, frame->seq);
         link_flush();
         arlo_modectl_force_idle(&app->modectl); /* motors safe before the blocker */
+        /* force_idle only moves the FSM — push the IDLE outputs to the
+         * ports now, synchronously (centered PWM, relay off: exactly
+         * what an IDLE control tick would write), so the previous
+         * PWM/relay cannot persist through the blocking erase until the
+         * reboot (safety-v0 S18). */
+        write_motor_outputs(0, 0, 0);
         /* Sanctioned blocker window (safety-v0 §4): same suspend
          * discipline as the commit sites — resume before any result
          * path. The erase feeds the WDT per row through the ops feed
@@ -698,12 +715,10 @@ void arlo_app_control_tick(arlo_app_t *app) {
             pwm_r = (int)app->modectl.pwm_r_us;
         }
     }
-    /* Actuator outputs (ports/motor.h): absolute servo pulse widths, the
-     * modectl offsets rebased on the 1500 µs center. The relay mirrors
-     * the FSM's observable output (the port is idempotent). */
-    motor_set_pwm(MOTOR_LEFT, (int16_t)(MOTOR_PWM_CENTER_US + pwm_l));
-    motor_set_pwm(MOTOR_RIGHT, (int16_t)(MOTOR_PWM_CENTER_US + pwm_r));
-    motor_set_relay(app->modectl.relay_on != 0U);
+    /* Actuator outputs (ports/motor.h): the modectl offsets rebased on
+     * the center, and the relay mirroring the FSM's observable output
+     * (the shared write-out, see write_motor_outputs). */
+    write_motor_outputs(pwm_l, pwm_r, app->modectl.relay_on);
 
     app->enc_l = encoder_get_counts(ENCODER_LEFT);
     app->enc_r = encoder_get_counts(ENCODER_RIGHT);

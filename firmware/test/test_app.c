@@ -36,7 +36,28 @@ static uint8_t g_medium[FAKE_NVM_SIZE];
 static uint32_t g_now;
 static uint32_t g_commit_cost_ms;
 static int g_nvm_fail_write;
+static int g_nvm_fail_erase;
 static int g_wdt_feeds;
+
+/* Ordered actuator/erase event log: every motor-port write and every
+ * erase-row call appends an entry, so a test can pin the physical output
+ * state AT the first erase row — the last-value fakes alone cannot see
+ * ordering across the two seams. kind: 'L'/'R' = pwm write (value is the
+ * center offset), 'K' = relay write, 'E' = erase-row call. */
+#define EVT_CAP 512U
+static struct {
+    char kind;
+    int value;
+} g_evt[EVT_CAP];
+static size_t g_nevt;
+
+static void evt_push(char kind, int value) {
+    if (g_nevt < EVT_CAP) {
+        g_evt[g_nevt].kind = kind;
+        g_evt[g_nevt].value = value;
+        g_nevt++;
+    }
+}
 
 bool nvm_read(uint16_t off, uint8_t *buf, uint16_t len) {
     if ((uint32_t)off + len > FAKE_NVM_SIZE) {
@@ -61,6 +82,10 @@ bool nvm_write_rows(uint16_t off, const uint8_t *buf, uint16_t n_rows) {
 
 bool nvm_erase_rows(uint16_t off, uint16_t n_rows) {
     uint32_t bytes = (uint32_t)n_rows * NVM_ROW_SIZE;
+    evt_push('E', (int)off); /* records the attempt, incl. injected failures */
+    if (g_nvm_fail_erase) {
+        return false;
+    }
     if ((uint32_t)off + bytes > FAKE_NVM_SIZE) {
         return false;
     }
@@ -80,6 +105,7 @@ static int g_pwm_r;
 static int g_relay;
 void motor_set_pwm(motor_t wheel, int16_t pwm_us) {
     int offset = (int)pwm_us - MOTOR_PWM_CENTER_US;
+    evt_push(wheel == MOTOR_LEFT ? 'L' : 'R', offset);
     if (wheel == MOTOR_LEFT) {
         g_pwm_l = offset;
     } else {
@@ -87,6 +113,7 @@ void motor_set_pwm(motor_t wheel, int16_t pwm_us) {
     }
 }
 void motor_set_relay(bool enable) {
+    evt_push('K', enable ? 1 : 0);
     g_relay = enable ? 1 : 0;
 }
 
@@ -219,8 +246,10 @@ void setUp(void) {
     g_now = 1000U; /* the clock is never 0 at boot */
     g_commit_cost_ms = 0U;
     g_nvm_fail_write = 0;
+    g_nvm_fail_erase = 0;
     g_link_fail = 0;
     g_wdt_feeds = 0;
+    g_nevt = 0;
     g_pwm_l = g_pwm_r = g_relay = 0;
     g_enc_l = g_enc_r = 0;
     g_enc_clears = 0;
@@ -491,6 +520,133 @@ static void test_reboot_handshake_and_boot_fault_report(void) {
     TEST_ASSERT_EQUAL_UINT(0U, app.uptime_ms); /* boot table */
 }
 
+/* ---- NVM_ERASE safe-output ordering (safety-v0 S18) ---------------------- */
+
+/* Index of the first erase-row event in the log, or -1 when none reached
+ * the medium. */
+static int first_erase_evt(void) {
+    for (size_t i = 0; i < g_nevt; i++) {
+        if (g_evt[i].kind == 'E') {
+            return (int)i;
+        }
+    }
+    return -1;
+}
+
+/* Value of the last event of `kind` strictly before index `limit`, or
+ * 0x7FFF when no such write happened — a missing safe write must never
+ * alias into a passing 0. */
+static int last_evt_before(char kind, int limit) {
+    for (int i = limit - 1; i >= 0; i--) {
+        if (g_evt[i].kind == kind) {
+            return g_evt[i].value;
+        }
+    }
+    return 0x7FFF;
+}
+
+/* Drive the loop into RAW with the relay energized and an off-center PWM
+ * actually applied to the ports. Entry arms the 500 ms settle hold, so
+ * the RAW request only lands once the window elapses; the PINGs feed the
+ * 200 ms RAW watchdog (safety-v0 §3.2) while the clock advances. */
+static void enter_raw_with_motion(void) {
+    arlo_set_mode_fields_t mode = {ARLO_MODE_RAW};
+    arlo_raw_motor_fields_t raw = {120, -80};
+    arlo_ping_fields_t ping = {7U};
+    uint8_t body[16];
+    size_t n = 0;
+
+    TEST_ASSERT_EQUAL_INT(ARLO_OK, arlo_set_mode_encode(&mode, body, sizeof body, &n));
+    send_msg(ARLO_MSG_SET_MODE, body, n);
+    step();
+    n = 0;
+    TEST_ASSERT_EQUAL_INT(ARLO_OK, arlo_raw_motor_encode(&raw, body, sizeof body, &n));
+    send_msg(ARLO_MSG_RAW_MOTOR, body, n);
+    step();
+    for (int i = 0; i < 26; i++) { /* 520 ms of live ticks */
+        g_now += 20U;
+        n = 0;
+        TEST_ASSERT_EQUAL_INT(ARLO_OK, arlo_ping_encode(&ping, body, sizeof body, &n));
+        send_msg(ARLO_MSG_PING, body, n);
+        step();
+    }
+    /* The setup must be live: relay on, off-center PWM on the ports. */
+    TEST_ASSERT_EQUAL_UINT(ARLO_MODE_RAW, app.modectl.mode);
+    TEST_ASSERT_EQUAL_INT(1, g_relay);
+    TEST_ASSERT_EQUAL_INT(120, g_pwm_l);
+    TEST_ASSERT_EQUAL_INT(-80, g_pwm_r);
+}
+
+/* NVM_ERASE ordering (safety-v0 S18, ADR-0033): ACK out, THEN the safe
+ * physical outputs (centered PWM, relay off), THEN the first erase row.
+ * The erase blocks the loop until the reboot, so whatever is on the ports
+ * when the first row is touched stays applied for the whole erase. */
+static void test_nvm_erase_safe_outputs_before_first_erase_row(void) {
+    arlo_nvm_erase_fields_t erase = {ARLO_NVM_ERASE_MAGIC};
+    uint8_t body[ARLO_NVM_ERASE_BODY_BYTES];
+    size_t n = 0;
+
+    send_hello();
+    step();
+    enter_raw_with_motion();
+
+    g_out_len = 0;
+    g_nevt = 0; /* pin only the erase window */
+    TEST_ASSERT_EQUAL_INT(ARLO_OK, arlo_nvm_erase_encode(&erase, body, sizeof body, &n));
+    send_msg(ARLO_MSG_NVM_ERASE, body, n);
+    TEST_ASSERT_EQUAL_INT(1, step()); /* reboot pending either way */
+
+    /* ACK-then-act (C21): the ACK is the whole reply. */
+    TEST_ASSERT_EQUAL_UINT(1U, g_nreplies);
+    TEST_ASSERT_EQUAL_UINT(ARLO_MSG_ACK, g_replies[0].id);
+
+    int e = first_erase_evt();
+    TEST_ASSERT_TRUE_MESSAGE(e >= 0, "no erase-row call reached the medium");
+    TEST_ASSERT_EQUAL_INT_MESSAGE(0, last_evt_before('L', e),
+                                  "left PWM not centered before the first erase row");
+    TEST_ASSERT_EQUAL_INT_MESSAGE(0, last_evt_before('R', e),
+                                  "right PWM not centered before the first erase row");
+    TEST_ASSERT_EQUAL_INT_MESSAGE(0, last_evt_before('K', e),
+                                  "relay not off before the first erase row");
+
+    uint16_t code = 0xFFFFU;
+    TEST_ASSERT_EQUAL_INT(1, arlo_app_take_reboot(&app, &code));
+    TEST_ASSERT_EQUAL_UINT(0U, code); /* clean erase: command reboot */
+}
+
+/* The failure path is covered by construction: the outputs go safe before
+ * the erase starts, so a failed erase — which still reboots, with the
+ * taxonomy code — can never have run with the old PWM/relay applied. */
+static void test_nvm_erase_failure_path_keeps_safe_outputs_first(void) {
+    arlo_nvm_erase_fields_t erase = {ARLO_NVM_ERASE_MAGIC};
+    uint8_t body[ARLO_NVM_ERASE_BODY_BYTES];
+    size_t n = 0;
+
+    send_hello();
+    step();
+    enter_raw_with_motion();
+
+    g_out_len = 0;
+    g_nevt = 0;
+    g_nvm_fail_erase = 1;
+    TEST_ASSERT_EQUAL_INT(ARLO_OK, arlo_nvm_erase_encode(&erase, body, sizeof body, &n));
+    send_msg(ARLO_MSG_NVM_ERASE, body, n);
+    TEST_ASSERT_EQUAL_INT(1, step());
+
+    int e = first_erase_evt();
+    TEST_ASSERT_TRUE_MESSAGE(e >= 0, "no erase-row attempt reached the medium");
+    TEST_ASSERT_EQUAL_INT_MESSAGE(0, last_evt_before('L', e),
+                                  "left PWM not centered before the first erase row");
+    TEST_ASSERT_EQUAL_INT_MESSAGE(0, last_evt_before('R', e),
+                                  "right PWM not centered before the first erase row");
+    TEST_ASSERT_EQUAL_INT_MESSAGE(0, last_evt_before('K', e),
+                                  "relay not off before the first erase row");
+
+    uint16_t code = 0xFFFFU;
+    TEST_ASSERT_EQUAL_INT(1, arlo_app_take_reboot(&app, &code));
+    TEST_ASSERT_EQUAL_UINT(ARLO_FAULT_NVM_ERASE_FAILED, code);
+}
+
 /* With no link to report on, a fault boot latches silently (the report
  * belongs to the boot, but there is no wire): the S6 marker pattern. */
 static void test_boot_fault_without_link_is_silent(void) {
@@ -535,6 +691,8 @@ int main(void) {
     RUN_TEST(test_suspend_resets_on_bad_payload);
     RUN_TEST(test_suspend_resets_on_nvm_error);
     RUN_TEST(test_reboot_handshake_and_boot_fault_report);
+    RUN_TEST(test_nvm_erase_safe_outputs_before_first_erase_row);
+    RUN_TEST(test_nvm_erase_failure_path_keeps_safe_outputs_first);
     RUN_TEST(test_boot_fault_without_link_is_silent);
     RUN_TEST(test_tx_error_is_sticky_and_consumed);
     RUN_TEST(test_timeout_clamp);
