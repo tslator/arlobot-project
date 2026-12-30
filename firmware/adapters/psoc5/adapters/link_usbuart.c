@@ -231,10 +231,11 @@ bool link_write_all(const uint8_t *data, uint16_t len) {
     return true;
 }
 
-/* Flush: run the TX pump until the ring is empty, bounded by a 50 ms
- * wall-clock cap; on cap expiry the backlog is DISCARDED (decision (c):
- * undelivered bytes are lost, never re-queued). Three rules keep the
- * superloop's tick cadence intact (safety §4 loop_overrun):
+/* Flush: run the TX pump until the ring is empty, then wait for the host to
+ * consume the final endpoint packet, all bounded by ONE 50 ms wall-clock
+ * cap; on cap expiry the backlog is DISCARDED (decision (c): undelivered
+ * bytes are lost, never re-queued). Four rules keep the superloop's tick
+ * cadence intact (safety §4 loop_overrun):
  *  - An EMPTY ring returns immediately — never wait on CDCIsReady() with
  *    nothing to send. A host that stopped polling IN (serial port closed
  *    while VBUS/config stay up) holds CDCIsReady() low forever, and
@@ -254,6 +255,18 @@ bool link_write_all(const uint8_t *data, uint16_t len) {
  *    the flag and restores the bounded drain. A host that just sent a
  *    command is by definition polling IN, so the C21 flush-then-reset ACK
  *    still gets its full bounded drain.
+ *  - After the ring drains, a flush that STARTED with bytes additionally
+ *    waits for CDCIsReady() to go true: PutData only COPIES bytes into the
+ *    component's endpoint buffer, so the ring reads empty while the final
+ *    packet still sits in the endpoint, and CDCIsReady() stays low until
+ *    the host IN-polls (consumes) it. ADR-0033 §4 makes "ACK, then reboot"
+ *    binding on PSoC: the ACK must be fully transmitted — delivered to the
+ *    host — before a RESET acts, so returning at ring-empty would let a
+ *    RESET reboot before the host ever read the ACK. The wait shares the
+ *    SAME start deadline (no second or additive timeout). On expiry here
+ *    the bytes are already handed to the component and cannot be recalled:
+ *    return with the sticky flag set so later flushes fast-drop the refill
+ *    backlog (decision (c): host-gone bytes are lost).
  * 50 ms ≪ the 200 ms WDT window, so no feed is needed inside (safety §3
  * C21 flush-then-reset primitive). Wrap-safe two's-complement delta per
  * ports/time.h. */
@@ -272,12 +285,22 @@ void link_flush(void) {
     while (tx_count() > 0u) {
         tx_pump();
         if (tx_count() == 0u) {
-            break; /* delivered: done (no CDCIsReady() wait — see above) */
+            break; /* ring drained: fall through to the endpoint wait below */
         }
         if ((uint32_t)(time_ms() - start) >= LINK_FLUSH_CAP_MS) {
             tx_reset();          /* host gone mid-drain: backlog lost (decision (c)) */
             s_tx_stalled = true; /* sticky: later flushes drop the refill fast */
-            break;
+            return;
+        }
+    }
+    /* Endpoint-completion wait (ADR-0033 §4): the ring is empty but the
+     * final PutData packet may still sit in the endpoint. CDCIsReady()
+     * going true is the "host consumed it" signal. Same deadline as the
+     * drain — the total flush stays bounded by LINK_FLUSH_CAP_MS. */
+    while (USBUART_CDCIsReady() == 0u) {
+        if ((uint32_t)(time_ms() - start) >= LINK_FLUSH_CAP_MS) {
+            s_tx_stalled = true; /* host never took the packet: sticky drop */
+            return;
         }
     }
 }

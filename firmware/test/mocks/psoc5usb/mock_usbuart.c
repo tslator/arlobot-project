@@ -15,10 +15,11 @@ uint8_t mock_usbuart_tx_wire[MOCK_USB_TX_WIRE_MAX];
 unsigned mock_usbuart_tx_wire_len = 0u;
 
 /* Mock link state (all reset by mock_usbuart_reset). */
-static int s_configured;     /* GetConfiguration() != 0 */
-static int s_config_changed; /* armed by config_edge, cleared on read */
-static int s_in_ready;       /* CDCIsReady() backing store */
-static int s_auto_consume;   /* PutData leaves IN-ready */
+static int s_configured;               /* GetConfiguration() != 0 */
+static int s_config_changed;           /* armed by config_edge, cleared on read */
+static int s_in_ready;                 /* CDCIsReady() backing store */
+static int s_auto_consume;             /* PutData leaves IN-ready */
+static unsigned s_consume_after_polls; /* delayed-consume countdown, 0 = off */
 static uint8_t s_cdc_init_result = 1u;
 static int s_getall_empty; /* ready-without-data race injection */
 
@@ -46,6 +47,7 @@ void mock_usbuart_reset(void) {
     s_config_changed = 0;
     s_in_ready = 0;
     s_auto_consume = 0;
+    s_consume_after_polls = 0u;
     s_cdc_init_result = 1u;
     s_getall_empty = 0;
     s_out_head = 0u;
@@ -71,6 +73,10 @@ void mock_usbuart_set_auto_consume(int on) {
 
 void mock_usbuart_consume_in(void) {
     s_in_ready = 1;
+}
+
+void mock_usbuart_consume_after_polls(unsigned polls) {
+    s_consume_after_polls = polls;
 }
 
 void mock_usbuart_inject_out(const uint8_t *data, uint16_t len) {
@@ -144,6 +150,15 @@ uint16 USBUART_GetAll(uint8 *pData) {
 }
 
 uint8 USBUART_CDCIsReady(void) {
+    /* Delayed-consume mode: while a packet is queued (IN not ready), each
+     * poll counts down one host IN-poll; the N-th poll reports the packet
+     * consumed (IN re-armed) and disarms the mode. */
+    if (!s_in_ready && s_consume_after_polls > 0u) {
+        s_consume_after_polls--;
+        if (s_consume_after_polls == 0u) {
+            s_in_ready = 1;
+        }
+    }
     return (uint8)s_in_ready;
 }
 

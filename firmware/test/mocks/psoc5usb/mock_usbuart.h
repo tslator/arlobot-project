@@ -13,7 +13,9 @@
  * - Test-settable link state: config edges (configured/unconfigured, with
  *   IsConfigurationChanged clear-on-read semantics) and IN-ready gating
  *   that simulates host consumption — PutData clears IN-ready unless
- *   auto-consume mode is on, mock_usbuart_consume_in() re-arms it.
+ *   auto-consume mode is on, mock_usbuart_consume_in() re-arms it, and
+ *   mock_usbuart_consume_after_polls() arms a host that consumes the
+ *   queued packet on the N-th subsequent CDCIsReady() poll.
  * - OUT-buffer injection: inject_out() queues one endpoint packet (≤ 64 B);
  *   DataIsReady reports queue nonempty and GetAll pops the head packet
  *   (the re-arm), so losslessness assertions are checkable: after a pump,
@@ -79,6 +81,13 @@ void mock_usbuart_set_in_ready(int ready);
  * until mock_usbuart_consume_in() is called. */
 void mock_usbuart_set_auto_consume(int on);
 void mock_usbuart_consume_in(void);
+
+/* Delayed-consume mode: arms a host that takes the queued IN packet after a
+ * bounded delay — the polls-th CDCIsReady() call (counted only while IN is
+ * not ready, i.e. only after a PutData cleared it) reports the consumption
+ * and re-arms IN-ready, disarming the mode. polls = 0 (default) disables
+ * it. Models "endpoint packet delivered to the host after N polls". */
+void mock_usbuart_consume_after_polls(unsigned polls);
 
 /* Queue one OUT-endpoint packet (len ≤ 64) for DataIsReady/GetAll. */
 void mock_usbuart_inject_out(const uint8_t *data, uint16_t len);

@@ -13,7 +13,10 @@
  * refilling the ring, RX
  * survival across link_down, TX discard across edges, no ZLP, and GetChar
  * never called. This is L2 evidence only: it proves adapter logic against
- * mocks, never silicon behavior (L3/F4 not discharged here).
+ * mocks, never silicon behavior (L3/F4 not discharged here). Flush also
+ * discharges the ADR-0033 §4 endpoint-completion contract (bead
+ * arlobot-thlj.10): a flush that started with bytes waits, inside the same
+ * bounded cap, for the host to consume the final endpoint packet.
  */
 #include <string.h>
 
@@ -434,6 +437,79 @@ static void test_flush_cap_wrap_safe(void) {
                      (uint32_t)(s_now - 0xFFFFFFFCu) <= 60u);
 }
 
+/* ADR-0033 §4 (bead arlobot-thlj.10): PutData only COPIES the packet into
+ * the endpoint; the ring reads empty while the final packet still waits
+ * there, and CDCIsReady() stays low until the host IN-polls it. Flush must
+ * keep waiting for that consume before returning — "ACK, then reboot" is
+ * only honest when the ACK reached the host. Auto-consume OFF; the mock
+ * re-arms IN-ready on the 3rd CDCIsReady() poll after PutData (host
+ * consumes after a bounded delay). Frozen clock: flush may only return via
+ * the consume event, never via the cap. */
+static void test_flush_waits_for_final_packet_consumption(void) {
+    uint8_t tx[10];
+    fill_pattern(tx, sizeof(tx));
+    mock_usbuart_set_in_ready(1);
+    TEST_ASSERT_TRUE(link_write_all(tx, sizeof(tx)));
+    mock_usbuart_consume_after_polls(3u);
+    mock_usbuart_clear_log();
+    link_flush();
+    static const int expected[] = {10};
+    assert_putdata_chunks(expected, 1);
+    /* Bytes were handed to the endpoint... */
+    TEST_ASSERT_EQUAL_UINT(10u, mock_usbuart_tx_wire_len);
+    /* ...and the host took the final packet BEFORE flush returned:
+     * IN-ready is back. The pre-fix flush returned at ring-empty with
+     * IN-ready still low (packet stranded in the endpoint). */
+    TEST_ASSERT_EQUAL_UINT(1u, USBUART_CDCIsReady());
+    TEST_ASSERT_EQUAL_UINT(0u, s_now); /* completion, not the cap, ended it */
+}
+
+/* Same contract, bounded failure side: the host takes the queued final
+ * packet NEVER. Flush must return inside the same 50 ms cap (never hang),
+ * the handed-off bytes stay on the wire (the component cannot recall them),
+ * and the sticky stall is set per the documented policy (decision (c):
+ * host-gone bytes are lost). */
+static void test_flush_endpoint_wait_expires_bounded(void) {
+    uint8_t tx[10];
+    fill_pattern(tx, sizeof(tx));
+    mock_usbuart_set_in_ready(1);
+    TEST_ASSERT_TRUE(link_write_all(tx, sizeof(tx)));
+    s_step = 1u; /* 1 ms per time_ms() call: the cap is reachable */
+    link_flush();
+    TEST_ASSERT_EQUAL_UINT(10u, mock_usbuart_tx_wire_len); /* handed to endpoint */
+    TEST_ASSERT_EQUAL_UINT(0u, USBUART_CDCIsReady());      /* host never took it */
+    TEST_ASSERT_TRUE(s_now >= 50u && s_now <= 60u);        /* bounded, not spun out */
+}
+
+/* Sticky-stall interaction with the endpoint wait: after an endpoint-wait
+ * cap expiry, the next flush with a fresh refill must fast-drop while IN
+ * stays not-ready (no second cap spin — the loop_overrun rule), then, once
+ * the host resumes, drain fully INCLUDING the endpoint wait. */
+static void test_flush_endpoint_wait_expiry_sticky_then_recovers(void) {
+    uint8_t tx[10];
+    fill_pattern(tx, sizeof(tx));
+    mock_usbuart_set_in_ready(1);
+    TEST_ASSERT_TRUE(link_write_all(tx, sizeof(tx)));
+    s_step = 1u;
+    link_flush(); /* endpoint wait expires: sticky stall */
+    TEST_ASSERT_TRUE(s_now >= 50u);
+    uint32_t after_first = s_now;
+    /* Core refills while the host still is not polling IN: fast drop — the
+     * refill backlog is discarded per policy, so nothing of it survives. */
+    TEST_ASSERT_TRUE(link_write_all(tx, sizeof(tx)));
+    link_flush();
+    TEST_ASSERT_EQUAL_UINT(0u, s_now - after_first); /* zero clock advance */
+    /* Host returns and consumes the endpoint on the 2nd poll: a fresh
+     * flush drains fully, endpoint wait included. */
+    s_step = 0u;
+    mock_usbuart_set_in_ready(1);
+    mock_usbuart_consume_after_polls(2u);
+    TEST_ASSERT_TRUE(link_write_all(tx, sizeof(tx)));
+    link_flush();
+    TEST_ASSERT_EQUAL_UINT(20u, mock_usbuart_tx_wire_len); /* 10 + 10 */
+    TEST_ASSERT_EQUAL_UINT(1u, USBUART_CDCIsReady());      /* final packet consumed */
+}
+
 /* Link down: nothing in flight, flush returns immediately without touching
  * the CDC layer (frozen clock: a buggy loop would hang the test). */
 static void test_flush_noop_when_down(void) {
@@ -499,6 +575,9 @@ int main(void) {
     RUN_TEST(test_flush_refill_after_cap_drops_fast);
     RUN_TEST(test_flush_sticky_clears_when_host_returns);
     RUN_TEST(test_flush_cap_wrap_safe);
+    RUN_TEST(test_flush_waits_for_final_packet_consumption);
+    RUN_TEST(test_flush_endpoint_wait_expires_bounded);
+    RUN_TEST(test_flush_endpoint_wait_expiry_sticky_then_recovers);
     RUN_TEST(test_flush_noop_when_down);
     RUN_TEST(test_no_zlp_on_exact_multiple);
     RUN_TEST(test_getchar_never_called);
