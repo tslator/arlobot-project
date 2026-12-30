@@ -522,6 +522,19 @@ static void framing_frame_sink(void *user, const arlo_frame_t *frame) {
          * malformed-body BAD_PAYLOAD never bumps cmd_reject_count). */
         arlo_modectl_result_t mr = arlo_modectl_command(&app->modectl, frame->msg_id, frame->seq,
                                                         frame->body, frame->body_len);
+        if (mr == ARLO_MODECTL_CONSUMED && frame->msg_id == ARLO_MSG_ESTOP) {
+            /* ESTOP safe outputs (safety-v0 §8, arlobot-thlj.4): the ACK
+             * is already on the wire (modectl emits it before applying
+             * the effect and the sink is the synchronous drain), and
+             * exit_to_idle has moved the FSM — but the physical ports
+             * still hold the previous tick's PWM/relay until the next
+             * control tick. Push the safe outputs now, in the same step
+             * the frame is consumed, so sustained inbound traffic cannot
+             * keep stale motion applied past the ESTOP (the same
+             * synchronous pattern as the NVM_ERASE and LVD safe-state
+             * sites; the app is the sole owner of the motor ports). */
+            write_motor_outputs(0, 0, 0);
+        }
         if (mr == ARLO_MODECTL_REJECTED &&
             arlo_modectl_reject_reason(&app->modectl) == ARLO_MODECTL_REJECT_NONFINITE) {
             arlo_safety_cmd_reject(&app->safety);
@@ -738,6 +751,19 @@ void arlo_app_control_tick(arlo_app_t *app) {
         write_motor_outputs(0, 0, 0);
     }
     arlo_safety_tick(&app->safety, now); /* §4 loop-health feed (wall clock) */
+    /* Runtime-fault response (safety-v0 §5, arlobot-thlj.4): mirror a
+     * newly latched fault into modectl BEFORE this tick's PWM
+     * computation/write-out, so the tick in which the fault latches
+     * pushes the safe physical outputs (centered PWM, relay off) instead
+     * of stale motion — force IDLE drops relay_on here, and the shared
+     * write-out below lands the zeros in the same tick (the same
+     * synchronous pattern as the LVD consumer above). Encoder faults
+     * latch later in this tick, at the encoder sample below, and take
+     * this mirror on the next tick as before. */
+    if (app->safety.latched_mask != 0U && !app->modectl.fw_fault) {
+        arlo_modectl_set_fw_fault(&app->modectl, 1U);
+        arlo_modectl_force_idle(&app->modectl);
+    }
     arlo_pid_update(&app->pid, app->meas_l, app->meas_r);
     if (app->modectl.relay_on && !app->modectl.settle_hold) {
         if (app->modectl.mode == ARLO_MODE_PID) {
@@ -787,15 +813,11 @@ void arlo_app_control_tick(arlo_app_t *app) {
     }
     arlo_odom_update(&app->session.odom, app->virt_enc_l, app->virt_enc_r);
     /* Event-driven FAULT push (protocol §5.1 v0.2): exactly one frame per
-     * mask change (set or clear), never ACKed, no periodic stream. A newly
-     * latched fault also mirrors into modectl (force IDLE + block PID/RAW
-     * entry with NACK(FW_FAULT), safety-v0 §5). */
+     * mask change (set or clear), never ACKed, no periodic stream. The
+     * latched-fault → force-IDLE mirror moved earlier in the tick
+     * (arlobot-thlj.4) so the latching tick already writes safe outputs. */
     if (arlo_safety_take_mask_changed(&app->safety)) {
         push_fault_frame(app);
-    }
-    if (app->safety.latched_mask != 0U && !app->modectl.fw_fault) {
-        arlo_modectl_set_fw_fault(&app->modectl, 1U);
-        arlo_modectl_force_idle(&app->modectl);
     }
     fault_wdt_feed();
     app->uptime_ms += ARLO_APP_TICK_MS;
