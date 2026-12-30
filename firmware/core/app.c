@@ -984,8 +984,11 @@ void arlo_app_control_tick(arlo_app_t *app) {
         nr = (int32_t)app->odom_acc_r;
         app->odom_acc_l -= (float)nl;
         app->odom_acc_r -= (float)nr;
-        app->virt_enc_l += nl;
-        app->virt_enc_r += nr;
+        /* §4.1 two's-complement wrap convention, same unsigned-cast
+         * accumulation as the delta rule above: avoids signed-overflow UB
+         * while staying bit-identical on two's-complement targets. */
+        app->virt_enc_l = (int32_t)((uint32_t)app->virt_enc_l + (uint32_t)nl);
+        app->virt_enc_r = (int32_t)((uint32_t)app->virt_enc_r + (uint32_t)nr);
     }
     arlo_odom_update(&app->session.odom, app->virt_enc_l, app->virt_enc_r);
     /* Event-driven FAULT push (protocol §5.1 v0.2): exactly one frame per

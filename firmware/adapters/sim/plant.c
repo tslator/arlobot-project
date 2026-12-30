@@ -51,7 +51,10 @@ static void plant_step_wheel(arlo_sim_plant_wheel_t *w, const arlo_sim_plant_par
     w->acc += w->cps_meas * p->dt_ms / 1000.0f;
     dn = (int32_t)w->acc; /* C truncates toward zero, both signs */
     w->acc -= (float)dn;
-    w->enc += dn; /* i32 wrap is the §4.1 two's-complement convention */
+    /* i32 wrap is the §4.1 two's-complement convention; the unsigned-cast
+     * form keeps the accumulation defined (signed overflow is UB, the
+     * wrap itself is the intended contract). */
+    w->enc = (int32_t)((uint32_t)w->enc + (uint32_t)dn);
 }
 
 void arlo_sim_plant_step(arlo_sim_plant_t *p, int pwm_l_us, int pwm_r_us) {

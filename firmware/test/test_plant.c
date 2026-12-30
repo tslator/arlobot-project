@@ -104,6 +104,55 @@ void test_deterministic_replay(void) {
     TEST_ASSERT_EQUAL_FLOAT(plant.right.cps, other.right.cps);
 }
 
+/* Wrap-safe i32 delta (the §4.1 two's-complement rule the consumers use). */
+static int32_t enc_delta(int32_t from, int32_t to) {
+    return (int32_t)((uint32_t)to - (uint32_t)from);
+}
+
+/* Boundary crossings (arlobot-thlj.13): stepping across INT32_MAX must
+ * wrap to the negative end with defined two's-complement behavior (no
+ * signed-overflow UB), and the wrap-safe delta rule must keep reporting
+ * the true small per-tick motion across the seam. */
+void test_encoder_wraps_forward_at_int32_max(void) {
+    const int32_t seed = INT32_MAX - 1;
+    int32_t prev = seed;
+    int32_t total = 0;
+
+    plant.left.enc = seed;
+    for (int i = 0; i < 12; i++) { /* 5 us -> 45 cps -> <=1 count/tick */
+        arlo_sim_plant_step(&plant, 5, 0);
+        int32_t d = enc_delta(prev, plant.left.enc);
+        TEST_ASSERT_TRUE_MESSAGE(d >= 0 && d <= 1, "per-tick delta not small+positive");
+        total += d;
+        prev = plant.left.enc;
+    }
+    TEST_ASSERT_TRUE_MESSAGE(total >= 2, "counter never crossed INT32_MAX");
+    TEST_ASSERT_TRUE_MESSAGE(plant.left.enc < 0, "counter did not wrap to the negative end");
+    /* The wrap-safe total from the seed equals the summed per-tick deltas:
+     * the crossing is continuous for every consumer of the counter. */
+    TEST_ASSERT_EQUAL_INT32(total, enc_delta(seed, plant.left.enc));
+}
+
+/* Mirror case: stepping backward across INT32_MIN wraps to the positive
+ * end with the same defined wrap-safe continuity. */
+void test_encoder_wraps_backward_at_int32_min(void) {
+    const int32_t seed = INT32_MIN + 1;
+    int32_t prev = seed;
+    int32_t total = 0;
+
+    plant.left.enc = seed;
+    for (int i = 0; i < 12; i++) { /* -5 us -> -45 cps -> >=-1 count/tick */
+        arlo_sim_plant_step(&plant, -5, 0);
+        int32_t d = enc_delta(prev, plant.left.enc);
+        TEST_ASSERT_TRUE_MESSAGE(d <= 0 && d >= -1, "per-tick delta not small+negative");
+        total += d;
+        prev = plant.left.enc;
+    }
+    TEST_ASSERT_TRUE_MESSAGE(total <= -2, "counter never crossed INT32_MIN");
+    TEST_ASSERT_TRUE_MESSAGE(plant.left.enc > 0, "counter did not wrap to the positive end");
+    TEST_ASSERT_EQUAL_INT32(total, enc_delta(seed, plant.left.enc));
+}
+
 /* Unity already defines RUN_TEST; use our own name to avoid the clash. */
 #define RUN_CASE(t) UnityDefaultTestRun(t, #t, __LINE__)
 
@@ -116,5 +165,7 @@ int main(void) {
     RUN_CASE(test_counts_advance_above_floor);
     RUN_CASE(test_negative_pwm_runs_backward);
     RUN_CASE(test_deterministic_replay);
+    RUN_CASE(test_encoder_wraps_forward_at_int32_max);
+    RUN_CASE(test_encoder_wraps_backward_at_int32_min);
     return (int)UNITY_END();
 }

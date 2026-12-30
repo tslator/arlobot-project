@@ -2150,6 +2150,110 @@ static void test_status_resync_count_and_flag(void) {
     TEST_ASSERT_NOT_EQUAL(0U, st.flags & ARLO_STATUS_RESYNCED);
 }
 
+/* ---- encoder-counter wrap across the i32 boundaries (arlobot-thlj.13) ---
+ * The loop's virtual odometer counts accumulate with the defined §4.1
+ * two's-complement wrap across INT32_MAX / INT32_MIN: the wrap-safe
+ * per-tick deltas stay continuous and correct across the crossing, and
+ * the ODOM / ENCODERS telemetry reports the wrapped counts with the
+ * unchanged measured rate. */
+
+/* Wrap-safe add/delta (the §4.1 idiom the app and its consumers use). */
+static int32_t enc_add(int32_t x, int32_t d) {
+    return (int32_t)((uint32_t)x + (uint32_t)d);
+}
+static int32_t enc_delta(int32_t from, int32_t to) {
+    return (int32_t)((uint32_t)to - (uint32_t)from);
+}
+
+static void last_odom(arlo_odom_fields_t *f) {
+    for (size_t i = g_nreplies; i-- > 0U;) {
+        if (g_replies[i].id == ARLO_MSG_ODOM) {
+            TEST_ASSERT_EQUAL_INT(ARLO_OK,
+                                  arlo_odom_decode(g_replies[i].body, g_replies[i].blen, f));
+            return;
+        }
+    }
+    TEST_FAIL_MESSAGE("no ODOM frame emitted");
+}
+
+static void last_encoders(arlo_encoders_fields_t *f) {
+    for (size_t i = g_nreplies; i-- > 0U;) {
+        if (g_replies[i].id == ARLO_MSG_ENCODERS) {
+            TEST_ASSERT_EQUAL_INT(ARLO_OK,
+                                  arlo_encoders_decode(g_replies[i].body, g_replies[i].blen, f));
+            return;
+        }
+    }
+    TEST_FAIL_MESSAGE("no ENCODERS frame emitted");
+}
+
+/* One control tick with a wrap-safe encoder step on the fake. */
+static void tick_enc_wrap(int32_t dl, int32_t dr) {
+    g_enc_l = enc_add(g_enc_l, dl);
+    g_enc_r = enc_add(g_enc_r, dr);
+    g_out_len = 0;
+    g_now += 20U;
+    step();
+}
+
+static void test_encoder_wrap_across_int32_boundaries(void) {
+    arlo_odom_fields_t od;
+    arlo_encoders_fields_t en;
+    const int32_t seed = INT32_MAX - 10;
+
+    send_hello();
+    step();
+    send_cfg_set(ARLO_CFG_TELEM_ODOM_HZ, 100.0f);
+    send_cfg_set(ARLO_CFG_TELEM_ENC_HZ, 100.0f);
+    step();
+
+    /* Seed every encoder-domain ledger just under INT32_MAX: the fake
+     * carries the raw counts; the app fields are the loop's own raw /
+     * previous / virtual counts and the odometer's last-seen pair. */
+    g_enc_l = g_enc_r = seed;
+    app.enc_l = app.prev_enc_l = app.virt_enc_l = seed;
+    app.enc_r = app.prev_enc_r = app.virt_enc_r = seed;
+    app.session.odom.enc_l = app.session.odom.enc_r = seed;
+
+    /* Forward: +20 counts per 20 ms tick (1000 cps, plausible) crosses
+     * INT32_MAX on the first tick; the wrap-safe per-tick delta stays
+     * exactly +20 across the seam. */
+    for (int i = 0; i < 2; i++) {
+        int32_t before = app.virt_enc_l;
+        tick_enc_wrap(20, 20);
+        TEST_ASSERT_EQUAL_INT32_MESSAGE(20, enc_delta(before, app.virt_enc_l),
+                                        "virtual count delta not +20 across the wrap");
+        TEST_ASSERT_EQUAL_INT32(app.virt_enc_l, app.enc_l);
+        TEST_ASSERT_EQUAL_INT32(app.virt_enc_r, app.enc_r);
+        last_odom(&od);
+        TEST_ASSERT_EQUAL_INT32(app.enc_l, od.enc_l); /* reported value wrapped */
+        TEST_ASSERT_EQUAL_INT32(app.enc_r, od.enc_r);
+        TEST_ASSERT_FLOAT_WITHIN(1e-4f, 0.2199f, od.v); /* 1000 cps both wheels */
+        TEST_ASSERT_FLOAT_WITHIN(1e-6f, 0.0f, od.w);
+        last_encoders(&en);
+        TEST_ASSERT_EQUAL_INT32(app.enc_l, en.enc_l);
+        TEST_ASSERT_EQUAL_INT32(1000, en.cps_l);
+    }
+    TEST_ASSERT_TRUE_MESSAGE(app.virt_enc_l < 0, "virtual count never wrapped to the negative end");
+
+    /* Backward: -20 per tick crosses INT32_MIN back, deltas stay -20 and
+     * the reported rate is the unchanged -1000 cps. */
+    for (int i = 0; i < 2; i++) {
+        int32_t before = app.virt_enc_l;
+        tick_enc_wrap(-20, -20);
+        TEST_ASSERT_EQUAL_INT32_MESSAGE(-20, enc_delta(before, app.virt_enc_l),
+                                        "virtual count delta not -20 across the wrap");
+        last_odom(&od);
+        TEST_ASSERT_FLOAT_WITHIN(1e-4f, -0.2199f, od.v);
+        last_encoders(&en);
+        TEST_ASSERT_EQUAL_INT32(app.enc_l, en.enc_l);
+        TEST_ASSERT_EQUAL_INT32(-1000, en.cps_l);
+    }
+    /* Net of the four ticks is zero: the ledger is back at the seed, so
+     * the two crossings composed to an exact round trip. */
+    TEST_ASSERT_EQUAL_INT32(seed, app.virt_enc_l);
+}
+
 int main(void) {
     UNITY_BEGIN();
     RUN_TEST(test_reply_capture_capacity);
@@ -2196,5 +2300,6 @@ int main(void) {
     RUN_TEST(test_telem_tick_ceiling_rates);
     RUN_TEST(test_status_cadence_follows_config);
     RUN_TEST(test_status_resync_count_and_flag);
+    RUN_TEST(test_encoder_wrap_across_int32_boundaries);
     return UNITY_END();
 }
