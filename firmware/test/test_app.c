@@ -1307,6 +1307,96 @@ static void test_runtime_fault_safe_outputs_with_busy_inbound_queue(void) {
     TEST_ASSERT_EQUAL_UINT(ARLO_MODE_IDLE, app.modectl.mode);
 }
 
+/* Physical-reset boot contract (PSoC adapter): the RESET act is a real
+ * chip reset (fault_wdt_reboot → CySoftwareReset), so the rebooted
+ * firmware runs the natural boot with code 0 — the §5 RESET-only latch
+ * clear. A fault latched before the reset is gone (no IDLE-block), the
+ * outputs stay safe across the reboot, and a newcomer must HELLO again
+ * before anything moves. */
+static void test_clean_reboot_clears_latch_and_forces_rehello(void) {
+    arlo_reset_fields_t rst = {ARLO_RESET_MAGIC};
+    arlo_set_mode_fields_t mode = {ARLO_MODE_RAW};
+    arlo_raw_motor_fields_t raw = {100, 100};
+    arlo_nack_fields_t nack;
+    uint8_t body[ARLO_RESET_BODY_BYTES];
+    size_t n = 0;
+
+    send_hello();
+    step();
+    enter_raw_with_motion();
+    /* Drop the accumulated PONG/telemetry capture (the reply buffer is
+     * cumulative until zeroed — see the runtime-fault tests) so the
+     * latch/reset replies stay inside MAX_REPLIES. */
+    g_out_len = 0;
+    /* Latch a runtime fault (loop_overrun, 5 consecutive missed ticks)
+     * so the clear is observable: the app is now IDLE-blocked with the
+     * fault mirrored into modectl. */
+    for (int i = 0; i < 5; i++) {
+        g_now += 25U;
+        step();
+    }
+    TEST_ASSERT_NOT_EQUAL(0U, app.safety.latched_mask);
+    TEST_ASSERT_EQUAL_UINT(1U, app.modectl.fw_fault);
+
+    /* RESET commits: ACK out, clean reboot code for the adapter to act
+     * on with the physical reset. */
+    TEST_ASSERT_EQUAL_INT(ARLO_OK, arlo_reset_encode(&rst, body, sizeof body, &n));
+    send_msg(ARLO_MSG_RESET, body, n);
+    TEST_ASSERT_EQUAL_INT(1, step());
+    uint16_t code = 0xFFFFU;
+    TEST_ASSERT_EQUAL_INT(1, arlo_app_take_reboot(&app, &code));
+    TEST_ASSERT_EQUAL_UINT(0U, code);
+
+    /* Model the natural boot after the physical reset: the same
+     * boot_core(0) the boot table runs. A clean boot pushes no FAULT
+     * frame, clears the latch, and lands IDLE with the mirror off. */
+    g_out_len = 0;
+    arlo_app_boot(&app, 0U);
+    parse_replies();
+    TEST_ASSERT_EQUAL_INT(0, count_reply(ARLO_MSG_FAULT));
+    TEST_ASSERT_EQUAL_UINT(0U, app.safety.latched_mask);
+    TEST_ASSERT_EQUAL_UINT(0U, app.modectl.fw_fault);
+    TEST_ASSERT_EQUAL_UINT(ARLO_MODE_IDLE, app.modectl.mode);
+
+    /* Output safety across the reboot: pre-HELLO commands cannot move
+     * the motors — RAW is NACKed NOT_READY and no motor-port write
+     * happens; the safe state the latching tick wrote holds. */
+    g_nevt = 0;
+    g_out_len = 0;
+    n = 0;
+    TEST_ASSERT_EQUAL_INT(ARLO_OK, arlo_raw_motor_encode(&raw, body, sizeof body, &n));
+    send_msg(ARLO_MSG_RAW_MOTOR, body, n);
+    step();
+    int nacked = 0;
+    for (size_t i = 0; i < g_nreplies; i++) {
+        if (g_replies[i].id == ARLO_MSG_NACK &&
+            arlo_nack_decode(g_replies[i].body, g_replies[i].blen, &nack) == ARLO_OK &&
+            nack.err_code == ARLO_NACK_NOT_READY) {
+            nacked = 1;
+        }
+    }
+    TEST_ASSERT_EQUAL_INT_MESSAGE(1, nacked, "pre-HELLO RAW after reboot was not NACKed NOT_READY");
+    for (size_t i = 0; i < g_nevt; i++) {
+        TEST_ASSERT_MESSAGE(g_evt[i].kind != 'L' && g_evt[i].kind != 'R' && g_evt[i].kind != 'K',
+                            "motor port written pre-HELLO after the reboot");
+    }
+    TEST_ASSERT_EQUAL_INT(0, g_relay);
+    TEST_ASSERT_EQUAL_INT(0, g_pwm_l);
+    TEST_ASSERT_EQUAL_INT(0, g_pwm_r);
+
+    /* Re-HELLO: the session starts over, and once HELLO is done the
+     * IDLE-block is gone — mode entry is accepted again (this is what
+     * distinguishes the clean reboot from a fault boot). */
+    send_hello();
+    step();
+    TEST_ASSERT_EQUAL_INT(ARLO_SESSION_READY, app.session.state);
+    n = 0;
+    TEST_ASSERT_EQUAL_INT(ARLO_OK, arlo_set_mode_encode(&mode, body, sizeof body, &n));
+    send_msg(ARLO_MSG_SET_MODE, body, n);
+    step();
+    TEST_ASSERT_EQUAL_UINT(ARLO_MODE_RAW, app.modectl.mode);
+}
+
 /* With no link to report on, a fault boot latches silently (the report
  * belongs to the boot, but there is no wire): the S6 marker pattern. */
 static void test_boot_fault_without_link_is_silent(void) {
@@ -2493,6 +2583,7 @@ int main(void) {
     RUN_TEST(test_estop_safe_outputs_hold_under_busy_inbound_queue);
     RUN_TEST(test_runtime_fault_latching_tick_writes_safe_outputs);
     RUN_TEST(test_runtime_fault_safe_outputs_with_busy_inbound_queue);
+    RUN_TEST(test_clean_reboot_clears_latch_and_forces_rehello);
     RUN_TEST(test_boot_fault_without_link_is_silent);
     RUN_TEST(test_tx_error_is_sticky_and_consumed);
     RUN_TEST(test_timeout_clamp);

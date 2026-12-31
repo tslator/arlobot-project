@@ -570,3 +570,21 @@ observation, deviations.
   `arlo_wdt_enabled=0` and survives single-stepping; standalone
   superloop stall produces a WDT reset whose next boot latches fault
   code 2; supply droop below ≈2.95 V sets the LVD latch.
+- 2026-12-31, `arlobot-4jd6.8` landed (reboot act is a physical reset):
+  the superloop's `arlo_app_step() == 1` branch in `psoc_main.c` no
+  longer does a software `arlo_app_boot()` re-init — it takes the boot
+  code and calls the new `fault_wdt_reboot()` (`fault_wdt.c/.h`), which
+  writes the `.noinit` erase marker first when the code is 6, then
+  issues `CySoftwareReset()`. Every peripheral resets and the USB link
+  severs with them, so the boot table runs as the natural boot sequence
+  and a newcomer must HELLO again. The `CY_RESET_SW` cause decodes to
+  `RESET_CAUSE_SOFTWARE` and classifies to boot code 0 — the safety-v0
+  §5 RESET-only latch clear; the NVM_ERASE code-6 stays marker-owned.
+  `decode_reset_cause` is exposed as `fault_wdt_decode_reset_cause()`
+  for host tests only. Tests: `test_fault_wdt.c` gains the reboot-seam
+  cases (physical reset issued, marker-before-reset, software cause →
+  code 0) and `test_app.c` pins the core-side contract (latch cleared by
+  boot 0, motors IDLE-blocked pre-HELLO, re-HELLO re-opens control).
+  **On-target verification is deferred** to the existing hardware epic:
+  the reset act, peripheral reset, and USB re-enumeration after
+  `CySoftwareReset` are verified on the host adapter seam only.

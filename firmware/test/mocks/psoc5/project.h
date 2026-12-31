@@ -81,11 +81,18 @@ extern uint8 CyResetStatus;
 #define CY_RESET_GPIO0 (0x40u)
 #define CY_RESET_GPIO1 (0x80u)
 
+/* Software reset (CyLib.h). The real call never returns; the mock
+ * records the call (and fires the event hook, so a test can escape the
+ * caller's post-reset spin with siglongjmp). */
+void CySoftwareReset(void);
+
 /* Global interrupt mask (real: a macro over __disable_irq/__enable_irq
- * in cyfm3.h). Modeled as a function so the mock can log its position in
+ * in cyfm3.h, used WITHOUT parens — `CyGlobalIntDisable;`). Modeled as a
+ * macro over a recording function so the mock can log its position in
  * the call order (dbc_psoc5.c, bead arlobot-5ud7.2); the mock has no
  * interrupts to mask. */
-void CyGlobalIntDisable(void);
+void mock_psoc_global_int_disable(void);
+#define CyGlobalIntDisable mock_psoc_global_int_disable()
 
 /* Exception-vector plumbing fault_wdt.c uses (real definitions in
  * cytypes.h / Cm3Start.c): CY_ISR is a plain function on PSoC 5LP, and

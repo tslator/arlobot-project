@@ -28,6 +28,12 @@
  * (fault_wdt_boot_code) because that pattern always co-produces a WDT
  * reset and the marker.
  *
+ * Reboot entry (fault_wdt_reboot): the superloop's RESET / NVM_ERASE act
+ * is a physical CySoftwareReset, not a software re-init — peripherals
+ * reset and the USB link severs with them; an erase-failure code rides
+ * the .noinit marker across, and the software cause classifies to a
+ * clean boot (safety-v0 §5 RESET-only latch clear).
+ *
  * Debug safety (owner requirement): the WDT cannot be disabled or
  * reconfigured once CyWdtStart has run, so a live WDT would reset the
  * chip mid-single-step. fault_wdt_boot() therefore reads the ARM DHCSR
@@ -161,7 +167,7 @@ uint16_t fault_wdt_boot_code(reset_cause_t cause, bool marker_hard, bool marker_
     return 0u;
 }
 
-static reset_cause_t decode_reset_cause(uint8_t raw) {
+reset_cause_t fault_wdt_decode_reset_cause(uint8_t raw) {
     /* RESC bit map from CyLib.h (CY_RESET_*). Order matters: a WDT reset
      * can coexist with supply bits if the droop caused the stall, and
      * WDT is the cause the core must latch (safety §5 code 2). */
@@ -187,7 +193,7 @@ void fault_wdt_boot(void) {
     /* 1. Reset cause: CyResetStatus was latched from RESC by the
      * Creator startup code before main(); reading it here is just a RAM
      * read. */
-    arlo_reset_cause = decode_reset_cause(CyResetStatus);
+    arlo_reset_cause = fault_wdt_decode_reset_cause(CyResetStatus);
 
     /* 2. Marker channel: deliberately NOT touched — a warm reset must
      * carry the marker through. Invalid magic already reads as "no
@@ -217,6 +223,26 @@ void fault_wdt_boot(void) {
         arlo_wdt_enabled = 1u;
     } else {
         arlo_wdt_enabled = 0u;
+    }
+}
+
+void fault_wdt_reboot(uint16_t boot_code) {
+    /* The erase-failure taxonomy must survive the reset: the .noinit
+     * marker channel is the only carrier across a warm reset, and the
+     * marker-first boot classification turns it back into code 6 on the
+     * next boot (safety-v0 §4 C21, §5). A clean RESET-command boot
+     * (code 0) deliberately writes nothing: the CY_RESET_SW cause then
+     * classifies to 0 and the §5 RESET-only latch clear runs. */
+    if (boot_code == ARLO_FAULT_NVM_ERASE_FAILED) {
+        fault_marker_set(FAULT_MARKER_NVM_ERASE_FAILED);
+    }
+    CySoftwareReset();
+    /* Unreachable on device: CySoftwareReset never returns. If the reset
+     * somehow failed to fire, stop here without feeding — an armed WDT
+     * takes the same boot path shortly, with the marker (if any) still
+     * set; with the debug-skipped WDT the debugger simply halts here. */
+    for (;;) {
+        /* spin without feeding: see comment above */
     }
 }
 

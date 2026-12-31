@@ -31,7 +31,8 @@ enum {
      * around its wrapped fault_marker_set so the marker write lands in
      * the same ordered log as the pin writes. */
     MOCK_PSOC_GLOBAL_INT_DISABLE,
-    MOCK_PSOC_MARKER_SET
+    MOCK_PSOC_MARKER_SET,
+    MOCK_PSOC_SOFTWARE_RESET
 };
 
 #define MOCK_PSOC_LOG_MAX 64
@@ -84,6 +85,7 @@ void mock_psoc_record_event(int event, int value);
 extern unsigned mock_psoc_wdt_start_count;
 extern unsigned mock_psoc_wdt_clear_count;
 extern unsigned mock_psoc_ilo_start_count;
+extern unsigned mock_psoc_software_reset_count;
 extern uint8 mock_psoc_vd_reset_arg;
 extern uint8 mock_psoc_vd_threshold_arg;
 extern uint8 mock_psoc_vd_sticky_pending;

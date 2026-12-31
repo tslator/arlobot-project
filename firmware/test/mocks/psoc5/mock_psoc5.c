@@ -23,6 +23,7 @@ int mock_psoc_right_int_mask = 0xFFFF;
 unsigned mock_psoc_wdt_start_count = 0u;
 unsigned mock_psoc_wdt_clear_count = 0u;
 unsigned mock_psoc_ilo_start_count = 0u;
+unsigned mock_psoc_software_reset_count = 0u;
 uint8 mock_psoc_vd_reset_arg = 0xFF;
 uint8 mock_psoc_vd_threshold_arg = 0xFF;
 uint8 mock_psoc_vd_sticky_pending = 0u;
@@ -64,6 +65,7 @@ void mock_psoc_reset(void) {
     mock_psoc_wdt_start_count = 0u;
     mock_psoc_wdt_clear_count = 0u;
     mock_psoc_ilo_start_count = 0u;
+    mock_psoc_software_reset_count = 0u;
     mock_psoc_vd_reset_arg = 0xFF;
     mock_psoc_vd_threshold_arg = 0xFF;
     mock_psoc_vd_sticky_pending = 0u;
@@ -173,6 +175,14 @@ void CyILO_Start1K(void) {
     mock_psoc_ilo_start_count++;
 }
 
+/* Software reset (fault_wdt_reboot): records the call — and through it
+ * fires the event hook, so a test escapes the caller's never-returning
+ * spin with siglongjmp at the exact reset boundary. */
+void CySoftwareReset(void) {
+    mock_psoc_software_reset_count++;
+    record(MOCK_PSOC_SOFTWARE_RESET, -1);
+}
+
 void CyVdLvDigitEnable(uint8 reset, uint8 threshold) {
     mock_psoc_vd_reset_arg = reset;
     mock_psoc_vd_threshold_arg = threshold;
@@ -186,7 +196,8 @@ uint8 CyVdStickyStatus(uint8 mask) {
 }
 
 /* Global interrupt mask (dbc_psoc5.c, bead arlobot-5ud7.2): logged only
- * — the host process keeps its interrupts. */
-void CyGlobalIntDisable(void) {
+ * — the host process keeps its interrupts. Reached through the
+ * CyGlobalIntDisable macro (real Creator models it the same way). */
+void mock_psoc_global_int_disable(void) {
     record(MOCK_PSOC_GLOBAL_INT_DISABLE, -1);
 }

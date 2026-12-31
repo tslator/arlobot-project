@@ -2,8 +2,9 @@
  *
  * This is the composition root for the PSoC target, the twin of the sim's
  * adapters/sim/main.c: it owns only machine glue, while the whole
- * superloop policy lives in core/app.c (arlo_app_init / arlo_app_step /
- * arlo_app_boot). The boot table below binds the port adapters in this
+ * superloop policy lives in core/app.c (arlo_app_init / arlo_app_step;
+ * a reboot request is acted on as a physical reset via
+ * fault_wdt_reboot). The boot table below binds the port adapters in this
  * directory (motor PWM/relays, QuadDec encoders, SysTick time_ms, WDT
  * stub, EEPROM nvm, USBUART link) in the safety §3 order, then the loop
  * drives the app contract (arlobot-4uj / arlobot-9r6 / arlobot-6s6k);
@@ -194,11 +195,16 @@ int main(void) {
      * and runs the 20 ms control tick when due. The loop spins freely —
      * the tick is deadline-based inside step(), and the WDT debug-skip
      * (fault_wdt_boot) keeps single-stepping safe.
-     *  - step() returning 1 means RESET/NVM_ERASE committed: take the
-     *    boot code, re-run the boot sequence while the link is still
-     *    open, then sever the client (arlo_app_link_down) so a newcomer
-     *    must HELLO again (the PSoC analogue of the sim closing the
-     *    socket).
+     *  - step() returning 1 means RESET/NVM_ERASE committed: the ACK is
+     *    already on the wire (the core drains it before reporting, C21),
+     *    so the loop takes the boot code and performs a PHYSICAL reset
+     *    (fault_wdt_reboot → CySoftwareReset, never returns): every
+     *    peripheral resets and the USB link severs with it, so the boot
+     *    table above runs as the natural boot sequence. The software
+     *    reset cause classifies to boot code 0 — the §5 RESET-only latch
+     *    clear — and an erase-failure code 6 rides the .noinit marker
+     *    across the reset (marker-first classification). The severed
+     *    link forces a newcomer to HELLO again.
      *  - a sticky tx_error means a link_write_all failed mid-frame: the
      *    contract is to drop the client, same sever path. */
     for (;;) {
@@ -212,8 +218,7 @@ int main(void) {
         if (arlo_app_step(&s_app) == 1) {
             uint16_t boot_code = 0U;
             (void)arlo_app_take_reboot(&s_app, &boot_code);
-            arlo_app_boot(&s_app, boot_code);
-            arlo_app_link_down(&s_app);
+            fault_wdt_reboot(boot_code); /* never returns */
         }
         if (arlo_app_take_tx_error(&s_app)) {
             arlo_app_link_down(&s_app);
