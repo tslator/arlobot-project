@@ -194,15 +194,22 @@ typedef struct {
     /* Initial PID parameters/limits and odometer kinematics. The app
      * installs them at every boot (the live config store may override
      * pid/lim keys at runtime through CFG_SET; kin.* persists in the
-     * store for its consumers, matching the sim's historical wiring). */
+     * store for its consumers, matching the sim's historical wiring).
+     * pid_params/pid_limits may be NULL (the app keeps its zeroed
+     * defaults until the store or CFG_SET supplies them); odom_params
+     * is REQUIRED: the odometer divides by r, L and cpr every tick, so
+     * it must be non-NULL with all three strictly positive. */
     const arlo_pid_params_t *pid_params;
     const arlo_pid_limits_t *pid_limits;
-    const arlo_odom_params_t *odom_params;
+    const arlo_odom_params_t *odom_params; /* required, see above */
 } arlo_app_cfg_t;
 
 /* Install the app: binds every core module and runs the boot sequence
  * (nvm boot, config load, cal image, safety init) with a clean boot
- * cause. Call once at power-on. */
+ * cause. Call once at power-on. Preconditions (DBC_REQUIRE, labels 10..15
+ * of the "app" module): app and cfg non-NULL, cfg->odom_params non-NULL
+ * with r, L and cpr all strictly positive (a zero kinematic is a
+ * zero-divisor in the odometer). */
 void arlo_app_init(arlo_app_t *app, const arlo_app_cfg_t *cfg);
 
 /* The boot sequence proper (what a physical reset re-runs): re-inits

@@ -17,6 +17,8 @@
 
 #include "app.h"
 #include "arlobot_codec.h"
+#include "dbc.h"
+#include "dbc_test_handler.h"
 #include "encoder.h"
 #include "fault.h"
 #include "motor.h"
@@ -339,6 +341,7 @@ static float last_cfg_snapshot_value(void) {
 }
 
 void setUp(void) {
+    arlo_dbc_test_reset();
     memset(g_medium, 0, sizeof g_medium);
     memset(&g_in, 0, sizeof g_in);
     memset(&g_out, 0, sizeof g_out);
@@ -2254,6 +2257,100 @@ static void test_encoder_wrap_across_int32_boundaries(void) {
     TEST_ASSERT_EQUAL_INT32(seed, app.virt_enc_l);
 }
 
+/* ---- arlo_app_init preconditions (DBC_REQUIRE, "app" labels 10..15) -----
+ * One violation case per precondition: the fault must fire with the exact
+ * (module, kind, label) triple. Every require runs before the memset, so
+ * a violation call leaves the setUp-installed app untouched. */
+
+static arlo_app_cfg_t init_cfg_template(void) {
+    static const arlo_pid_params_t pid_params = {
+        2.0f, 0.0f, 0.0f, 2.0f, 0.0f, 0.0f, 0.16f, 0.035f, 1000.0f,
+    };
+    static const arlo_pid_limits_t pid_limits = {0.5f, 2.0f, 1.0f, 4.0f};
+    static const arlo_odom_params_t odom_params = {0.035f, 0.16f, 1000.0f};
+    arlo_app_cfg_t cfg;
+    memset(&cfg, 0, sizeof cfg);
+    cfg.board_id = 0x51C70001U;
+    cfg.git_hash = "test";
+    cfg.max_sample_hz = 100U;
+    cfg.nvm_ops = NULL;
+    cfg.pid_params = &pid_params;
+    cfg.pid_limits = &pid_limits;
+    cfg.odom_params = &odom_params;
+    return cfg;
+}
+
+/* Arm, call arlo_app_init expecting a REQUIRE fault with this label, and
+ * verify the triple; resets the capture so a test can chain cases.
+ * Nothing observable may follow the call inside the arm block: the
+ * handler's longjmp resumes at arm's stack position, so the verdict comes
+ * from arlo_dbc_test_expect (exactly one captured fault), not from a
+ * post-call flag — see dbc_test_handler.h's tight-pair guidance. */
+static void expect_init_require_fault(arlo_app_t *app_, const arlo_app_cfg_t *cfg_,
+                                      uint16_t label) {
+    if (arlo_dbc_test_arm() == 0) {
+        arlo_app_init(app_, cfg_);
+    }
+    arlo_dbc_test_disarm();
+    TEST_ASSERT_EQUAL_STRING("app", arlo_dbc_test_fault.module);
+    arlo_dbc_test_expect((int)DBC_KIND_REQUIRE, label);
+    arlo_dbc_test_reset();
+}
+
+static void test_init_valid_cfg_raises_no_fault(void) {
+    arlo_app_cfg_t cfg = init_cfg_template();
+    if (arlo_dbc_test_arm() == 0) {
+        arlo_app_init(&app, &cfg);
+    }
+    arlo_dbc_test_disarm();
+    arlo_dbc_test_expect_none();
+}
+
+static void test_init_null_app_faults(void) {
+    arlo_app_cfg_t cfg = init_cfg_template();
+    expect_init_require_fault(NULL, &cfg, 10U);
+}
+
+static void test_init_null_cfg_faults(void) {
+    expect_init_require_fault(&app, NULL, 11U);
+}
+
+static void test_init_null_odom_params_faults(void) {
+    arlo_app_cfg_t cfg = init_cfg_template();
+    cfg.odom_params = NULL;
+    expect_init_require_fault(&app, &cfg, 12U);
+}
+
+static void test_init_nonpositive_odom_r_faults(void) {
+    arlo_app_cfg_t cfg = init_cfg_template();
+    arlo_odom_params_t odom = {0.035f, 0.16f, 1000.0f};
+    cfg.odom_params = &odom;
+    odom.r = 0.0f;
+    expect_init_require_fault(&app, &cfg, 13U);
+    odom.r = -0.035f;
+    expect_init_require_fault(&app, &cfg, 13U);
+}
+
+static void test_init_nonpositive_odom_L_faults(void) {
+    arlo_app_cfg_t cfg = init_cfg_template();
+    arlo_odom_params_t odom = {0.035f, 0.16f, 1000.0f};
+    cfg.odom_params = &odom;
+    odom.L = 0.0f;
+    expect_init_require_fault(&app, &cfg, 14U);
+    odom.L = -0.16f;
+    expect_init_require_fault(&app, &cfg, 14U);
+}
+
+static void test_init_nonpositive_odom_cpr_faults(void) {
+    arlo_app_cfg_t cfg = init_cfg_template();
+    arlo_odom_params_t odom = {0.035f, 0.16f, 1000.0f};
+    cfg.odom_params = &odom;
+    odom.cpr = 0.0f;
+    expect_init_require_fault(&app, &cfg, 15U);
+    odom.cpr = -1000.0f;
+    expect_init_require_fault(&app, &cfg, 15U);
+}
+
 int main(void) {
     UNITY_BEGIN();
     RUN_TEST(test_reply_capture_capacity);
@@ -2301,5 +2398,12 @@ int main(void) {
     RUN_TEST(test_status_cadence_follows_config);
     RUN_TEST(test_status_resync_count_and_flag);
     RUN_TEST(test_encoder_wrap_across_int32_boundaries);
+    RUN_TEST(test_init_valid_cfg_raises_no_fault);
+    RUN_TEST(test_init_null_app_faults);
+    RUN_TEST(test_init_null_cfg_faults);
+    RUN_TEST(test_init_null_odom_params_faults);
+    RUN_TEST(test_init_nonpositive_odom_r_faults);
+    RUN_TEST(test_init_nonpositive_odom_L_faults);
+    RUN_TEST(test_init_nonpositive_odom_cpr_faults);
     return UNITY_END();
 }

@@ -11,11 +11,22 @@
 
 #include <string.h>
 
+#include "dbc.h"
 #include "encoder.h" /* ports/encoder.h */
 #include "fault.h"   /* ports/fault.h */
 #include "link.h"    /* ports/link.h */
 #include "motor.h"   /* ports/motor.h */
 #include "time.h"    /* ports/time.h */
+
+DBC_MODULE_NAME("app") // note: no trailing semicolon
+
+/* DBC label registry (core/dbc.h label policy; unique, never reused):
+ *  10  arlo_app_init: app != NULL
+ *  11  arlo_app_init: cfg != NULL
+ *  12  arlo_app_init: cfg->odom_params != NULL
+ *  13  arlo_app_init: odom r > 0 (wheel radius)
+ *  14  arlo_app_init: odom L > 0 (track width)
+ *  15  arlo_app_init: odom cpr > 0 (counts per wheel revolution) */
 
 /* Wheel-revolution constant for the cps <-> m/s conversions (the plant
  * and the odometer use the same 2*pi/cpr mapping). */
@@ -1173,6 +1184,15 @@ static void boot_core(arlo_app_t *app, uint16_t boot_code) {
 }
 
 void arlo_app_init(arlo_app_t *app, const arlo_app_cfg_t *cfg) {
+    /* Preconditions (app.h contract): the kinematics are a required
+     * argument because the odometer divides by r, L and cpr every tick —
+     * a zeroed or omitted struct silently produces inf/NaN poses. */
+    DBC_REQUIRE(10U, app != NULL);
+    DBC_REQUIRE(11U, cfg != NULL);
+    DBC_REQUIRE(12U, cfg->odom_params != NULL);
+    DBC_REQUIRE(13U, cfg->odom_params->r > 0.0f);
+    DBC_REQUIRE(14U, cfg->odom_params->L > 0.0f);
+    DBC_REQUIRE(15U, cfg->odom_params->cpr > 0.0f);
     memset(app, 0, sizeof *app);
     app->board_id = cfg->board_id;
     app->fw_major = cfg->fw_major;
@@ -1189,9 +1209,7 @@ void arlo_app_init(arlo_app_t *app, const arlo_app_cfg_t *cfg) {
     if (cfg->pid_limits != NULL) {
         app->pid_limits = *cfg->pid_limits;
     }
-    if (cfg->odom_params != NULL) {
-        app->odom_params = *cfg->odom_params;
-    }
+    app->odom_params = *cfg->odom_params;
     boot_core(app, 0U);
 }
 
