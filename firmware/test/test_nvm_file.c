@@ -1,6 +1,10 @@
 /* test_nvm_file.c — Unity suite for the sim file-NVRAM adapter: the
  * nvram-blob-v0 §9 file policy (T15) plus row read/write/erase
  * semantics, bounds, and the ports/nvm.h global delegation.
+ *
+ * Assumptions: the sim runs as an ordinary user that owns its state
+ * directory (no privilege elevation is assumed), and symlinks at the
+ * NVRAM path are refused outright rather than resolved.
  */
 #define _POSIX_C_SOURCE 200809L
 
@@ -52,6 +56,15 @@ static long file_size(const char *path) {
     struct stat st;
     TEST_ASSERT_EQUAL_INT_MESSAGE(0, stat(path, &st), "stat failed");
     return (long)st.st_size;
+}
+
+/* Reads the whole file into buf[0..len); fails the test on any short
+ * read or open error. Used to checksum files the adapter must not touch. */
+static void read_bytes(const char *path, uint8_t *buf, size_t len) {
+    FILE *f = fopen(path, "rb");
+    TEST_ASSERT_NOT_NULL_MESSAGE(f, "checksum read failed");
+    TEST_ASSERT_EQUAL_INT_MESSAGE((int)len, (int)fread(buf, 1, len, f), "checksum short read");
+    fclose(f);
 }
 
 /* Fills buf[0..len) with a deterministic pattern (seed + 7 per byte) so
@@ -246,6 +259,79 @@ void test_globals_delegate_to_activated(void) {
     nvm_file_close(&n);
 }
 
+/* Symlink policy: a symlink planted at the NVRAM path is refused with
+ * NVM_FILE_ERR_OPEN (ELOOP), never followed; the target stays a regular
+ * file, byte-for-byte unchanged. */
+void test_symlink_to_external_target_refused(void) {
+    char target[512];
+    snprintf(target, sizeof target, "%s/external_target.bin", g_dir);
+    nvm_file_t n;
+    const char *err = NULL;
+    uint8_t want[NVM_SIZE];
+    uint8_t got[NVM_SIZE];
+    struct stat st;
+
+    fill_pattern(want, NVM_SIZE, 0xC3);
+    plant_file(target, NVM_SIZE, 0x00);
+    {
+        FILE *f = fopen(target, "r+b");
+        TEST_ASSERT_NOT_NULL(f);
+        TEST_ASSERT_EQUAL_INT_MESSAGE((int)NVM_SIZE, (int)fwrite(want, 1, NVM_SIZE, f),
+                                      "target plant write");
+        fclose(f);
+    }
+    TEST_ASSERT_EQUAL_INT_MESSAGE(0, symlink(target, g_path), "symlink setup failed");
+
+    TEST_ASSERT_EQUAL_INT_MESSAGE(NVM_FILE_ERR_OPEN, nvm_file_open(&n, g_path, &err),
+                                  "symlink at the NVRAM path must be refused");
+    nvm_file_close(&n); /* fd already -1; close must be safe */
+
+    /* The target must be untouched: still a regular file, same bytes. */
+    TEST_ASSERT_EQUAL_INT(0, stat(target, &st));
+    TEST_ASSERT_TRUE_MESSAGE(S_ISREG(st.st_mode), "target must remain a regular file");
+    read_bytes(target, got, NVM_SIZE);
+    TEST_ASSERT_EQUAL_UINT8_ARRAY_MESSAGE(want, got, NVM_SIZE, "symlink target content changed");
+    unlink(target);
+}
+
+/* Same refusal for a wrong-size target: ELOOP fires before any size
+ * check, so the error is ERR_OPEN (not ERR_SIZE) and the target is intact. */
+void test_symlink_to_wrong_size_target_refused(void) {
+    char target[512];
+    snprintf(target, sizeof target, "%s/short_target.bin", g_dir);
+    nvm_file_t n;
+    const char *err = NULL;
+
+    plant_file(target, 16, 0x5A);
+    TEST_ASSERT_EQUAL_INT_MESSAGE(0, symlink(target, g_path), "symlink setup failed");
+
+    TEST_ASSERT_EQUAL_INT_MESSAGE(NVM_FILE_ERR_OPEN, nvm_file_open(&n, g_path, &err),
+                                  "symlink must be refused before any size check");
+    nvm_file_close(&n);
+    TEST_ASSERT_EQUAL_INT_MESSAGE(16, (int)file_size(target), "symlink target must be untouched");
+    unlink(target);
+}
+
+/* Newly created backing files are owner-only: with the umask pinned at
+ * 0022, the created file must carry exactly the 0600 owner-rw bits and
+ * no group/other bits (umask can only remove bits from the requested
+ * mode, so pinning it makes the check deterministic). */
+void test_created_file_is_owner_only(void) {
+    mode_t old_mask = umask(0022);
+    nvm_file_t n;
+    const char *err = NULL;
+    struct stat st;
+
+    TEST_ASSERT_EQUAL_INT_MESSAGE(NVM_FILE_OK, nvm_file_open(&n, g_path, &err), "open must create");
+    TEST_ASSERT_EQUAL_INT(0, stat(g_path, &st));
+    umask(old_mask);
+
+    TEST_ASSERT_EQUAL_INT_MESSAGE(0, (int)(st.st_mode & 0077),
+                                  "created file must have no group/other bits");
+    TEST_ASSERT_EQUAL_INT_MESSAGE(0600, (int)(st.st_mode & 0600), "created file must be owner-rw");
+    nvm_file_close(&n);
+}
+
 /* Unity already defines RUN_TEST; use our own name to avoid the clash. */
 #define RUN_CASE(t) UnityDefaultTestRun(t, #t, __LINE__)
 
@@ -259,5 +345,8 @@ int main(void) {
     RUN_CASE(test_bounds_and_alignment_rejected);
     RUN_CASE(test_erase_rows_zero_fills);
     RUN_CASE(test_globals_delegate_to_activated);
+    RUN_CASE(test_symlink_to_external_target_refused);
+    RUN_CASE(test_symlink_to_wrong_size_target_refused);
+    RUN_CASE(test_created_file_is_owner_only);
     return (int)UNITY_END();
 }

@@ -54,11 +54,15 @@ nvm_file_status_t nvm_file_open(nvm_file_t *n, const char *path, const char **er
         *err = NULL;
     }
 
-    fd = open(path, O_RDWR);
+    /* Policy: refuse symlinks outright (O_NOFOLLOW -> ELOOP flows into
+     * the open error path) so the adapter never reads or writes through
+     * a planted link, and create owner-only files (0600; umask can only
+     * remove bits, so the result is at most owner-rw). */
+    fd = open(path, O_RDWR | O_NOFOLLOW);
     if (fd < 0 && errno == ENOENT) {
         /* Missing file -> create, filled 0x00 (nvram §9). */
         static const uint8_t zeros[NVM_SIZE];
-        fd = open(path, O_RDWR | O_CREAT | O_EXCL, 0644);
+        fd = open(path, O_RDWR | O_CREAT | O_EXCL, 0600);
         if (fd < 0) {
             if (err != NULL) {
                 *err = msg_open;
