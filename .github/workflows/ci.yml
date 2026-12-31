@@ -47,7 +47,7 @@ jobs:
       # Actions pinned to the HEAD commit SHA of their v-tag (immutable),
       # version kept as a trailing comment; Dependabot bumps these
       # (.github/dependabot.yml).
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262  # v4
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
 
       # BuildKit + gha layer cache: the apt layer (build-essential, clang,
       # valgrind, ...) is the bulk of the image and only changes when
