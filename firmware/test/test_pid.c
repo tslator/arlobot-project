@@ -24,6 +24,11 @@
  *    uninterrupted run), never a giant jump.
  *  - Live lim.* updates (target re-clamp, smooth ramp down), ramp
  *    cancellation by a fresh CMD_VEL, reset semantics, null safety.
+ *  - Output postconditions (DBC_ENSURE, "pid" labels 100/101): a NaN
+ *    wheel output is caught at the end of arlo_pid_update (clamp_sym
+ *    passes NaN through, and the integrator's int16 cast of a NaN is
+ *    undefined), while hostile-but-legal host inputs through the public
+ *    API never fire the assert.
  *
  * Plan/decision IDs: B10
  */
@@ -32,6 +37,8 @@
 #include <string.h>
 
 #include "arlobot_codec.h"
+#include "dbc.h"
+#include "dbc_test_handler.h"
 #include "modectl.h"
 #include "odom.h"
 #include "pid.h"
@@ -83,7 +90,25 @@ static float afabs(float x) {
     return x < 0.0f ? -x : x;
 }
 
+/* Quiet NaN by bit pattern (keeps the suite free of libm and of
+ * 0.0f/0.0f constant-folding edge cases). */
+static float f_nan(void) {
+    static const uint32_t nan_bits = 0x7FC00000U;
+    float x;
+    memcpy(&x, &nan_bits, sizeof x);
+    return x;
+}
+
+/* +Inf by bit pattern (same rationale as f_nan). */
+static float f_inf(void) {
+    static const uint32_t inf_bits = 0x7F800000U;
+    float x;
+    memcpy(&x, &inf_bits, sizeof x);
+    return x;
+}
+
 void setUp(void) {
+    arlo_dbc_test_reset();
     arlo_pid_init(&p, &params_def, &limits_def);
 }
 
@@ -565,6 +590,173 @@ static void test_null_safety(void) {
     TEST_ASSERT_EQUAL_FLOAT_MESSAGE(limits_def.v_max, p.limits.v_max, "limits untouched");
 }
 
+/* ---- output postconditions (DBC_ENSURE, "pid" labels 100/101) -----------
+ * arlo_pid_update ends with one ensure per wheel: out_cps is finite and
+ * within +-ARLO_PID_CMD_CPS_MAX (the full commanded-cps range the
+ * integrator casts to int16_t). clamp_sym saturates every finite value
+ * but passes NaN through, so the violation cases inject NaN upstream of
+ * the clamp (a corrupted i_term or derivative state — the same anomaly
+ * the contract exists to catch) and show the ensure fires from the
+ * update. NaN in the limiter is absorbed by approach() (a NaN distance
+ * snaps to the target), pinned as a quiet case.
+ * Out-of-range finite outputs are unreachable by construction (clamp_sym
+ * saturates them), so the robustness half pins that huge/inf state is
+ * clamped back inside the bound without firing the assert. */
+
+/* Verdict for the armed call: exactly one pid/ENSURE fault with this
+ * label; resets the capture so a test can chain cases. */
+static void expect_pid_ensure(uint16_t label) {
+    arlo_dbc_test_disarm();
+    TEST_ASSERT_EQUAL_STRING("pid", arlo_dbc_test_fault.module);
+    arlo_dbc_test_expect((int)DBC_KIND_ENSURE, label);
+    arlo_dbc_test_reset();
+}
+
+static void test_dbc_nan_left_output_caught(void) {
+    /* 100: a NaN i_term survives clamp_sym (NaN fails every comparison),
+     * so the NaN output is caught before the caller can cast it. */
+    p.left.i_term = f_nan();
+    if (arlo_dbc_test_arm() == 0) {
+        arlo_pid_update(&p, 0.0f, 0.0f);
+    }
+    expect_pid_ensure(100U);
+}
+
+static void test_dbc_nan_right_output_caught(void) {
+    /* 101: the right-wheel check is independent of the left. */
+    p.right.i_term = f_nan();
+    if (arlo_dbc_test_arm() == 0) {
+        arlo_pid_update(&p, 0.0f, 0.0f);
+    }
+    expect_pid_ensure(101U);
+}
+
+static void test_dbc_nan_derivative_state_caught(void) {
+    /* 100: NaN in the stored previous error propagates through d_term
+     * into the left output (clamp_sym passes it through) and is caught.
+     * primed must be set: an unprimed wheel overwrites prev_err with the
+     * current error before the derivative is taken (no-kick rule). */
+    p.left.primed = 1U;
+    p.left.prev_err = f_nan();
+    if (arlo_dbc_test_arm() == 0) {
+        arlo_pid_update(&p, 0.0f, 0.0f);
+    }
+    expect_pid_ensure(100U);
+    /* 101: the same anomaly on the right channel. */
+    p.right.primed = 1U;
+    p.right.prev_err = f_nan();
+    if (arlo_dbc_test_arm() == 0) {
+        arlo_pid_update(&p, 0.0f, 0.0f);
+    }
+    expect_pid_ensure(101U);
+}
+
+static void test_dbc_nan_limiter_absorbed_by_ramp(void) {
+    /* NaN in the applied velocity is sanitized by the ramp itself:
+     * approach() sees a NaN distance (fails both comparisons) and snaps
+     * to the target, so no NaN reaches the wheel PIDs and the output
+     * postconditions stay quiet. */
+    if (arlo_dbc_test_arm() == 0) {
+        p.v_cmd = f_nan();
+        p.w_cmd = f_nan();
+        arlo_pid_update(&p, 0.0f, 0.0f);
+        TEST_ASSERT_EQUAL_FLOAT(0.0f, p.v_cmd);
+        TEST_ASSERT_EQUAL_FLOAT(0.0f, p.w_cmd);
+        TEST_ASSERT_EQUAL_FLOAT(0.0f, p.left.out_cps);
+        TEST_ASSERT_EQUAL_FLOAT(0.0f, p.right.out_cps);
+    }
+    arlo_dbc_test_disarm();
+    arlo_dbc_test_expect_none();
+}
+
+static void test_dbc_huge_and_inf_state_clamped_not_fired(void) {
+    /* Every finite (and infinite) anomaly is saturated back inside the
+     * bound by clamp_sym, so the postconditions stay quiet: the bound
+     * half of the ensure is defense in depth, not a routine tripwire. */
+    if (arlo_dbc_test_arm() == 0) {
+        p.left.i_term = 1.0e30f;
+        p.right.i_term = -1.0e30f;
+        arlo_pid_update(&p, 0.0f, 0.0f);
+        TEST_ASSERT_TRUE(afabs(p.left.out_cps) <= ARLO_PID_CMD_CPS_MAX);
+        TEST_ASSERT_TRUE(afabs(p.right.out_cps) <= ARLO_PID_CMD_CPS_MAX);
+        /* ±inf i_term: the ki*err*dt step keeps it infinite, and
+         * clamp_sym saturates inf to exactly the bound. */
+        p.left.i_term = f_inf();
+        p.right.i_term = -f_inf();
+        arlo_pid_update(&p, 0.0f, 0.0f);
+        TEST_ASSERT_EQUAL_FLOAT(ARLO_PID_CMD_CPS_MAX, p.left.i_term);
+        TEST_ASSERT_EQUAL_FLOAT(-ARLO_PID_CMD_CPS_MAX, p.right.i_term);
+    }
+    arlo_dbc_test_disarm();
+    arlo_dbc_test_expect_none();
+}
+
+static void test_dbc_hostile_host_input_never_fires(void) {
+    /* No host input can trigger the assert: huge finite CMD_VEL words
+     * (modectl's C22 guard rejects only non-finite f32s, so any finite
+     * value can reach the dispatcher — the lim clamp absorbs them),
+     * gains at the ROM ceiling [0,100], kinematics at both bound
+     * extremes (and broken values the setpoint guard zeroes), limits at
+     * their ROM bounds, encoder-domain measurements at the int32-delta
+     * ceiling, live limit changes, a negative accel (out-of-band
+     * config: approach freezes), and the timeout ramp. */
+    arlo_pid_params_t q;
+    arlo_pid_limits_t lim;
+    unsigned i;
+    if (arlo_dbc_test_arm() == 0) {
+        q = params_def;
+        q.kp_l = q.ki_l = q.kd_l = 100.0f;
+        q.kp_r = q.ki_r = q.kd_r = 100.0f;
+        lim.v_max = 2.0f;
+        lim.w_max = 6.0f;
+        lim.accel = 20.0f;
+        lim.accel_w = 40.0f;
+        arlo_pid_init(&p, &q, &lim);
+        /* Huge finite CMD_VEL: the target clamps to +-v_max/+-w_max. */
+        arlo_pid_set_target(&p, 3.4e38f, -3.4e38f);
+        /* Worst-case legal kinematics: k = cpr/(2*pi*r) at its max
+         * (cpr 10000, r 0.01) and the widest legal track. */
+        q.wheel_radius_m = 0.01f;
+        q.cpr = 10000.0f;
+        q.track_width = 2.0f;
+        arlo_pid_set_params(&p, &q);
+        /* Measurements at the encoder-domain ceiling (int32 delta over
+         * one 20 ms tick ~ 1.07e11 cps), alternating sign so err and
+         * d_term swing at maximum amplitude every tick. */
+        for (i = 0; i < 50U; i++) {
+            arlo_pid_update(&p, 1.0e11f, -1.0e11f);
+            arlo_pid_update(&p, -1.0e11f, 1.0e11f);
+        }
+        /* Broken kinematics: the guard forces both setpoints to 0. */
+        q.wheel_radius_m = 0.0f;
+        arlo_pid_set_params(&p, &q);
+        arlo_pid_update(&p, 0.0f, 0.0f);
+        q.cpr = -1.0f;
+        arlo_pid_set_params(&p, &q);
+        arlo_pid_update(&p, 0.0f, 0.0f);
+        /* Out-of-band negative accel (freezes the limiter) and a live
+         * limit drop mid-drive, then the timeout ramp to zero. */
+        lim.accel = -1.0f;
+        lim.accel_w = -1.0f;
+        arlo_pid_set_limits(&p, &lim);
+        for (i = 0; i < 10U; i++) {
+            arlo_pid_update(&p, 5.0e10f, -5.0e10f);
+        }
+        lim.accel = 0.05f;
+        lim.accel_w = 0.05f;
+        lim.v_max = 0.0f;
+        lim.w_max = 0.0f;
+        arlo_pid_set_limits(&p, &lim);
+        while (!arlo_pid_ramp_to_zero(&p)) {
+            arlo_pid_update(&p, 0.0f, 0.0f);
+        }
+        arlo_pid_reset(&p);
+        arlo_pid_update(&p, 0.0f, 0.0f);
+    }
+    arlo_dbc_test_disarm();
+    arlo_dbc_test_expect_none();
+}
+
 /* Unity already defines RUN_TEST; use our own name to avoid the clash. */
 #define RUN_CASE(t) UnityDefaultTestRun(t, #t, __LINE__)
 
@@ -581,5 +773,11 @@ int main(void) {
     RUN_CASE(test_stall_cfg_save_no_jump);
     RUN_CASE(test_limits_applied_live);
     RUN_CASE(test_null_safety);
+    RUN_CASE(test_dbc_nan_left_output_caught);
+    RUN_CASE(test_dbc_nan_right_output_caught);
+    RUN_CASE(test_dbc_nan_derivative_state_caught);
+    RUN_CASE(test_dbc_nan_limiter_absorbed_by_ramp);
+    RUN_CASE(test_dbc_huge_and_inf_state_clamped_not_fired);
+    RUN_CASE(test_dbc_hostile_host_input_never_fires);
     return (int)UNITY_END();
 }

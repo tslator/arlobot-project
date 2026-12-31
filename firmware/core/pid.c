@@ -11,8 +11,15 @@
  * access (mcu-firmware.md pid.c row).
  */
 #include "pid.h"
+#include "dbc.h"
 
 #include <stddef.h>
+
+DBC_MODULE_NAME("pid") // note: no trailing semicolon
+
+/* DBC label registry (core/dbc.h label policy; unique, never reused):
+ *  100 left wheel out_cps is finite and within +-ARLO_PID_CMD_CPS_MAX
+ *  101 right wheel out_cps is finite and within +-ARLO_PID_CMD_CPS_MAX */
 
 /* 2*pi without libm (decision A6): the m/s -> wheel-cps factor
  * k = cpr/(2*pi*r) in arlo_pid_update. */
@@ -45,6 +52,22 @@ static float clamp_sym(float x, float limit) {
         return -limit;
     }
     return x;
+}
+
+/* Finite test without libm (decision A6): NaN != itself, and among
+ * non-NaN values only 0 and +-Inf satisfy x + x == x (inf + inf == inf,
+ * and no finite nonzero float does). Used by the output postconditions
+ * in arlo_pid_update: clamp_sym alone cannot reject NaN because NaN
+ * fails every comparison and passes straight through it. */
+static int pid_finite(float x) {
+    return x == x && (x == 0.0f || x + x != x);
+}
+
+/* Output postcondition predicate: finite (rejects NaN, which clamp_sym
+ * passes through) and within the full commanded-cps range. */
+static int pid_output_ok(float out_cps) {
+    return pid_finite(out_cps) && out_cps <= ARLO_PID_CMD_CPS_MAX &&
+           out_cps >= -ARLO_PID_CMD_CPS_MAX;
 }
 
 /* One wheel PID step (see pid.h): P + clamped I + D on the cps error,
@@ -149,6 +172,29 @@ void arlo_pid_update(arlo_pid_t *p, float meas_l, float meas_r) {
     p->right.input = meas_r;
     pid_step(&p->left, p->params.kp_l, p->params.ki_l, p->params.kd_l);
     pid_step(&p->right, p->params.kp_r, p->params.ki_r, p->params.kd_r);
+    /* Postcondition (backstop, not a sanitizer): each wheel output is
+     * finite and within the full commanded-cps range before the
+     * integrator casts it to int16_t (a NaN cast is undefined).
+     * clamp_sym saturates every finite value to +-CMD_CPS_MAX but
+     * passes NaN through (NaN fails every comparison), so a violation
+     * here means an anomaly escaped the module's own clamping — the
+     * contract catches it instead of silently sanitizing it.
+     * No host input reaches this assert:
+     *  - CMD_VEL: modectl rejects non-finite f32 words (safety-v0 §7
+     *    C22 guard) before the dispatcher ever calls arlo_pid_set_target,
+     *    and the target clamps to lim.v_max/lim.w_max anyway;
+     *  - config: the pid.*, lim.* and kin.* keys pass only values inside
+     *    the finite ROM bounds of arlo_config_keys[] (the store's bounds
+     *    test rejects NaN and ±inf), so gains, accel steps and the
+     *    cps factor k stay finite and bounded;
+     *  - kinematics: a non-positive or non-finite r/cpr forces both
+     *    setpoints to 0 (guard above);
+     *  - measurements: the adapter derives meas_l/meas_r from int32
+     *    encoder deltas over the fixed dt, so err and d_term cannot
+     *    overflow to the inf - inf = NaN form at ROM-bounded gains.
+     * Pinned by the hostile-input and violation cases in test_pid.c. */
+    DBC_ENSURE(100U, pid_output_ok(p->left.out_cps));
+    DBC_ENSURE(101U, pid_output_ok(p->right.out_cps));
 }
 
 int arlo_pid_ramp_to_zero(arlo_pid_t *p) {
