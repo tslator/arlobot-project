@@ -323,8 +323,8 @@ wire instead of silently resetting.
 
 `fw_fault` = **STATUS.flags bit9** (additive definition of the reserved slot).
 Semantics: an internal firmware-health fault, distinct from `estop_latched` (bit0)
-and `nvm_error` (bit3). Any latched fault forces IDLE and blocks PID/RAW entry with
-`NACK(FW_FAULT)` (new error code **11**).
+and `nvm_error` (bit3). Any latched `fw_fault` code forces IDLE and blocks
+PID/RAW entry with `NACK(FW_FAULT)` (new error code **11**).
 
 | Code | Name | Trigger | Effect |
 |---|---|---|---|
