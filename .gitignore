@@ -41,3 +41,6 @@ snapshot_report.html
 ros/**/build/
 ros/**/install/
 ros/**/log/
+
+# Test artifacts
+cal-capture*
