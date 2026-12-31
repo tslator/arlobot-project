@@ -12,7 +12,10 @@
 # POSIX sh on purpose (same contract as run.sh / ci.sh).
 #
 # Commands:
-#   ci                  full §3.3 gate in the tools container (default)
+#   ci                  full §3.3 gate in the tools container (default). Takes
+#                       no step arguments — it always runs every step. For one
+#                       step or a subset, use the aliases below or call
+#                       tools/ci.sh directly via tools/run.sh (see README.md).
 #   build               configure + compile in the tools container (no tests)
 #   test                build + ctest + pytest only
 #   test-ctest [REGEX]  build + ctest -R REGEX (one test or a subset)
@@ -80,6 +83,11 @@ fi
 usage() {
   printf 'usage: tools/make.sh [ci|build|test|test-ctest|test-pytest|test-unit|test-integration|test-system|test-area <AREA>|test-changed|quick|test-times|valgrind|plt-scan|sanitize|tsan|codegen|sim|sim-smoke|cal|validate|format|docs|build-clean|toolchain-manifest|image|bridge|shell|tui]\n'
   printf 'All gate commands run inside the tools container via tools/run.sh.\n'
+  printf 'ci takes no step arguments (it runs every step). For a step subset, including the\n'
+  printf 'docker and beads-lint steps which have no alias here:\n'
+  printf "  ./tools/run.sh sh -c 'sh tools/bootstrap.sh && ./tools/ci.sh <steps...>'\n"
+  printf 'Known steps: codegen build test sim cal format docker valgrind sanitize beads-lint\n'
+  printf '             plt-scan tsan (opt-in)\n'
 }
 
 # Run gate steps in the tools container. bootstrap.sh is idempotent and keeps

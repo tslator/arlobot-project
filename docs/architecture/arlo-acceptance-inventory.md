@@ -41,10 +41,44 @@ those selectors later, but no existing test is renamed by this document.
 
 ## Runners and gates referenced below
 
-All commands run through the sanctioned tools container (ADR-0027/0028): `./tools/make.sh <cmd>`.
-`tools/ci.sh` is the push-time authority; its `ALL_STEPS` (full gate) is:
+All commands run through the sanctioned tools container (ADR-0027/0028): `./tools/make.sh <cmd>`
+(or `make <cmd>` on a host with make). `tools/make.sh` exposes the whole gate plus a few
+pre-defined subsets; **`ci` takes no step arguments** — it always runs every step.
+
+`tools/ci.sh` is the push-time authority and is the layer that accepts individual
+steps. Its `ALL_STEPS` (full gate) is:
 
 `codegen · build · test · sim · cal · format · docker · valgrind · sanitize · beads-lint`
+
+plus the opt-in extras `plt-scan` and `tsan`.
+
+To run an arbitrary step subset — including `docker` and `beads-lint`, which have no
+`tools/make.sh` alias — use the same container entry point `tools/make.sh` uses
+internally (its `gate()` function):
+
+```bash
+./tools/run.sh sh -c 'sh tools/bootstrap.sh && ./tools/ci.sh <steps...>'
+# e.g. ./tools/run.sh sh -c 'sh tools/bootstrap.sh && ./tools/ci.sh build plt-scan'
+```
+
+The `ci.sh <step>` shorthand in the table below denotes that step, not a distinct
+command. Where a `tools/make.sh` alias exists it is not always the same word, and
+some steps are run after an explicit build:
+
+| `ci.sh` step | `tools/make.sh` alias |
+| --- | --- |
+| `codegen` | `codegen` |
+| `build` | `build` |
+| `test` | `test` (`gate build test`) |
+| `sim` | `sim-smoke` (bare `make sim` is the operator foreground simulator, not this step) |
+| `cal` | `cal` |
+| `format` | `format` |
+| `docker` | — no alias |
+| `valgrind` | `valgrind` (`gate build valgrind`) |
+| `sanitize` | `sanitize` (own ASan+UBSan tree) |
+| `beads-lint` | — no alias |
+| `plt-scan` (opt-in) | `plt-scan` (`gate build plt-scan`) |
+| `tsan` (opt-in) | `tsan` (own TSan tree) |
 
 | Runner | What it executes |
 | --- | --- |

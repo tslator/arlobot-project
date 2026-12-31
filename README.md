@@ -154,6 +154,21 @@ make ci            # the full §3.3 gate, entirely inside the tools container
 ./tools/make.sh ci # same thing without make — required inside opencode-container
 ```
 
+`ci` runs **every** step and takes no step arguments — `make ci <step>` does not
+select a step (make reads the extra word as a second goal). To run one step or a
+subset, use the alias for it (`make build`, `make test`, `make codegen`,
+`make format`, `make valgrind`, `make sanitize`, `make tsan`, `make plt-scan`,
+`make sim-smoke`, `make cal`) or invoke `tools/ci.sh` directly through the same
+container entry point `tools/make.sh` uses:
+
+```bash
+./tools/run.sh sh -c 'sh tools/bootstrap.sh && ./tools/ci.sh <steps...>'
+```
+
+`tools/ci.sh` accepts: `codegen build test sim cal format docker valgrind sanitize
+beads-lint`, plus the opt-in `plt-scan` and `tsan`. The `docker` and `beads-lint`
+steps have no `make` alias, so that direct form is the only way to run them.
+
 Fail-fast steps (see `tools/ci.sh`): codegen audit + regen-diff → cmake
 build → ctest + pytest + vector-corpus self-check → sim
 smoke (the loopback session above, incl. the M1 vertical slice hello →
@@ -167,8 +182,8 @@ All commands (`tools/make.sh` prints the same list):
 
 ```
 ci  build  test  test-unit  test-integration  test-system  test-area  test-changed  quick  test-times
-test-ctest  test-pytest  valgrind  plt-scan  sanitize  codegen  sim  sim-smoke  tui
-cal  format  docs  build-clean  toolchain-manifest  image  bridge  shell
+test-ctest  test-pytest  valgrind  plt-scan  sanitize  tsan  codegen  sim  sim-smoke  tui
+cal  validate  format  docs  build-clean  toolchain-manifest  image  bridge  shell
 ```
 
 ## Repository layout

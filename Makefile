@@ -8,7 +8,11 @@
 .PHONY: ci container-ci build test test-ctest test-pytest test-unit test-integration test-system test-area test-changed quick test-times valgrind plt-scan sanitize tsan codegen sim sim-smoke tui cal validate format docs build-clean toolchain-manifest image bridge shell help
 .DEFAULT_GOAL := ci
 
-## ci: full §3.3 gate in the tools container (tools/make.sh)
+## ci: full §3.3 gate in the tools container — every step, no step-selection args
+# `ci` always runs the whole gate; it takes no step arguments. For one step or a
+# subset, use the aliases below (build, test, codegen, format, valgrind, sanitize,
+# tsan, plt-scan, sim-smoke, cal) or call tools/ci.sh directly through
+# tools/run.sh — see the "The gate" section of README.md.
 ci:
 	./tools/make.sh ci
 
