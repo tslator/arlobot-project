@@ -53,6 +53,7 @@ set describes the frozen design ahead of the first commit).
 | [arlo-maintenance-notes.md](arlo-maintenance-notes.md) | — | Maintenance-critical findings, hazards, and open questions |
 | [arlo-evidence.md](arlo-evidence.md) | — | Evidence ledger: facts, assumptions, unknowns with spec citations |
 | [arlo-traceability.md](arlo-traceability.md) | — | Trace chains for the highest-risk behaviors: spec section → component design → plan bead → test → evidence class (sim / F3 / F4) |
+| [arlo-acceptance-inventory.md](arlo-acceptance-inventory.md) | — | Acceptance evidence inventory: every prioritized spec requirement → its test/manual evidence, environment, runner/gate, and automated / manual / not-verified status, with the gap register |
 
 ### Component designs ([`docs/design/`](../design/))
 

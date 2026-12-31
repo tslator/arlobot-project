@@ -95,6 +95,7 @@ audit trail only).
 | [contributing.md](contributing.md) | Commit/bead/doc conventions, CI gate expectations |
 | [glossary.md](glossary.md) | Ubiquitous language shared by specs, code, and beads |
 | [design/psoc5-adapter-mapping.md](design/psoc5-adapter-mapping.md) | F2/F4 working analysis: legacy generated-code call sites → new port/adapter seam, open questions |
+| [architecture/arlo-acceptance-inventory.md](architecture/arlo-acceptance-inventory.md) | Acceptance-testing owners: every prioritized spec requirement mapped to its evidence, environment, gate, and status, plus the gap register |
 
 ## Reference material (read-only)
 
