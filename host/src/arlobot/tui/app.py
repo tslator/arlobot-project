@@ -16,7 +16,11 @@ on the reader thread — are forwarded into the UI thread with
 :meth:`App.post_message` (the one documented thread-safe Textual call).
 The non-blocking command paths (``send_estop`` / ``send_cmd_vel`` /
 ``submit``) only enqueue onto the reader's slots, so calling them from a
-binding action is safe by the session's own contract. The one exception
+binding action never blocks the UI thread — but they still require a live
+link (``_require_client``), so every sending binding must first guard on
+``session.connected`` and refuse with a log line rather than raise
+(arlobot-gqmf: an unguarded Ctrl-E crashed the app while disconnected).
+The one exception
 is the unmount stop path (bead arlobot-47w9.4): ``on_unmount`` sends the
 DRIVE-exit zero/IDLE pair straight through the client — the session's
 queues are purged by ``shutdown()``, so a queued stop could vanish
@@ -572,7 +576,18 @@ class ConsoleApp(App[None]):
         a nonzero CMD_VEL after 2 s without refresh, and the MCU
         validates every payload (S11) — the binding is the fastest
         path, not the only one.
+
+        While the link is down the send is refused with a log line
+        (arlobot-gqmf): ``send_estop`` requires a live reader, and an
+        exception here would tear down the app at the exact moment the
+        operator reaches for the panic key. The MCU's own CMD_VEL
+        timeout / link-loss path already covers the robot when there is
+        no link, and the optimistic latch must not claim a stop the MCU
+        never received.
         """
+        if not self.session.connected:
+            self._log("ESTOP refused: not connected (press c to reconnect)")
+            return
         self.session.send_estop()
         self.abort_teleop("ESTOP binding")
         self._estop_optimistic = True  # until the MCU flag or an ACK lands
