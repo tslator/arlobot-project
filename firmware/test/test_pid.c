@@ -13,10 +13,12 @@
  *    the real modectl seam (arlo_modectl_set_ramp_to_zero bound to
  *    arlo_pid_modectl_ramp_fn: expiry ramps the real limiter one sample
  *    per tick and auto-exits to IDLE exactly when the limiter hits 0).
- *  - Anti-windup: the integral contribution is clamped to the
- *    +-ARLO_PID_CMD_CPS_MAX full commanded-cps range (documented in
- *    pid.h), bounding the unwind after a long saturated error to
- *    CPS_MAX/(ki*|err|*dt) ticks.
+ *  - Anti-windup: the integral contribution is clamped to the wheel's
+ *    saturation bound (default the +-ARLO_PID_CMD_CPS_MAX full
+ *    commanded-cps range, per-wheel via
+ *    arlo_pid_set_saturation_bound — documented in pid.h), bounding the
+ *    unwind after a long saturated error to at most
+ *    bound/(ki*|err|*dt) ticks.
  *  - Tick-based stall (sim CFG_SAVE during PID driving): a wall-clock
  *    stall with no calls is indistinguishable from a gap in the call
  *    sequence — the post-stall step is exactly one tick's worth for both
@@ -290,6 +292,86 @@ static void test_anti_windup(void) {
         }
     }
     TEST_ASSERT_EQUAL_UINT_MESSAGE(98U, ticks_to_sign, "sign recovery at the clamped bound");
+}
+
+/* ---- per-wheel saturation bound (cal-table top anti-windup) --------------
+ * The integrator lowers each wheel's clamp from the 8000 table-domain cap
+ * to the loaded cal table's top cps (pid.h anti-windup contract). Same
+ * pure-integral channel as test_anti_windup: err = k cps ~ 4103, so the
+ * i_term step is ki*err*dt ~ 82 cps/tick. */
+
+static void test_saturation_bound_per_wheel(void) {
+    arlo_pid_params_t q;
+    unsigned i;
+    unsigned l_sign = 0;
+    unsigned r_sign = 0;
+    /* Left bound 4100 (a realistic captured table top, cal-capture §3),
+     * right bound 6000: the clamps are per-side, not one global value. */
+    q = params_def;
+    q.kp_l = 0.0f;
+    q.ki_l = 1.0f;
+    q.kd_l = 0.0f;
+    q.kp_r = 0.0f;
+    q.ki_r = 1.0f;
+    q.kd_r = 0.0f;
+    q.track_width = 0.0f;
+    arlo_pid_init(&p, &q, &limits_instant);
+    arlo_pid_set_saturation_bound(&p, 4100.0f, 6000.0f);
+    arlo_pid_set_target(&p, 1.0f, 0.0f);
+    for (i = 1; i <= 400; i++) {
+        arlo_pid_update(&p, 0.0f, 0.0f);
+        TEST_ASSERT_TRUE_MESSAGE(afabs(p.left.i_term) <= 4100.0f, "left integral at 4100");
+        TEST_ASSERT_TRUE_MESSAGE(afabs(p.left.out_cps) <= 4100.0f, "left output at 4100");
+        TEST_ASSERT_TRUE_MESSAGE(afabs(p.right.i_term) <= 6000.0f, "right integral at 6000");
+        TEST_ASSERT_TRUE_MESSAGE(afabs(p.right.out_cps) <= 6000.0f, "right output at 6000");
+    }
+    TEST_ASSERT_EQUAL_FLOAT_MESSAGE(4100.0f, p.left.i_term, "left clamped at table top");
+    TEST_ASSERT_EQUAL_FLOAT_MESSAGE(4100.0f, p.left.out_cps, "left output at table top");
+    TEST_ASSERT_EQUAL_FLOAT_MESSAGE(6000.0f, p.right.i_term, "right clamped at its bound");
+    TEST_ASSERT_EQUAL_FLOAT_MESSAGE(6000.0f, p.right.out_cps, "right output at its bound");
+    /* Error reversal: each side unwinds at ~82 cps/tick from ITS bound —
+     * left crosses zero after ~4100/82 ~ 50 ticks (the 8000 domain cap
+     * would need 98, see test_anti_windup), right after ~6000/82 ~ 74.
+     * The long saturated error recovers within the per-wheel bound. */
+    arlo_pid_set_target(&p, -1.0f, 0.0f);
+    for (i = 1; i <= 90; i++) {
+        arlo_pid_update(&p, 0.0f, 0.0f);
+        if (p.left.out_cps < 0.0f && l_sign == 0) {
+            l_sign = i;
+        }
+        if (p.right.out_cps < 0.0f && r_sign == 0) {
+            r_sign = i;
+        }
+    }
+    TEST_ASSERT_TRUE_MESSAGE(l_sign >= 49U && l_sign <= 51U, "left sign recovery ~50 ticks");
+    TEST_ASSERT_TRUE_MESSAGE(r_sign >= 73U && r_sign <= 75U, "right sign recovery ~74 ticks");
+}
+
+static void test_saturation_bound_defaults(void) {
+    /* Default-bound regression (no table loaded): a fresh init leaves
+     * sat_bound unset (0) and the step behaves exactly as before — the
+     * existing test_anti_windup pins the unchanged 8000 clamp. */
+    TEST_ASSERT_EQUAL_FLOAT_MESSAGE(0.0f, p.left.sat_bound, "init leaves the bound unset");
+    TEST_ASSERT_EQUAL_FLOAT_MESSAGE(0.0f, p.right.sat_bound, "init leaves the bound unset");
+    /* Out-of-band setter values fall back to the domain cap: 0, negative,
+     * NaN, +inf and above-cap all become 8000; the cap itself stays. */
+    arlo_pid_set_saturation_bound(&p, 0.0f, -4100.0f);
+    TEST_ASSERT_EQUAL_FLOAT(ARLO_PID_CMD_CPS_MAX, p.left.sat_bound);
+    TEST_ASSERT_EQUAL_FLOAT(ARLO_PID_CMD_CPS_MAX, p.right.sat_bound);
+    arlo_pid_set_saturation_bound(&p, f_nan(), f_inf());
+    TEST_ASSERT_EQUAL_FLOAT(ARLO_PID_CMD_CPS_MAX, p.left.sat_bound);
+    TEST_ASSERT_EQUAL_FLOAT(ARLO_PID_CMD_CPS_MAX, p.right.sat_bound);
+    arlo_pid_set_saturation_bound(&p, 9000.0f, ARLO_PID_CMD_CPS_MAX);
+    TEST_ASSERT_EQUAL_FLOAT(ARLO_PID_CMD_CPS_MAX, p.left.sat_bound);
+    TEST_ASSERT_EQUAL_FLOAT(ARLO_PID_CMD_CPS_MAX, p.right.sat_bound);
+    /* A real bound survives a mode-exit reset (the table stays loaded,
+     * the bound is configuration, not drive state). */
+    arlo_pid_set_saturation_bound(&p, 4100.0f, 4200.0f);
+    arlo_pid_reset(&p);
+    TEST_ASSERT_EQUAL_FLOAT(4100.0f, p.left.sat_bound);
+    TEST_ASSERT_EQUAL_FLOAT(4200.0f, p.right.sat_bound);
+    /* NULL safety. */
+    arlo_pid_set_saturation_bound(NULL, 4100.0f, 4100.0f);
 }
 
 /* ---- CMD_VEL timeout ramp-to-zero through the limiter -------------------- */
@@ -768,6 +850,8 @@ int main(void) {
     RUN_CASE(test_gains_applied_live);
     RUN_CASE(test_ramp_rate_bounds);
     RUN_CASE(test_anti_windup);
+    RUN_CASE(test_saturation_bound_per_wheel);
+    RUN_CASE(test_saturation_bound_defaults);
     RUN_CASE(test_ramp_to_zero_bounds);
     RUN_CASE(test_modectl_seam_timeout_ramps_real_limiter);
     RUN_CASE(test_stall_cfg_save_no_jump);

@@ -2040,8 +2040,9 @@ static void put_u16_le(uint8_t *p, uint16_t v) {
 }
 
 /* A valid §6 cal body (n = 2 per side: (1500 us, 0 cps) -> (pwm_hi,
- * 8000 cps)), CRC'd like the nvram suite builds one. */
-static void make_cal_body(uint8_t *body, int pwm_hi) {
+ * cps_top)), CRC'd like the nvram suite builds one. The tops may differ
+ * per side to exercise the per-side PID anti-windup bound. */
+static void make_cal_body_cps(uint8_t *body, int pwm_hi, int cps_l_top, int cps_r_top) {
     arlo_cal_write_table_fields_t f;
     uint8_t arrays[128];
     size_t len = 0;
@@ -2056,8 +2057,8 @@ static void make_cal_body(uint8_t *body, int pwm_hi) {
     }
     f.pwm_l_us[1] = (int16_t)pwm_hi;
     f.pwm_r_us[1] = (int16_t)pwm_hi;
-    f.cps_l[1] = 8000;
-    f.cps_r[1] = 8000;
+    f.cps_l[1] = (int16_t)cps_l_top;
+    f.cps_r[1] = (int16_t)cps_r_top;
     for (i = 0; i < ARLO_CALTAB_MAX_POINTS; i++) {
         put_u16_le(arrays + off, (uint16_t)f.pwm_l_us[i]);
         off += 2;
@@ -2078,6 +2079,11 @@ static void make_cal_body(uint8_t *body, int pwm_hi) {
     TEST_ASSERT_EQUAL_INT_MESSAGE(ARLO_OK, arlo_cal_write_table_encode(&f, body, 134, &len),
                                   "cal encode");
     TEST_ASSERT_EQUAL_INT_MESSAGE(134, (int)len, "cal body len");
+}
+
+/* The common case: both sides top out at the 8000 cps domain cap. */
+static void make_cal_body(uint8_t *body, int pwm_hi) {
+    make_cal_body_cps(body, pwm_hi, 8000, 8000);
 }
 
 static void send_cal_write(const uint8_t *body) {
@@ -2237,6 +2243,49 @@ static void test_caltab_write_clear_and_reboot_reload(void) {
     step();
     drive_pid_still(0.05f, 40);
     TEST_ASSERT_TRUE_MESSAGE(g_pwm_l > 0 && g_pwm_l < 100, "persisted table reloads at boot");
+}
+
+/* A loaded table's top cps point is the per-wheel PID anti-windup
+ * saturation bound (pid.h contract): with a stuck encoder the integral
+ * and output clamp at each side's table top — not the 8000 table-domain
+ * cap — and CAL_CLEAR (identity fallback, no tighter bound known)
+ * restores the 8000 default. */
+static void test_caltab_top_bounds_pid_anti_windup(void) {
+    uint8_t body[ARLO_CAL_WRITE_TABLE_BODY_BYTES];
+
+    send_hello();
+    step();
+    /* The harness seeds a kp-only loop; give both wheels an integral so
+     * the anti-windup clamp is exercised (CFG_SET applies live, §7). */
+    send_cfg_set(ARLO_CFG_PID_KI_L, 2.0f);
+    send_cfg_set(ARLO_CFG_PID_KI_R, 2.0f);
+    step();
+
+    /* Table with per-side tops: left 4100, right 5200 cps. */
+    make_cal_body_cps(body, 2000, 4100, 5200);
+    send_cal_write(body);
+    step();
+
+    /* Stuck encoders (measured 0) at full v_max (0.5 m/s harness limit):
+     * the error stays ~2273 cps, so the integral saturates at each
+     * side's table top and the output clamps there too. */
+    drive_pid_still(0.5f, 150);
+    TEST_ASSERT_EQUAL_FLOAT_MESSAGE(4100.0f, app.pid.left.i_term, "left i_term at table top");
+    TEST_ASSERT_EQUAL_FLOAT_MESSAGE(4100.0f, app.pid.left.out_cps, "left out at table top");
+    TEST_ASSERT_EQUAL_FLOAT_MESSAGE(5200.0f, app.pid.right.i_term, "right i_term at table top");
+    TEST_ASSERT_EQUAL_FLOAT_MESSAGE(5200.0f, app.pid.right.out_cps, "right out at table top");
+
+    /* CAL_CLEAR: identity fallback for this boot, so no tighter bound is
+     * known and the integral may climb past the old table top up to the
+     * 8000 domain cap (pid.h documents why the default stays). */
+    send_cal_clear();
+    step();
+    drive_pid_still(0.5f, 150);
+    TEST_ASSERT_TRUE_MESSAGE(app.pid.left.i_term > 4100.0f, "identity bound above the table top");
+    TEST_ASSERT_EQUAL_FLOAT_MESSAGE(ARLO_PID_CMD_CPS_MAX, app.pid.left.i_term,
+                                    "left back at the 8000 default");
+    TEST_ASSERT_EQUAL_FLOAT_MESSAGE(ARLO_PID_CMD_CPS_MAX, app.pid.right.i_term,
+                                    "right back at the 8000 default");
 }
 
 /* ---- telemetry scheduling + STATUS diagnostics (arlobot-thlj.12) -------- */
@@ -2737,6 +2786,7 @@ int main(void) {
     RUN_TEST(test_caltab_mirror_symmetry);
     RUN_TEST(test_caltab_identity_fallback_drives);
     RUN_TEST(test_caltab_write_clear_and_reboot_reload);
+    RUN_TEST(test_caltab_top_bounds_pid_anti_windup);
     RUN_TEST(test_telem_nondivisor_rate_average);
     RUN_TEST(test_telem_zero_rate_off);
     RUN_TEST(test_telem_rom_default_rates);

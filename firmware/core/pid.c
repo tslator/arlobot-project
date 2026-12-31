@@ -3,8 +3,8 @@
  * B10 fixed dt). See pid.h for the full contract: fixed 20 ms samples
  * only (no clock reads), immediate lim clamp on the target with a
  * per-sample accel ramp on the applied velocity, the chassis -> wheel-cps
- * setpoint conversion (§4.1(3) inverse), per-wheel discrete PID with an
- * integral clamp for anti-windup, and the ramp-to-zero limiter behind
+ * setpoint conversion (§4.1(3) inverse), per-wheel discrete PID with a
+ * per-wheel anti-windup integral clamp, and the ramp-to-zero limiter behind
  * arlo_modectl_set_ramp_to_zero (adapter: arlo_pid_modectl_ramp_fn).
  *
  * Pure C11: no libc beyond stddef (NULL), no libm (decision A6), no port
@@ -71,10 +71,18 @@ static int pid_output_ok(float out_cps) {
 }
 
 /* One wheel PID step (see pid.h): P + clamped I + D on the cps error,
- * saturated to the +-ARLO_PID_CMD_CPS_MAX commanded range. */
+ * saturated to the wheel's saturation bound. The bound is the loaded
+ * cal table's top cps (set by the integrator via
+ * arlo_pid_set_saturation_bound); a wheel that was never given one
+ * (zero-initialized state, or an out-of-band stored value) uses the
+ * full +-ARLO_PID_CMD_CPS_MAX domain cap. NaN fails both comparisons
+ * and lands on the default. */
 static void pid_step(arlo_pid_wheel_t *w, float kp, float ki, float kd) {
     float d_term;
     float out;
+    float lim = (w->sat_bound > 0.0f && w->sat_bound <= ARLO_PID_CMD_CPS_MAX)
+                    ? w->sat_bound
+                    : ARLO_PID_CMD_CPS_MAX;
 
     w->err = w->setpoint - w->input;
     if (!w->primed) {
@@ -84,12 +92,12 @@ static void pid_step(arlo_pid_wheel_t *w, float kp, float ki, float kd) {
         w->primed = 1U;
     }
     /* Integral with anti-windup clamp (pid.h): the ki*err*dt step is
-     * applied, then i_term is clamped to +-CMD_CPS_MAX so the integral
-     * alone can never demand more than full-scale commanded speed. */
-    w->i_term = clamp_sym(w->i_term + ki * w->err * ARLO_PID_DT_S, ARLO_PID_CMD_CPS_MAX);
+     * applied, then i_term is clamped to +-sat_bound so the integral
+     * alone can never demand more than the wheel can deliver. */
+    w->i_term = clamp_sym(w->i_term + ki * w->err * ARLO_PID_DT_S, lim);
     d_term = kd * (w->err - w->prev_err) / ARLO_PID_DT_S;
     w->prev_err = w->err;
-    out = clamp_sym(kp * w->err + w->i_term + d_term, ARLO_PID_CMD_CPS_MAX);
+    out = clamp_sym(kp * w->err + w->i_term + d_term, lim);
     w->out_cps = out;
 }
 
@@ -124,6 +132,25 @@ void arlo_pid_set_limits(arlo_pid_t *p, const arlo_pid_limits_t *limits) {
      * per-sample accel limits on the next updates (never a jump). */
     p->target_v = clamp_sym(p->target_v, p->limits.v_max);
     p->target_w = clamp_sym(p->target_w, p->limits.w_max);
+}
+
+/* Effective per-wheel bound: keep a sane positive value at or below the
+ * table-domain cap; anything else (0 = never set, negative, NaN/inf,
+ * above the cap) falls back to the default full-domain bound. NaN fails
+ * every comparison, so it lands on the default. */
+static float sanitize_bound(float bound) {
+    if (bound > 0.0f && bound <= ARLO_PID_CMD_CPS_MAX) {
+        return bound;
+    }
+    return ARLO_PID_CMD_CPS_MAX;
+}
+
+void arlo_pid_set_saturation_bound(arlo_pid_t *p, float bound_l, float bound_r) {
+    if (p == NULL) {
+        return;
+    }
+    p->left.sat_bound = sanitize_bound(bound_l);
+    p->right.sat_bound = sanitize_bound(bound_r);
 }
 
 void arlo_pid_set_target(arlo_pid_t *p, float v, float w) {
@@ -221,14 +248,21 @@ int arlo_pid_modectl_ramp_fn(void *user) {
 void arlo_pid_reset(arlo_pid_t *p) {
     arlo_pid_params_t params;
     arlo_pid_limits_t limits;
+    float bound_l;
+    float bound_r;
 
     if (p == NULL) {
         return;
     }
-    /* Keep the tuned gains/limits; zero everything the drive owns. */
+    /* Keep the tuned gains/limits and the calibration-derived per-wheel
+     * saturation bounds; zero everything the drive owns. */
     params = p->params;
     limits = p->limits;
+    bound_l = p->left.sat_bound;
+    bound_r = p->right.sat_bound;
     *p = (arlo_pid_t){0};
     p->params = params;
     p->limits = limits;
+    p->left.sat_bound = bound_l;
+    p->right.sat_bound = bound_r;
 }

@@ -60,19 +60,35 @@
  *
  * Per-wheel PID (independent left/right, discrete, fixed dt):
  *   err     = setpoint - input        (cps)
- *   i_term  = clamp(i_term + ki*err*dt, +-ARLO_PID_CMD_CPS_MAX)
+ *   i_term  = clamp(i_term + ki*err*dt, +-sat_bound)
  *   d_term  = kd*(err - prev_err)/dt  (prev_err primed on the first
  *                                      tick after reset: D = 0)
- *   out_cps = clamp(kp*err + i_term + d_term, +-ARLO_PID_CMD_CPS_MAX)
+ *   out_cps = clamp(kp*err + i_term + d_term, +-sat_bound)
  *
  * Anti-windup (documented contract, tested in test_pid.c): the integral
- * contribution is clamped to +-ARLO_PID_CMD_CPS_MAX, the full commanded
- * cps range, so ki*integral alone can never demand more than full-scale
- * speed. This bounds the unwind after a long saturated error to at most
- * CPS_MAX/(ki*|err|*dt) ticks — after that the output tracks the error
- * sign again (no deep windup lock-in). The output itself saturates at
- * +-ARLO_PID_CMD_CPS_MAX = 8000 cps, the §6/cal-capture full-scale
- * calibration point.
+ * contribution is clamped to +-sat_bound, the wheel's saturation bound
+ * (arlo_pid_wheel_t.sat_bound), so ki*integral alone can never demand
+ * more than that wheel can deliver. This bounds the unwind after a long
+ * saturated error to at most sat_bound/(ki*|err|*dt) ticks — after that
+ * the output tracks the error sign again (no deep windup lock-in). The
+ * output itself saturates at the same per-wheel bound.
+ *
+ * Per-wheel saturation bound: sat_bound defaults to
+ * ARLO_PID_CMD_CPS_MAX = 8000 cps, which is the §6 table-domain cap, not
+ * what the plant reaches — every captured curve tops out near ~4100 cps
+ * (cal-capture §3). Clamping at the domain cap would let the integral
+ * store nearly 2x what the motor can deliver and double the recovery
+ * after a saturation event (accel limiting makes saturation common), so
+ * the integrator (app.c) sets each wheel's bound to its loaded cal
+ * table's top cps point (cps[n-1]) on every table load/reload via
+ * arlo_pid_set_saturation_bound. With no table loaded (n = 0 identity
+ * fallback) no tighter bound is known, so the bound stays 8000. A wheel
+ * whose bound was never set (zero-initialized state) and any out-of-band
+ * setter argument (<= 0, non-finite, or above the cap) also use 8000.
+ * arlo_pid_reset keeps the bounds: they are calibration-derived
+ * configuration, not drive state. Independently of the per-wheel bound,
+ * the module's output postcondition (DBC) keeps checking the outer
+ * +-ARLO_PID_CMD_CPS_MAX domain cap as the final safety net.
  *
  * Output domain: signed commanded wheel cps. The integrator casts each
  * out_cps to int16_t and maps it through the calibration table
@@ -121,8 +137,10 @@ extern "C" {
 #define ARLO_PID_DT_MS 20U
 #define ARLO_PID_DT_S 0.02f
 
-/* Commanded-cps output domain: the per-wheel PID output saturates at the
- * full-scale calibration point (§6 table top / cal-capture §4). */
+/* Commanded-cps output domain: the outer cap on the per-wheel PID output
+ * (§6 table-domain top / cal-capture §4). It is also the default
+ * per-wheel saturation bound used when no cal table is loaded — see the
+ * anti-windup contract above and arlo_pid_set_saturation_bound. */
 #define ARLO_PID_CMD_CPS_MAX 8000.0f
 
 /* Gains + the kinematics the wheel-setpoint conversion needs.
@@ -150,12 +168,16 @@ typedef struct arlo_pid_limits {
 
 /* One wheel PID's state (left/right are independent instances). */
 typedef struct arlo_pid_wheel {
-    float setpoint;  /* wheel-velocity setpoint applied this tick, cps   */
-    float input;     /* last measured wheel velocity, cps                */
-    float err;       /* setpoint - input                                 */
-    float i_term;    /* clamped integral contribution, commanded cps     */
-    float prev_err;  /* previous tick's err (primed on first tick)       */
-    float out_cps;   /* last saturated output, commanded wheel cps       */
+    float setpoint; /* wheel-velocity setpoint applied this tick, cps   */
+    float input;    /* last measured wheel velocity, cps                */
+    float err;      /* setpoint - input                                 */
+    float i_term;   /* clamped integral contribution, commanded cps     */
+    float prev_err; /* previous tick's err (primed on first tick)       */
+    float out_cps;  /* last saturated output, commanded wheel cps       */
+    /* Anti-windup/output saturation bound for this wheel, cps; see the
+     * anti-windup contract above. 0 (never set) means the default
+     * ARLO_PID_CMD_CPS_MAX. Kept across arlo_pid_reset. */
+    float sat_bound;
     unsigned primed; /* 0 until the first update armed prev_err          */
 } arlo_pid_wheel_t;
 
@@ -194,6 +216,16 @@ void arlo_pid_set_params(arlo_pid_t *p, const arlo_pid_params_t *params);
  * v_cmd/w_cmd are never jumped. NULL p or NULL limits is a no-op. */
 void arlo_pid_set_limits(arlo_pid_t *p, const arlo_pid_limits_t *limits);
 
+/* Set the per-wheel saturation bounds used for the i_term anti-windup
+ * clamp and the out_cps saturation (see the anti-windup contract at the
+ * top of this header). The integrator calls this with each side's loaded
+ * cal table top cps (cps[n-1]) whenever tables are loaded or reloaded;
+ * with no table it passes ARLO_PID_CMD_CPS_MAX. A bound that is <= 0,
+ * non-finite, or above ARLO_PID_CMD_CPS_MAX falls back to
+ * ARLO_PID_CMD_CPS_MAX. Takes effect on the next arlo_pid_update;
+ * integrator state is NOT reset. NULL p is a no-op. */
+void arlo_pid_set_saturation_bound(arlo_pid_t *p, float bound_l, float bound_r);
+
 /* CMD_VEL effect (§5.2): store the target clamped to +-lim.v_max /
  * +-lim.w_max and cancel any timeout ramp-to-zero. The applied v_cmd/
  * w_cmd move toward the target only through the per-sample accel limits
@@ -225,8 +257,9 @@ int arlo_pid_ramp_to_zero(arlo_pid_t *p);
 int arlo_pid_modectl_ramp_fn(void *user);
 
 /* Reset the driving state for a mode exit/re-entry: targets, applied
- * velocities, ramp flag and both wheel PID states go to zero; params and
- * limits are kept. NULL p is a no-op. */
+ * velocities, ramp flag and both wheel PID states go to zero; params,
+ * limits and the per-wheel saturation bounds are kept (they are
+ * configuration, not drive state). NULL p is a no-op. */
 void arlo_pid_reset(arlo_pid_t *p);
 
 #ifdef __cplusplus

@@ -153,6 +153,8 @@ void arlo_app_push_fault(arlo_app_t *app) {
  * CAL_WRITE_TABLE commit, and after CAL_CLEAR. */
 static void caltabs_reload(arlo_app_t *app) {
     arlo_cal_write_table_fields_t f;
+    float bound_l = ARLO_PID_CMD_CPS_MAX;
+    float bound_r = ARLO_PID_CMD_CPS_MAX;
     if (arlo_cal_write_table_decode(app->cal_body, sizeof app->cal_body, &f) == ARLO_OK) {
         arlo_caltab_load(&app->cal_l, f.n_left, f.pwm_l_us, f.cps_l);
         arlo_caltab_load(&app->cal_r, f.n_right, f.pwm_r_us, f.cps_r);
@@ -160,6 +162,22 @@ static void caltabs_reload(arlo_app_t *app) {
         memset(&app->cal_l, 0, sizeof app->cal_l);
         memset(&app->cal_r, 0, sizeof app->cal_r);
     }
+    /* Per-wheel PID anti-windup bound (pid.h contract, cal-capture §3):
+     * each side's table top cps is the fastest that wheel measurably
+     * delivers, so it is the saturation bound for that side's integral
+     * and output — clamping at the 8000 table-domain cap instead would
+     * store nearly 2x what the motor can produce and double the
+     * post-saturation unwind. With no table (n = 0 identity fallback) no
+     * tighter bound is known and the ARLO_PID_CMD_CPS_MAX default stays.
+     * This covers every reload path: boot, CAL_WRITE_TABLE commit and
+     * CAL_CLEAR. */
+    if (app->cal_l.n > 0U) {
+        bound_l = (float)app->cal_l.cps[app->cal_l.n - 1U];
+    }
+    if (app->cal_r.n > 0U) {
+        bound_r = (float)app->cal_r.cps[app->cal_r.n - 1U];
+    }
+    arlo_pid_set_saturation_bound(&app->pid, bound_l, bound_r);
 }
 
 /* CAL_* dispatcher (protocol §6, nvram-blob §10).
