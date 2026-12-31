@@ -1078,6 +1078,42 @@ static void test_no_lvd_event_never_writes_safe_outputs(void) {
                              "safe write appeared between commit rows without LVD");
 }
 
+/* Post-LVD subsequent behavior: the LVD latch is one-shot (ports/fault.h —
+ * "one true per event") and the safety-v0 §5 persistent fault latching does
+ * NOT apply to LVD (§2 only forces IDLE; no fw_fault code is raised), so
+ * after the LVD tick forced IDLE, an explicit new mode entry must be
+ * accepted again and drive live outputs. The four tests above pin only the
+ * safe side of the event; without this one, a hypothetical "LVD latches
+ * forever and blocks all mode entry" regression would pass them all. */
+static void test_after_lvd_new_mode_entry_is_accepted_and_drives(void) {
+    send_hello();
+    step();
+    enter_raw_with_motion();
+
+    /* The LVD tick: forces IDLE with safe outputs (pinned in detail by
+     * test_lvd_while_driving_forces_safe_outputs_same_tick). */
+    g_lvd_pending = 1;
+    g_now += 20U;
+    step();
+    TEST_ASSERT_EQUAL_UINT(ARLO_MODE_IDLE, app.modectl.mode);
+    TEST_ASSERT_EQUAL_INT(0, last_evt_before('K', (int)g_nevt));
+
+    /* Explicit new entry after the event: RAW re-entry + motion must be
+     * accepted (no residual LVD latch blocks mode entry), and once the
+     * settle window elapses the ports must show live motion again. The
+     * event log is reset first so the live writes are pinned inside this
+     * post-LVD window, not as stale values from before the event; the
+     * helper itself pins mode RAW with the relay on at the end. The reply
+     * capture is cleared too: the second full entry would overflow
+     * MAX_REPLIES with the first entry's PONGs still staged. */
+    g_out_len = 0;
+    g_nevt = 0;
+    enter_raw_with_motion();
+    TEST_ASSERT_EQUAL_INT(120, last_evt_before('L', (int)g_nevt));
+    TEST_ASSERT_EQUAL_INT(-80, last_evt_before('R', (int)g_nevt));
+    TEST_ASSERT_EQUAL_INT(1, last_evt_before('K', (int)g_nevt));
+}
+
 /* ---- ESTOP / runtime-fault safe outputs (arlobot-thlj.4) ------------------
  * The required maximum shutdown latency, pinned at the motor-port seam:
  *  - ESTOP: safe physical outputs (centered PWM, relay off) land in the
@@ -2452,6 +2488,7 @@ int main(void) {
     RUN_TEST(test_lvd_mid_erase_writes_safe_outputs_between_rows);
     RUN_TEST(test_lvd_mid_commit_writes_safe_outputs_between_rows);
     RUN_TEST(test_no_lvd_event_never_writes_safe_outputs);
+    RUN_TEST(test_after_lvd_new_mode_entry_is_accepted_and_drives);
     RUN_TEST(test_estop_pushes_safe_outputs_in_the_consuming_step);
     RUN_TEST(test_estop_safe_outputs_hold_under_busy_inbound_queue);
     RUN_TEST(test_runtime_fault_latching_tick_writes_safe_outputs);
