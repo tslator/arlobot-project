@@ -19,6 +19,17 @@ real docker daemon, so the live flow is checked by the real-daemon checklist
 in docs/design/tools-container.md §6.3. Synthetic fixtures pin the checkers
 so the gate cannot be silently weakened.
 
+The ARLBOT_NETWORK contract (bead arlobot-4jd6.36): a non-empty value must be
+validated by a POSIX ``case`` guard in tools/run.sh before the container CLI
+is invoked (single safe token: ``[a-zA-Z0-9_.:/-]``, no leading ``-`` or
+``.``, a colon only in the documented ``container:<name>`` form; invalid
+values print ``ERROR: ARLBOT_NETWORK: invalid value ...`` and exit 1), and
+must reach the CLI as exactly ONE argument via set-but-quoted expansions
+(``${netopt1:+"$netopt1"} ${netopt2:+"$netopt2"}``). The old unquoted
+``$netopt`` string is a violation: it word-split the value into extra
+container-CLI arguments (argument injection). The behavioral side (real
+stub-CLI runs) lives in test_run_sh_network.py.
+
 The root Makefile check (bead arlobot-7zol): the root Makefile is a thin
 forwarding wrapper, and it initially missed the new operator targets, so
 ``make tui`` failed with "No rule to make target 'tui'" even though
@@ -110,28 +121,44 @@ def make_sh_violations(text: str) -> list[str]:
 
 
 def run_sh_violations(text: str) -> list[str]:
-    """Reasons tools/run.sh fails the ARLBOT_NETWORK contract (empty = ok)."""
+    """Reasons tools/run.sh fails the ARLBOT_NETWORK contract (empty = ok).
+
+    Contract (bead arlobot-4jd6.36): both network variables default empty so
+    the unset path passes no --network flag; a non-empty value is validated
+    by a POSIX ``case`` guard (with the ERROR message) before the CLI runs;
+    the value reaches the exec line as one quoted set-but-quoted argument;
+    and the old unquoted ``$netopt`` string expansion must not reappear.
+    """
     violations: list[str] = []
-    if not re.search(r'^netopt=""$', text, re.MULTILINE):
+    for var in ("netopt1", "netopt2"):
+        if not re.search(rf'^{var}=""$', text, re.MULTILINE):
+            violations.append(
+                f'tools/run.sh must default `{var}=""` so the default path '
+                "passes no --network flag (CI behavior byte-identical)"
+            )
+    if not re.search(r'case\s+"?\$\{?ARLBOT_NETWORK\}?"?\s+in\b', text):
         violations.append(
-            'tools/run.sh must default `netopt=""` so the default path passes '
-            "no --network flag (CI behavior byte-identical)"
+            "tools/run.sh must validate ARLBOT_NETWORK with a POSIX `case` "
+            "guard before invoking the container CLI"
         )
-    if not re.search(r'netopt="--network\s+\$\{?ARLBOT_NETWORK\}?"', text):
+    if "ERROR: ARLBOT_NETWORK: invalid value" not in text:
         violations.append(
-            'tools/run.sh must set `netopt="--network $ARLBOT_NETWORK"` '
-            "when ARLBOT_NETWORK is set"
+            "tools/run.sh must reject invalid ARLBOT_NETWORK values loudly "
+            "(`ERROR: ARLBOT_NETWORK: invalid value ...` on stderr, exit 1)"
         )
-    if not re.search(r'\[ -n "\$\{ARLBOT_NETWORK:-\}" \]', text):
+    if not re.search(
+        r'\$\{netopt1:\+"\$netopt1"\}\s+\$\{netopt2:\+"\$netopt2"\}', text
+    ):
         violations.append(
-            "tools/run.sh must guard the netopt assignment on ARLBOT_NETWORK being set"
+            "tools/run.sh must pass the network value as exactly one quoted "
+            "argument on the exec line "
+            '(`${netopt1:+"$netopt1"} ${netopt2:+"$netopt2"}`)'
         )
-    # The flag must actually reach the container CLI invocation: the line
-    # expanding $netopt must also expand $ttyopt (the `docker run` exec line).
-    if not re.search(r"^\s*\$ttyopt\s+\$ptraceopt\s+\$netopt\b", text, re.MULTILINE):
+    if re.search(r"\$netopt\b", text) or "${netopt}" in text:
         violations.append(
-            "tools/run.sh must pass $netopt on the exec line next to "
-            "$ttyopt $ptraceopt"
+            "tools/run.sh must not expand an unquoted $netopt string: it "
+            "word-splits ARLBOT_NETWORK into extra container-CLI arguments "
+            "(argument injection, bead arlobot-4jd6.36)"
         )
     return violations
 
@@ -252,6 +279,33 @@ GOOD_RUN_SH = """
 ttyopt=""
 if [ -t 1 ]; then ttyopt="-it"; fi
 ptraceopt=""
+netopt1=""
+netopt2=""
+if [ -n "${ARLBOT_NETWORK:-}" ]; then
+  case $ARLBOT_NETWORK in
+    -* | .* | *[!a-zA-Z0-9_.:/-]*) net_invalid=1 ;;
+    container:[a-zA-Z0-9][a-zA-Z0-9_.-]*) net_invalid=0 ;;
+    *:*) net_invalid=1 ;;
+    *) net_invalid=0 ;;
+  esac
+  if [ "$net_invalid" = 1 ]; then
+    printf "ERROR: ARLBOT_NETWORK: invalid value '%s'\\n" "$ARLBOT_NETWORK" >&2
+    exit 1
+  fi
+  netopt1="--network"
+  netopt2="$ARLBOT_NETWORK"
+fi
+exec "$cli" run --rm \\
+  -w /work \\
+  $ttyopt $ptraceopt ${netopt1:+"$netopt1"} ${netopt2:+"$netopt2"} \\
+  "$image" "$@"
+"""
+
+# The pre-bead state (bead arlobot-4jd6.36): one unquoted netopt string on
+# the exec line word-splits ARLBOT_NETWORK into extra container-CLI
+# arguments. Kept as a fixture so the checker provably rejects it.
+OLD_UNQUOTED_RUN_SH = """
+ttyopt=""
 netopt=""
 if [ -n "${ARLBOT_NETWORK:-}" ]; then netopt="--network $ARLBOT_NETWORK"; fi
 exec "$cli" run --rm \\
@@ -262,20 +316,40 @@ exec "$cli" run --rm \\
 
 BAD_RUN_SH = [
     (
-        GOOD_RUN_SH.replace('netopt="--network $ARLBOT_NETWORK"', 'netopt="-t"'),
-        "netopt not passing --network",
+        OLD_UNQUOTED_RUN_SH,
+        "the pre-bead state: unquoted netopt string (argument injection)",
     ),
     (
-        GOOD_RUN_SH.replace('netopt=""', 'netopt="--network host"'),
-        "netopt defaults to host (CI behavior would change)",
+        GOOD_RUN_SH.replace('netopt2=""', 'netopt2="--network host"'),
+        "netopt2 defaults to host (CI behavior would change)",
     ),
     (
-        GOOD_RUN_SH.replace("$ttyopt $ptraceopt $netopt", "$ttyopt $ptraceopt"),
-        "$netopt never reaches the docker run line",
+        GOOD_RUN_SH.replace('netopt1=""', 'netopt1="--network"'),
+        "netopt1 defaults non-empty (CI behavior would change)",
     ),
     (
-        GOOD_RUN_SH.replace('[ -n "${ARLBOT_NETWORK:-}" ]', '[ -n "${SOMETHING:-}" ]'),
-        "netopt guarded on the wrong variable",
+        GOOD_RUN_SH.replace(
+            '$ttyopt $ptraceopt ${netopt1:+"$netopt1"} ${netopt2:+"$netopt2"}',
+            "$ttyopt $ptraceopt",
+        ),
+        "the network value never reaches the docker run line",
+    ),
+    (
+        GOOD_RUN_SH.replace(
+            '${netopt1:+"$netopt1"} ${netopt2:+"$netopt2"}',
+            "${netopt1:+$netopt1} ${netopt2:+$netopt2}",
+        ),
+        "network value expanded unquoted (word-splitting reintroduced)",
+    ),
+    (
+        GOOD_RUN_SH.replace("case $ARLBOT_NETWORK in", "case $SOMETHING in"),
+        "validation guard checks the wrong variable",
+    ),
+    (
+        GOOD_RUN_SH.replace(
+            "ERROR: ARLBOT_NETWORK: invalid value", "ERROR: something else"
+        ),
+        "validation failure is not reported against ARLBOT_NETWORK",
     ),
 ]
 

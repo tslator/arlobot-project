@@ -35,6 +35,13 @@
 #   ARLBOT_NETWORK        (default unset) passes --network <value>; use
 #                         `host` for the two-terminal sim/tui operator flow
 #                         (make sim + make tui share the host loopback).
+#                         A non-empty value is validated before the CLI runs:
+#                         only [a-zA-Z0-9_.:/-], no leading '-' or '.', and
+#                         a colon only in the documented `container:<name>`
+#                         form (plain network names, host/bridge/none, and
+#                         hex network ids pass). Invalid values fail with an
+#                         ERROR instead of reaching the CLI, and a valid
+#                         value is always passed as exactly ONE argument.
 #
 # ARLBOT_BUILD_DIR, ARLBOT_TOOL_PREFERENCE, ARLBOT_BUILD_JOBS,
 # ARLBOT_TEST_JOBS, and ARLBOT_PYTEST_JOBS (tools/ci.sh switches) are
@@ -111,15 +118,37 @@ if [ "${ARLBOT_PTRACE:-}" = "1" ]; then ptraceopt="--cap-add=SYS_PTRACE"; fi
 # terminal, make tui in another) needs a shared network namespace: set
 # ARLBOT_NETWORK=host. Unset default → no --network flag: default behavior
 # is byte-identical and CI is untouched.
-netopt=""
-if [ -n "${ARLBOT_NETWORK:-}" ]; then netopt="--network $ARLBOT_NETWORK"; fi
+#
+# Validation (bead arlobot-4jd6.36): the value must be a single safe token —
+# only [a-zA-Z0-9_.:/-], no leading '-' or '.', and a colon only in the
+# documented `container:<name>` form — and it reaches the container CLI as
+# exactly ONE argument (netopt1/netopt2, expanded quoted on the exec line),
+# never a word-split option injection. Anything else fails here, before the
+# CLI is invoked.
+netopt1=""
+netopt2=""
+if [ -n "${ARLBOT_NETWORK:-}" ]; then
+  case $ARLBOT_NETWORK in
+    -* | .* | *[!a-zA-Z0-9_.:/-]*) net_invalid=1 ;;
+    container:[a-zA-Z0-9][a-zA-Z0-9_.-]*) net_invalid=0 ;;
+    *:*) net_invalid=1 ;;
+    *) net_invalid=0 ;;
+  esac
+  if [ "$net_invalid" = 1 ]; then
+    printf "ERROR: ARLBOT_NETWORK: invalid value '%s' (expected a Docker network name, network id, host/bridge/none, or container:<name>)\n" "$ARLBOT_NETWORK" >&2
+    exit 1
+  fi
+  netopt1="--network"
+  netopt2="$ARLBOT_NETWORK"
+fi
 
 [ $# -gt 0 ] || set -- sh
 
 # --pids-limit=-1: the socket-mode engine (podman docker-compat) inherits a
 # cgroup pids.max=1 from the sandbox, which makes every fork in the container
 # fail. Real docker hosts default to unlimited, so the override is a no-op there.
-# shellcheck disable=SC2086  # intentional word-split: empty means no -u flag
+# shellcheck disable=SC2086  # intentional word-split: empty means no -u/-it/
+# cap-add flag; the network pair below is quoted so its value stays one argument
 exec "$cli" run --rm \
   --pids-limit=-1 \
   $useropt \
@@ -134,5 +163,5 @@ exec "$cli" run --rm \
   -e ARLBOT_BUILD_JOBS \
   -e ARLBOT_TEST_JOBS \
   -e ARLBOT_PYTEST_JOBS \
-  $ttyopt $ptraceopt $netopt \
+  $ttyopt $ptraceopt ${netopt1:+"$netopt1"} ${netopt2:+"$netopt2"} \
   "$image" "$@"
