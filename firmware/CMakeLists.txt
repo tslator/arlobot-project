@@ -396,6 +396,31 @@ target_link_libraries(test_fault_wdt PRIVATE unity)
 target_compile_options(test_fault_wdt PRIVATE -std=c11 -Wall -Wextra -Werror)
 add_test(NAME test_fault_wdt COMMAND test_fault_wdt)
 
+# test_dbc_psoc5 — Unity suite for the PSoC 5LP DbC fault handler (bead
+# arlobot-5ud7.2): adapters/psoc5/adapters/dbc_psoc5.c compiled on the
+# host against test/mocks/psoc5/ (L2 layer), plus the real fault_wdt.c
+# marker channel. fault_marker_set is linker-wrapped only to log the call
+# in the mock's ordered event log (and to make it an abort boundary); the
+# wrap delegates to the real implementation. Pins the contractual order
+# (interrupts off → relay open → record saved → marker set → spin with no
+# WDT feed) and the record channel's take-once round-trip.
+add_executable(test_dbc_psoc5
+    test/test_dbc_psoc5.c
+    adapters/psoc5/adapters/dbc_psoc5.c
+    adapters/psoc5/adapters/fault_wdt.c
+    test/mocks/psoc5/mock_psoc5.c
+)
+target_include_directories(test_dbc_psoc5 PRIVATE
+    ${CMAKE_CURRENT_SOURCE_DIR}/ports
+    ${CMAKE_CURRENT_SOURCE_DIR}/core
+    ${CMAKE_CURRENT_SOURCE_DIR}/adapters/psoc5/adapters
+    ${CMAKE_CURRENT_SOURCE_DIR}/test/mocks/psoc5
+)
+target_link_libraries(test_dbc_psoc5 PRIVATE unity)
+target_compile_options(test_dbc_psoc5 PRIVATE -std=c11 -Wall -Wextra -Werror)
+target_link_options(test_dbc_psoc5 PRIVATE -Wl,--wrap=fault_marker_set)
+add_test(NAME test_dbc_psoc5 COMMAND test_dbc_psoc5)
+
 # test_encoder_hw — Unity suite for the PSoC 5LP encoder adapter (bead
 # arlobot-v1o.2.2): adapters/psoc5/adapters/encoder_hw.c compiled on the
 # host against the mocked Creator APIs in test/mocks/psoc5/ (L2 layer,
@@ -502,7 +527,7 @@ set_tests_properties(
 set_tests_properties(
     test_wdt test_wdt_seam test_dbc test_dbc_disabled test_dbc_host test_plant test_faultinj
     faultinj_symbol_check test_modectl test_odom test_pid test_safety test_app
-    test_motor_hw test_encoder_hw
+    test_motor_hw test_encoder_hw test_dbc_psoc5
     PROPERTIES LABELS "unit;control")
 # nvm: NVRAM blob core, file-backed adapter, boot classification, PSoC
 # EEPROM adapter host tests.

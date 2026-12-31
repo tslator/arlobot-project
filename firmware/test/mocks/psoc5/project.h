@@ -81,6 +81,12 @@ extern uint8 CyResetStatus;
 #define CY_RESET_GPIO0 (0x40u)
 #define CY_RESET_GPIO1 (0x80u)
 
+/* Global interrupt mask (real: a macro over __disable_irq/__enable_irq
+ * in cyfm3.h). Modeled as a function so the mock can log its position in
+ * the call order (dbc_psoc5.c, bead arlobot-5ud7.2); the mock has no
+ * interrupts to mask. */
+void CyGlobalIntDisable(void);
+
 /* Exception-vector plumbing fault_wdt.c uses (real definitions in
  * cytypes.h / Cm3Start.c): CY_ISR is a plain function on PSoC 5LP, and
  * the RAM vector table the NVIC points at before main(). */

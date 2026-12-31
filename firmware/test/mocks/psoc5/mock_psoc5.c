@@ -3,6 +3,7 @@
  * updates the last-written state; see mock_psoc5.h for the contract.
  */
 #include <assert.h>
+#include <stddef.h>
 
 #include "mock_psoc5.h"
 #include "project.h"
@@ -30,6 +31,9 @@ uint8 mock_psoc_vd_sticky_pending = 0u;
  * HardFault/NMI handler into (real one: generated Cm3Start.c). */
 cyisraddress CyRamVectors[16];
 
+/* Optional abort-at-event hook; see mock_psoc5.h. */
+void (*mock_psoc_event_hook)(int event) = NULL;
+
 /* RESC latch the Creator startup code would have written before main(). */
 uint8 CyResetStatus = 0u;
 
@@ -38,6 +42,13 @@ static void record(int event, int value) {
     mock_psoc_log[mock_psoc_log_len].event = event;
     mock_psoc_log[mock_psoc_log_len].value = value;
     mock_psoc_log_len++;
+    if (mock_psoc_event_hook != NULL) {
+        mock_psoc_event_hook(event);
+    }
+}
+
+void mock_psoc_record_event(int event, int value) {
+    record(event, value);
 }
 
 void mock_psoc_reset(void) {
@@ -57,6 +68,7 @@ void mock_psoc_reset(void) {
     mock_psoc_vd_threshold_arg = 0xFF;
     mock_psoc_vd_sticky_pending = 0u;
     CyResetStatus = 0u;
+    mock_psoc_event_hook = NULL;
     for (unsigned i = 0; i < 16u; i++) {
         CyRamVectors[i] = (cyisraddress)0;
     }
@@ -171,4 +183,10 @@ uint8 CyVdStickyStatus(uint8 mask) {
     const uint8 hit = (uint8)(mock_psoc_vd_sticky_pending & mask);
     mock_psoc_vd_sticky_pending = (uint8)(mock_psoc_vd_sticky_pending & (uint8)~mask);
     return hit;
+}
+
+/* Global interrupt mask (dbc_psoc5.c, bead arlobot-5ud7.2): logged only
+ * — the host process keeps its interrupts. */
+void CyGlobalIntDisable(void) {
+    record(MOCK_PSOC_GLOBAL_INT_DISABLE, -1);
 }

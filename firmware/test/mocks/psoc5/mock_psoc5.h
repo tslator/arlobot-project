@@ -25,7 +25,13 @@ enum {
     MOCK_PSOC_LEFT_QUADDEC_SET_INT_MASK,
     MOCK_PSOC_RIGHT_QUADDEC_START,
     MOCK_PSOC_RIGHT_QUADDEC_SET_COUNTER,
-    MOCK_PSOC_RIGHT_QUADDEC_SET_INT_MASK
+    MOCK_PSOC_RIGHT_QUADDEC_SET_INT_MASK,
+    /* fault_wdt/dbc_psoc5 surface (bead arlobot-5ud7.2): the global
+     * interrupt mask call, and a synthetic event the DbC host test logs
+     * around its wrapped fault_marker_set so the marker write lands in
+     * the same ordered log as the pin writes. */
+    MOCK_PSOC_GLOBAL_INT_DISABLE,
+    MOCK_PSOC_MARKER_SET
 };
 
 #define MOCK_PSOC_LOG_MAX 64
@@ -56,6 +62,18 @@ extern int mock_psoc_right_counter;
  * written after reset). */
 extern int mock_psoc_left_int_mask;
 extern int mock_psoc_right_int_mask;
+
+/* Optional test hook (bead arlobot-5ud7.2): when non-NULL, called at the
+ * end of every record() with the just-logged event kind. Tests use it to
+ * abort a call sequence at an exact event boundary (e.g. siglongjmp
+ * right after the relay pin writes) to prove what has and has not been
+ * done at that point. Reset to NULL by mock_psoc_reset(). */
+extern void (*mock_psoc_event_hook)(int event);
+
+/* Append an event to the ordered log from test code (same overflow guard
+ * as internal recording) — used when a test wraps a real function and
+ * wants the wrapped call visible in the log. */
+void mock_psoc_record_event(int event, int value);
 
 /* System-API state for fault_wdt.c (bead arlobot-b8eo): WDT start/clear
  * counts, the DLVI enable args (0xFF = never called), the injectable

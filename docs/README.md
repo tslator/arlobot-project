@@ -76,6 +76,7 @@ Architecture Decision Records, one per locked decision. Index:
 | [0042](adr/0042-retire-zig-sandbox-fallback.md) | Retire the zig-cc sandbox compiler fallback; the tools container is the only sanctioned toolchain | Accepted 2026-12-27 |
 | [0043](adr/0043-psoc-source-roots.md) | PSoC Creator in-place source references replace the manifest-sync design (replaces plan D2, §3.2) | Accepted 2026-12-27 |
 | [0044](adr/0044-psoc5lp-wdt-window-and-dlvi-interim.md) | Amend frozen WDT timeout to the realizable PSoC5LP 256–384 ms window (safety C23); record the DLVI poll interim pending the vector-0 fix | Accepted 2026-12-29 |
+| [0045](adr/0045-psoc5-dbc-fault-policy.md) | PSoC5LP DbC fault policy: relay-first halt, `.noinit` violation record, hard-fault marker reuse (no protocol change); reset-loop risk and no-assert rule during NVM row writes | Proposed 2026-12-31 |
 
 Raw interview inputs behind the specs: [`adr/context/`](adr/context/) (`context-brief`,
 audit trail only).
