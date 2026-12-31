@@ -125,6 +125,45 @@ def test_oversized_block_flushes() -> None:
     assert len(framer.feed(GOOD, 0.0)) == 1
 
 
+def test_over_max_payload_resyncs() -> None:
+    """Mirror of firmware test_over_max_payload_resyncs (§1 payload cap).
+
+    A CRC-valid envelope whose payload exceeds the 160-byte §1 bound
+    (msg_id | seq | 157 body | crc) must never be delivered as a frame:
+    the MCU codec rejects it before the CRC check, so the host must too.
+    """
+    raw = bytearray([int(codec.MsgId.PING), 1])
+    raw.extend(range(2, 159))  # 157-byte body, no zero bytes
+    crc = codec.crc16_ccitt_false(bytes(raw))
+    raw += crc.to_bytes(2, "little")
+    assert len(raw) == codec.FRAME_MAX_PAYLOAD_BYTES + 1
+    wire = codec.cobs_encode(bytes(raw)) + b"\x00"
+    framer = FrameFramer()
+    assert framer.feed(wire, 0.0) == []
+    # The host bounded-buffer flush fires one byte before the delimiter,
+    # so the terminating delimiter counts as a second §1.3 noise event
+    # (the MCU's larger block buffer yields a single resync there).
+    assert framer.resync_count >= 1
+    # The stream still recovers at the next delimiter.
+    resyncs = framer.resync_count
+    assert len(framer.feed(GOOD, 0.01)) == 1
+    assert framer.resync_count == resyncs
+
+
+def test_max_payload_accepted() -> None:
+    """Mirror of firmware test_max_payload_accepted: exactly 160 B is valid.
+
+    A CRC-valid envelope decoding to exactly the 160-byte §1 bound must
+    still be accepted (zero-free body, so the block is exactly 161 B).
+    """
+    body = bytes((i % 254) + 1 for i in range(codec.FRAME_MAX_BODY_BYTES))
+    framer = FrameFramer()
+    frames = framer.feed(encode_frame(int(codec.MsgId.SET_MODE), 255, body), 0.0)
+    assert len(frames) == 1
+    assert frames[0].body == body
+    assert framer.resync_count == 0
+
+
 def test_reset_clears_partial_without_counting() -> None:
     framer = FrameFramer()
     framer.feed(GOOD[:4], 0.0)

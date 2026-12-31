@@ -21,10 +21,10 @@ from arlobot.gen.codec import Frame
 # §1.3 byte-gap decoder flush, in seconds (codec.TIMING_* is in ms).
 BYTE_GAP_FLUSH_S = codec.TIMING_DECODER_BYTE_GAP_FLUSH_MS / 1000.0
 
-# Hard cap on one COBS block: a max-size payload (160 B pre-COBS, §1)
-# encodes to at most 163 bytes; anything longer is noise and is flushed
-# as a desync rather than buffered without bound.
-_MAX_BLOCK_BYTES = 1024
+# Hard cap on one COBS block: a max-size 160 B payload (§1) COBS-encodes
+# to at most 161 bytes + delimiter; anything longer is noise flushed as a
+# §1.3 desync rather than buffered without bound.
+_MAX_BLOCK_BYTES = codec.FRAME_MAX_PAYLOAD_BYTES + 1
 
 
 class FrameFramer:
@@ -99,6 +99,12 @@ class FrameFramer:
             return None
         # Envelope floor: msg_id + seq + crc16 (§1.2).
         if len(raw) < 4:
+            self._resync()
+            return None
+        # Normative §1 ceiling, checked before the CRC to match the MCU
+        # codec, whose dst_cap=160 rejects an oversized payload before
+        # the CRC is ever reached.
+        if len(raw) > codec.FRAME_MAX_PAYLOAD_BYTES:
             self._resync()
             return None
         crc = codec.crc16_ccitt_false(raw[:-2])
