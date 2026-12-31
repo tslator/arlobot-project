@@ -269,25 +269,28 @@ class TestTuneE2ESim:
     ) -> None:
         _require_sample_stream(sim_port)
 
-        # --- baseline: factory gains written through the store so the live
-        # PID and the config snapshot agree (the sim boots the store at ROM
-        # defaults but runs its compiled plant-tuned gains until the first
-        # CFG_SET). In the wheel-cps PID domain the ROM 2.95/2.8 are far
-        # above the sim plant's stability limit under the identity caltab
-        # fallback, so the factory leg oscillates instead of tracking.
-        _set_gains(sim_port, 2.95, 2.8)
-        run_f = tmp_path / "factory"
+        # --- baseline: deliberately over-driven gains, written through the
+        # store so the live PID and the config snapshot agree (the sim boots
+        # the store at ROM defaults but runs its compiled plant-tuned gains
+        # until the first CFG_SET). The baseline must oscillate rather than
+        # track, and which gains do that depends on the identity-fallback
+        # slope: since ADR-0046 maps full-scale cps (~4100) onto the ±500 µs
+        # band, the uncalibrated plant is ~8x cooler than the old 1 µs/cps
+        # mapping, so the ROM 2.95/2.8 now sit well inside the stable region.
+        # 20/20 is far enough above the limit to lose tracking again.
+        _set_gains(sim_port, 20.0, 20.0)
+        run_f = tmp_path / "baseline"
         proc_f = _run_capture(sim_port, run_f)
-        assert proc_f.returncode in (0, 5), proc_f.stderr  # factory may not fit
+        assert proc_f.returncode in (0, 5), proc_f.stderr  # baseline may not fit
         header_f = artifacts.load_capture_header(run_f)
-        assert header_f["config_snapshot"]["pid.kp_l"] == pytest.approx(2.95)
-        iae_factory = _iae_left_from_record(run_f)
-        assert iae_factory > 0.9 * 0.2 * header_f["record_s"] * 0.5  # ≈ no tracking
+        assert header_f["config_snapshot"]["pid.kp_l"] == pytest.approx(20.0)
+        iae_baseline = _iae_left_from_record(run_f)
+        assert iae_baseline > 0.9 * 0.2 * header_f["record_s"] * 0.5  # ≈ no tracking
 
-        # --- tuned capture at the sim's plant-tuned cps-domain gains
-        # (0.3/3.0: stable under the identity caltab fallback, where any
-        # gain above ~0.6 makes the per-tick loop gain exceed 1).
-        _set_gains(sim_port, 0.3, 3.0)
+        # --- tuned capture at the ROM factory gains (2.95/2.8), which under
+        # the ADR-0046 fallback slope are the plant-appropriate gains for the
+        # uncalibrated sim: stable, with the per-tick loop gain below 1.
+        _set_gains(sim_port, 2.95, 2.8)
         run_g = tmp_path / "tuned"
         proc_g = _run_capture(sim_port, run_g)
         assert proc_g.returncode == 0, proc_g.stderr + proc_g.stdout
@@ -299,7 +302,7 @@ class TestTuneE2ESim:
             # ZN lands far above the frozen [0,100] bounds on this plant.
             assert not prop["wheels"][wheel]["proposal"]["in_bounds"]
         iae_good = prop["wheels"]["left"]["iae_mps_s"]
-        assert iae_good < 0.75 * iae_factory  # acceptance: tracking improved
+        assert iae_good < 0.75 * iae_baseline  # acceptance: tracking improved
 
         # --- apply gates: confirm required, out-of-bounds refused.
         rc = _main_linked(["tune", "apply", str(run_g), "--port", str(sim_port)])
@@ -319,7 +322,7 @@ class TestTuneE2ESim:
         client = _session(sim_port)
         try:
             assert _cfg_get(client, int(codec.ConfigKeyId.PID_KP_L)) == pytest.approx(
-                0.3
+                2.95
             )
         finally:
             client.close()
@@ -350,7 +353,7 @@ class TestTuneE2ESim:
             time.sleep(INTER_SESSION_S * SCALE)
 
         # --- rollback restores the tuned capture's pre-capture snapshot
-        # (0.3/3.0), not the applied 80/80.
+        # (2.95/2.8), not the applied 80/80.
         rc = _main_linked(
             ["tune", "apply", str(run_g), "--port", str(sim_port), "--rollback"]
         )
@@ -371,7 +374,7 @@ class TestTuneE2ESim:
         try:
             for key in SIM_PID_KEYS:
                 assert _cfg_get(client, int(key)) == pytest.approx(
-                    0.3 if "KP" in key.name else 3.0
+                    2.95 if "KP" in key.name else 2.8
                 )
         finally:
             client.close()
