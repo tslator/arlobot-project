@@ -39,6 +39,17 @@ DBC_MODULE_NAME("app") // note: no trailing semicolon
 #define APP_RX_MAX 512U
 static uint8_t s_rx[APP_RX_MAX];
 
+/* Hard bound on link_read calls per arlo_app_step() drain pass
+ * (arlobot-4jd6.10): sustained input must never keep the drain from
+ * yielding to the control tick (modectl watchdogs, safety loop-health,
+ * WDT feed all live in arlo_app_control_tick). The primary bound is the
+ * tick deadline itself (below); this cap is the backstop for a clock that
+ * does not advance between reads. Bytes already read are fully fed to the
+ * framing reader before the break, and the link keeps the rest for the
+ * next pass in arrival order, so frame ordering and the C21 reboot-drain
+ * rule are untouched. */
+#define APP_DRAIN_MAX_READS 16U
+
 /* --- TX: every emitted frame goes straight out the link -----------------
  *
  * The sim's historical TX buffered frames and flushed at fixed points;
@@ -1235,9 +1246,15 @@ void arlo_app_boot(arlo_app_t *app, uint16_t boot_code) {
 
 int arlo_app_step(arlo_app_t *app) {
     uint32_t now;
+    unsigned reads = 0U;
 
     /* Drain the link (the adapter's poll says data is waiting; O_NONBLOCK
-     * reads return 0 when the socket runs dry). */
+     * reads return 0 when the socket runs dry). Bounded (arlobot-4jd6.10):
+     * at least one read happens (drain-first, so a due tick cannot starve
+     * traffic), then the drain yields as soon as the control tick has
+     * become due (wrap-safe compare, the same rule as the tick check
+     * below) or after APP_DRAIN_MAX_READS reads — whichever comes first.
+     * Buffered bytes stay dispatchable on the next pass in arrival order. */
     for (;;) {
         uint16_t n = link_read(s_rx, (uint16_t)APP_RX_MAX);
         if (n == 0U) {
@@ -1246,6 +1263,11 @@ int arlo_app_step(arlo_app_t *app) {
         arlo_framing_feed(&app->reader, s_rx, n, time_ms());
         if (app->reboot_pending != 0U) {
             break; /* C21: the ACK's bytes are already fully written */
+        }
+        reads++;
+        now = time_ms();
+        if ((int32_t)(now - app->next_tick) >= 0 || reads >= APP_DRAIN_MAX_READS) {
+            break;
         }
     }
     if (app->reboot_pending != 0U) {

@@ -227,10 +227,14 @@ void arlo_app_boot(arlo_app_t *app, uint16_t boot_code);
 
 /* One superloop pass: drain the link through the framing reader and the
  * session dispatcher, flush replies, run the control tick if due, flush
- * again. Returns 1 when a reboot was requested (RESET / NVM_ERASE); the
- * adapter then performs the reset and calls arlo_app_boot(). When a
- * reboot is pending this returns immediately after flushing — no further
- * ticks run (C21: the ACK's bytes are already fully written). */
+ * again. The drain is bounded (arlobot-4jd6.10): it yields once the
+ * control tick has become due or after a fixed number of reads, so
+ * sustained input cannot starve the tick; undrained bytes stay on the
+ * link for the next pass in arrival order. Returns 1 when a reboot was
+ * requested (RESET / NVM_ERASE); the adapter then performs the reset and
+ * calls arlo_app_boot(). When a reboot is pending this returns
+ * immediately after flushing — no further ticks run (C21: the ACK's bytes
+ * are already fully written). */
 int arlo_app_step(arlo_app_t *app);
 
 /* Milliseconds to wait for the next poll() timeout: the distance to the

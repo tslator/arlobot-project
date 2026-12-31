@@ -179,10 +179,22 @@ static int g_link_fail;
  * frames yet force them into separate reads (0 = one read returns
  * everything staged). */
 static size_t g_first_read_len;
+/* Sustained-producer knobs (arlobot-4jd6.10): g_read_chunk_bytes caps the
+ * bytes one link_read hands over (models a link that delivers limited
+ * chunks), and g_read_cost_ms advances the fake clock by that much on
+ * every read that returns bytes (models the wall time a read + dispatch
+ * costs on the wire). Together they stage a bounded burst whose full drain
+ * burns real control periods — the starvation scenario the drain bound in
+ * arlo_app_step() must defuse. Both 0 = the historical fake. */
+static size_t g_read_chunk_bytes;
+static uint32_t g_read_cost_ms;
 
 uint16_t link_read(uint8_t *buf, uint16_t cap) {
     size_t avail = g_in_len - g_in_pos;
     size_t n = avail < (size_t)cap ? avail : (size_t)cap;
+    if (g_read_chunk_bytes != 0U && n > g_read_chunk_bytes) {
+        n = g_read_chunk_bytes;
+    }
     if (g_first_read_len != 0U && g_in_pos == 0U && n > g_first_read_len) {
         n = g_first_read_len;
     }
@@ -191,6 +203,7 @@ uint16_t link_read(uint8_t *buf, uint16_t cap) {
     }
     memcpy(buf, &g_in[g_in_pos], n);
     g_in_pos += n;
+    g_now += g_read_cost_ms; /* the per-read wall-clock cost model */
     return (uint16_t)n;
 }
 
@@ -364,6 +377,8 @@ void setUp(void) {
     g_nvm_fail_erase = 0;
     g_link_fail = 0;
     g_first_read_len = 0U;
+    g_read_chunk_bytes = 0U;
+    g_read_cost_ms = 0U;
     g_wdt_feeds = 0;
     g_lvd_pending = 0;
     g_nevt = 0;
@@ -1305,6 +1320,124 @@ static void test_runtime_fault_safe_outputs_with_busy_inbound_queue(void) {
     TEST_ASSERT_EQUAL_INT_MESSAGE(0, last_evt_before('K', (int)g_nevt),
                                   "relay still on after the latching tick");
     TEST_ASSERT_EQUAL_UINT(ARLO_MODE_IDLE, app.modectl.mode);
+}
+
+/* ---- bounded link drain under sustained input (arlobot-4jd6.10) ---------
+ * The drain loop in arlo_app_step() must not starve the control tick:
+ * the modectl RAW (200 ms) / CMD_VEL (2 s) watchdogs, the safety §4
+ * loop-health feed and the WDT feed all run inside arlo_app_control_tick,
+ * so a drain that never yields lets sustained input push those deadlines
+ * out without bound. The fakes model a bounded producer that keeps input
+ * available: a staged burst delivered in small chunks, each read burning
+ * wall-clock time. */
+
+/* A RAW run under a sustained PING burst (each PING refreshes the RAW
+ * watchdog and echoes back, so protocol traffic itself stays live): the
+ * full drain costs ~380 ms of link time — longer than the 200 ms RAW
+ * watchdog and 19 control periods. Pre-fix (unbounded drain) ONE step
+ * consumed the whole burst: zero ticks during ~380 ms of wall clock, one
+ * WDT feed for the whole burst, and a control-tick gap of ~380 ms (the
+ * loop-health detector sees a >20 ms tick delta, safety-v0 §4). Post-fix
+ * the drain yields when the tick deadline arrives, so every tick lands
+ * within one period plus a single bounded read, and every frame is still
+ * answered exactly once in arrival order. */
+static void test_sustained_input_holds_control_deadline(void) {
+    const int N_PINGS = 60;
+    arlo_ping_fields_t ping;
+    uint8_t body[16];
+    size_t n = 0;
+
+    send_hello();
+    step();
+    enter_raw_with_motion();
+
+    g_read_chunk_bytes = 16U; /* ~1.6 PING frames per read */
+    g_read_cost_ms = 10U;     /* each read costs 10 ms of wall clock */
+    g_out_len = 0U;
+    g_nevt = 0U;
+    for (int i = 0; i < N_PINGS; i++) {
+        ping.t_ms = (uint32_t)i; /* arrival-order witness for the PONG */
+        n = 0;
+        TEST_ASSERT_EQUAL_INT(ARLO_OK, arlo_ping_encode(&ping, body, sizeof body, &n));
+        send_msg(ARLO_MSG_PING, body, n);
+    }
+
+    uint32_t last_tick = g_now; /* time of the most recent control tick */
+    uint32_t max_gap = 0U;
+    int pongs = 0;
+    int steps = 0;
+    while (g_in_pos < g_in_len) {
+        g_out_len = 0U; /* keep only this step's replies */
+        int feeds0 = g_wdt_feeds;
+        step();
+        TEST_ASSERT_TRUE_MESSAGE(++steps < 500, "drain made no progress");
+        /* Every PONG echoes the next staged PING: exactly-once dispatch,
+         * in arrival order, across the (possibly split) drains. */
+        for (size_t i = 0; i < g_nreplies; i++) {
+            if (g_replies[i].id == ARLO_MSG_PONG) {
+                arlo_pong_fields_t pong;
+                TEST_ASSERT_EQUAL_INT(
+                    ARLO_OK, arlo_pong_decode(g_replies[i].body, g_replies[i].blen, &pong));
+                TEST_ASSERT_EQUAL_UINT((uint32_t)pongs, pong.t_ms);
+                pongs++;
+            }
+        }
+        if (g_wdt_feeds > feeds0) { /* a control tick ran this step */
+            uint32_t gap = g_now - last_tick;
+            if (gap > max_gap) {
+                max_gap = gap;
+            }
+            last_tick = g_now;
+        }
+    }
+
+    TEST_ASSERT_EQUAL_INT(N_PINGS, pongs); /* all traffic answered, in order */
+    /* The documented control deadline held: one 20 ms period plus at most
+     * one bounded read (10 ms), with margin — far inside the 200 ms RAW
+     * watchdog the starved loop was measured to overshoot ~19x. */
+    TEST_ASSERT_TRUE_MESSAGE(max_gap <= 40U, "control tick starved under sustained input");
+    /* The run stayed live: the RAW watchdog kept refreshing, nothing
+     * latched, and the RAW motion is still applied to the ports. */
+    TEST_ASSERT_EQUAL_UINT(0U, app.safety.latched_mask);
+    TEST_ASSERT_EQUAL_UINT(ARLO_MODE_RAW, app.modectl.mode);
+    TEST_ASSERT_EQUAL_INT(1, g_relay);
+    TEST_ASSERT_EQUAL_INT(120, g_pwm_l);
+}
+
+/* The hard per-step read cap: with the clock frozen the tick-deadline
+ * break can never fire, so only the fixed max-reads bound can cut the
+ * drain. One step must not consume a burst larger than the cap; the
+ * remainder stays dispatchable on the next passes, in order. */
+static void test_drain_read_cap_bounds_one_step(void) {
+    const int N_PINGS = 60; /* ~600 B: ~38 reads of 16 B, above the cap */
+    arlo_ping_fields_t ping = {5U};
+    uint8_t body[16];
+    size_t n = 0;
+
+    send_hello();
+    step();
+
+    g_read_chunk_bytes = 16U;
+    for (int i = 0; i < N_PINGS; i++) {
+        n = 0;
+        TEST_ASSERT_EQUAL_INT(ARLO_OK, arlo_ping_encode(&ping, body, sizeof body, &n));
+        send_msg(ARLO_MSG_PING, body, n);
+    }
+    g_out_len = 0U;
+    step(); /* clock frozen: only the read cap can bound this drain */
+
+    int total = count_reply(ARLO_MSG_PONG);
+    TEST_ASSERT_TRUE_MESSAGE(total > 0, "first step drained nothing");
+    TEST_ASSERT_TRUE_MESSAGE(total < N_PINGS, "one step drained the whole burst (no read cap)");
+
+    int steps = 1;
+    while (g_in_pos < g_in_len) {
+        g_out_len = 0U;
+        step();
+        TEST_ASSERT_TRUE_MESSAGE(++steps < 500, "drain made no progress");
+        total += count_reply(ARLO_MSG_PONG);
+    }
+    TEST_ASSERT_EQUAL_INT(N_PINGS, total); /* nothing dropped across the split */
 }
 
 /* Physical-reset boot contract (PSoC adapter): the RESET act is a real
@@ -2583,6 +2716,8 @@ int main(void) {
     RUN_TEST(test_estop_safe_outputs_hold_under_busy_inbound_queue);
     RUN_TEST(test_runtime_fault_latching_tick_writes_safe_outputs);
     RUN_TEST(test_runtime_fault_safe_outputs_with_busy_inbound_queue);
+    RUN_TEST(test_sustained_input_holds_control_deadline);
+    RUN_TEST(test_drain_read_cap_bounds_one_step);
     RUN_TEST(test_clean_reboot_clears_latch_and_forces_rehello);
     RUN_TEST(test_boot_fault_without_link_is_silent);
     RUN_TEST(test_tx_error_is_sticky_and_consumed);
