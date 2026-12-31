@@ -172,6 +172,17 @@ target_compile_options(test_dbc_disabled PRIVATE -std=c11 -Wall -Wextra -Werror)
 target_compile_definitions(test_dbc_disabled PRIVATE DBC_DISABLE)
 add_test(NAME test_dbc_disabled COMMAND test_dbc_disabled)
 
+# test_dbc_host — Unity suite for the shared host-test DbC handler (bead
+# arlobot-5ud7.1): a violation is captured with its (module, kind, label)
+# triple and returns control to the arm point, and an unexpected violation
+# fails the test (each failure path runs in a forked child that must exit
+# nonzero, so the parent suite itself keeps passing).
+add_executable(test_dbc_host test/test_dbc_host.c test/dbc_test_handler.c)
+target_include_directories(test_dbc_host PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/core)
+target_link_libraries(test_dbc_host PRIVATE unity)
+target_compile_options(test_dbc_host PRIVATE -std=c11 -Wall -Wextra -Werror)
+add_test(NAME test_dbc_host COMMAND test_dbc_host)
+
 # test_plant — Unity suite for the sim motor plant (bead arlobot-v71.1.4.1,
 # S1-iv-a): first-order step response converges to the ground-truth
 # PWM->CPS curve within the cal-capture §10 tolerance, and the 30-cps
@@ -209,9 +220,16 @@ else()
         "! grep -aq arlo_faultinj \"$<TARGET_FILE:arlobot_sim>\" && grep -aq arlo_faultinj \"$<TARGET_FILE:arlobot_sim_fi>\"")
 endif()
 
+# Shared DbC test handler (bead arlobot-5ud7.1): only the sim provides
+# arlo_dbc_fault (adapters/sim/dbc_sim.c), so every host test target that
+# links arlobot_core also compiles test/dbc_test_handler.c — the longjmp
+# capture handler dbc.h's contract needs (see test_dbc.c for the pattern).
+# Without it, the first DBC_ macro added to a core module breaks the link
+# of every core-linked test binary.
+
 # test_vectors — replays the protocol/vectors golden corpus in C (bead
 # workspace-x85.1.2, C1b). One Unity case per vector / negative case.
-add_executable(test_vectors test/test_vectors.c)
+add_executable(test_vectors test/test_vectors.c test/dbc_test_handler.c)
 target_link_libraries(test_vectors PRIVATE arlobot_core unity)
 target_compile_options(test_vectors PRIVATE -std=c11 -Wall -Wextra -Werror)
 target_compile_definitions(test_vectors PRIVATE
@@ -221,7 +239,7 @@ add_test(NAME test_vectors COMMAND test_vectors)
 
 # test_framing — Unity suite for the core framing reader (bead
 # workspace-x85.2.1, E1a): delimiter close, CRC validation, resync rules.
-add_executable(test_framing test/test_framing.c)
+add_executable(test_framing test/test_framing.c test/dbc_test_handler.c)
 target_link_libraries(test_framing PRIVATE arlobot_core unity)
 target_compile_options(test_framing PRIVATE -std=c11 -Wall -Wextra -Werror)
 add_test(NAME test_framing COMMAND test_framing)
@@ -229,7 +247,7 @@ add_test(NAME test_framing COMMAND test_framing)
 # test_session — Unity suite for the core session module (bead
 # workspace-x85.3.1, E2a): §2/§2.1 session state, HELLO handshake, the
 # major gate, minor policy, HELLO_ACK fields, pre-HELLO PING/PONG.
-add_executable(test_session test/test_session.c)
+add_executable(test_session test/test_session.c test/dbc_test_handler.c)
 target_link_libraries(test_session PRIVATE arlobot_core unity)
 target_compile_options(test_session PRIVATE -std=c11 -Wall -Wextra -Werror)
 add_test(NAME test_session COMMAND test_session)
@@ -238,7 +256,7 @@ add_test(NAME test_session COMMAND test_session)
 # workspace-x85.4.1, E3a): §5.2 mode transitions, the WRONG_MODE gate, the
 # ESTOP_ACTIVE/NVM_ERROR/FW_FAULT entry blocking, ESTOP from every state
 # (incl. the IDLE latch), and the ESTOP_CLEAR magic gate.
-add_executable(test_modectl test/test_modectl.c)
+add_executable(test_modectl test/test_modectl.c test/dbc_test_handler.c)
 target_link_libraries(test_modectl PRIVATE arlobot_core unity)
 target_compile_options(test_modectl PRIVATE -std=c11 -Wall -Wextra -Werror)
 add_test(NAME test_modectl COMMAND test_modectl)
@@ -248,7 +266,7 @@ add_test(NAME test_modectl COMMAND test_modectl)
 # monotonicity, cps range, table_crc) and the cal-capture §2 mirror-reverse
 # lookup (symmetry incl. zero and extremes), plus the session.c wiring that
 # NACKs a rejected table with NACK(BAD_PAYLOAD).
-add_executable(test_caltab test/test_caltab.c)
+add_executable(test_caltab test/test_caltab.c test/dbc_test_handler.c)
 target_link_libraries(test_caltab PRIVATE arlobot_core unity)
 target_compile_options(test_caltab PRIVATE -std=c11 -Wall -Wextra -Werror)
 add_test(NAME test_caltab COMMAND test_caltab)
@@ -261,7 +279,7 @@ add_test(NAME test_caltab COMMAND test_caltab)
 # odd/even symmetry. This is the ONLY target that links libm ("m"): libm may
 # be linked in host test binaries only (decision A6); arlobot_core itself
 # never links it.
-add_executable(test_odom test/test_odom.c)
+add_executable(test_odom test/test_odom.c test/dbc_test_handler.c)
 target_link_libraries(test_odom PRIVATE arlobot_core unity m)
 target_compile_options(test_odom PRIVATE -std=c11 -Wall -Wextra -Werror)
 add_test(NAME test_odom COMMAND test_odom)
@@ -275,7 +293,7 @@ set_tests_properties(test_odom PROPERTIES TIMEOUT 60)
 # incl. the CMD_VEL-timeout ramp-to-zero through the real limiter behind
 # the arlo_modectl_set_ramp_to_zero seam, integral-clamp anti-windup, and
 # the tick-based CFG_SAVE stall case (no PID/odom jump beyond one tick).
-add_executable(test_pid test/test_pid.c)
+add_executable(test_pid test/test_pid.c test/dbc_test_handler.c)
 target_link_libraries(test_pid PRIVATE arlobot_core unity)
 target_compile_options(test_pid PRIVATE -std=c11 -Wall -Wextra -Werror)
 add_test(NAME test_pid COMMAND test_pid)
@@ -286,7 +304,7 @@ add_test(NAME test_pid COMMAND test_pid)
 # rejected), unknown key BAD_PAYLOAD, telem.* bound violations RATE_LIMIT,
 # atomic reject, reset-to-defaults. Links "m" for nextafterf only — host
 # test binaries may link libm (decision A6); arlobot_core never does.
-add_executable(test_config test/test_config.c)
+add_executable(test_config test/test_config.c test/dbc_test_handler.c)
 target_link_libraries(test_config PRIVATE arlobot_core unity m)
 target_compile_options(test_config PRIVATE -std=c11 -Wall -Wextra -Werror)
 add_test(NAME test_config COMMAND test_config)
@@ -298,7 +316,7 @@ add_test(NAME test_config COMMAND test_config)
 # substitute-previous + spike counter + 5-consecutive fault (incl.
 # 64-bit-safe extreme deltas), §7 cmd_reject bookkeeping, and the
 # since-boot counter accumulation. Integer math only — no libm.
-add_executable(test_safety test/test_safety.c)
+add_executable(test_safety test/test_safety.c test/dbc_test_handler.c)
 target_link_libraries(test_safety PRIVATE arlobot_core unity)
 target_compile_options(test_safety PRIVATE -std=c11 -Wall -Wextra -Werror)
 add_test(NAME test_safety COMMAND test_safety)
@@ -309,7 +327,7 @@ add_test(NAME test_safety COMMAND test_safety)
 # dispatch reply ordering behind the framing sink, the fixed-dt skipped-
 # tick rule (no burst replay after a blocking commit), and the
 # suspend/resume pairing around every CFG_SAVE commit outcome.
-add_executable(test_app test/test_app.c)
+add_executable(test_app test/test_app.c test/dbc_test_handler.c)
 target_link_libraries(test_app PRIVATE arlobot_core unity)
 target_compile_options(test_app PRIVATE -std=c11 -Wall -Wextra -Werror)
 add_test(NAME test_app COMMAND test_app)
@@ -318,7 +336,8 @@ add_test(NAME test_app COMMAND test_app)
 # T1-T13/T15/T17; bead arlobot-dvz.1, N1). Links the sim file adapter for
 # its §9 backing-file policy (T15); the blob core binds an injected
 # arlo_nvm_ops_t, so the rig injects torn/corrupt writes for T7/T9/T10.
-add_executable(test_nvram test/test_nvram.c adapters/sim/nvm_file.c adapters/sim/wdt.c)
+add_executable(test_nvram test/test_nvram.c adapters/sim/nvm_file.c adapters/sim/wdt.c
+    test/dbc_test_handler.c)
 target_include_directories(test_nvram PRIVATE adapters/sim)
 # wdt.c joins nvm_file.c's nvm_wdt_feed (ports/nvm.h feed binding,
 # arlobot-thlj.2); the monitor is never started by this suite.
@@ -331,7 +350,7 @@ add_test(NAME test_nvram COMMAND test_nvram)
 # a failed slot read (header or payload) alongside a VALID sibling sets the
 # blob fault instead of being swallowed. RAM-medium ops rig injects one-shot
 # read failures at one slot's header/payload offset.
-add_executable(test_nvm_boot test/test_nvm_boot.c)
+add_executable(test_nvm_boot test/test_nvm_boot.c test/dbc_test_handler.c)
 target_link_libraries(test_nvm_boot PRIVATE arlobot_core unity)
 target_compile_options(test_nvm_boot PRIVATE -std=c11 -Wall -Wextra -Werror)
 add_test(NAME test_nvm_boot COMMAND test_nvm_boot)
@@ -481,7 +500,7 @@ set_tests_properties(
 # odometry, PID, safety monitor, superloop policy, and the sim watchdog and
 # core design-by-contract suites that guard the firmware control build.
 set_tests_properties(
-    test_wdt test_wdt_seam test_dbc test_dbc_disabled test_plant test_faultinj
+    test_wdt test_wdt_seam test_dbc test_dbc_disabled test_dbc_host test_plant test_faultinj
     faultinj_symbol_check test_modectl test_odom test_pid test_safety test_app
     test_motor_hw test_encoder_hw
     PROPERTIES LABELS "unit;control")
