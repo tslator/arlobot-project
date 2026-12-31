@@ -13,6 +13,13 @@ Single-threaded by design (design §5): the supervisor calls
 non-blocking, so a stalled console client can never block the link loop.
 A client whose outbound buffer overruns is dropped (the loop deadline
 C15 outranks telemetry relay, R9).
+
+Resource limits: at most ``MAX_CLIENTS`` console clients are served at
+once (excess connections are accepted and closed immediately so the
+backlog drains and established clients are untouched), and console bytes
+held while the link is down are capped at ``MAX_HELD_BYTES`` (the
+offending client is dropped). Tests:
+``./tools/make.sh test-pytest host/tests/test_bridge_relay.py``.
 """
 
 from __future__ import annotations
@@ -25,6 +32,17 @@ from collections.abc import Callable
 # Per-client outbound cap: a console client that cannot drain this fast is
 # disconnected rather than growing the bridge's memory without bound.
 MAX_CLIENT_BUFFER = 256 * 1024
+
+# Connection cap: a client flood must not exhaust file descriptors or
+# scheduling capacity. Matches the listen backlog; excess connections are
+# still accept()ed and closed immediately (draining the backlog beats
+# letting it pile up, and it never touches existing clients).
+MAX_CLIENTS = 8
+
+# Held-bytes cap: console bytes buffered while the link is down are
+# bounded by the same policy as MAX_CLIENT_BUFFER; a client that would
+# push the held buffer past this bound is dropped instead.
+MAX_HELD_BYTES = 256 * 1024
 
 
 class _RelayClient:
@@ -83,8 +101,10 @@ class RelayServer:
         host: str = "127.0.0.1",
         port: int = 0,
         log: Callable[[str], None] = lambda message: None,
+        max_clients: int = MAX_CLIENTS,
     ) -> None:
         self._log = log
+        self._max_clients = max_clients
         self._listener = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
         self._listener.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
         self._listener.bind((host, port))
@@ -119,7 +139,9 @@ class RelayServer:
         buffered link bytes to clients. While the link is down
         (``write_to_link=None``) console bytes are held verbatim and
         delivered in order when the link returns — the MCU never saw
-        them, so nothing is dropped or reordered."""
+        them, so nothing is dropped or reordered, up to the
+        ``MAX_HELD_BYTES`` bound (a client that would overrun it is
+        dropped)."""
         self._accept_pending()
         if self._held and write_to_link is not None:
             # Link is back: deliver what was held while it was down,
@@ -133,6 +155,11 @@ class RelayServer:
             elif data:
                 if write_to_link is not None:
                     write_to_link(data)
+                elif len(self._held) + len(data) > MAX_HELD_BYTES:
+                    # Held buffer would overrun: drop the offender rather
+                    # than grow without bound (same policy as the
+                    # per-client outbound cap).
+                    client.dropped = True
                 else:
                     self._held.extend(data)
             client.flush()
@@ -166,6 +193,16 @@ class RelayServer:
                 conn, addr = self._listener.accept()
             except OSError:
                 return
+            if len(self._clients) >= self._max_clients:
+                # At the cap: still drain the accept queue (so the backlog
+                # cannot pile up) but reject the connection outright —
+                # existing clients are never touched.
+                self._log(
+                    f"relay: rejected client from {addr} "
+                    f"(max_clients={self._max_clients} reached)"
+                )
+                conn.close()
+                continue
             conn.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
             self._clients.append(_RelayClient(conn, addr))
 

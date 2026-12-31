@@ -11,6 +11,8 @@ from __future__ import annotations
 import socket
 import time
 
+import pytest
+from arlobot.bridge import relay as relay_module
 from arlobot.bridge.relay import MAX_CLIENT_BUFFER, RelayServer
 from arlobot.bridge.supervisor import _RelayTee
 from arlobot.gen import codec
@@ -139,6 +141,101 @@ class TestSessionBlindPassThrough:
         relay.broadcast(b"\x5a" * (MAX_CLIENT_BUFFER + 1))
         relay.service()
         assert relay.client_count == 0  # …and the client is disconnected
+        relay.close()
+
+
+class TestClientResourceLimits:
+    """Resource caps on the client lifecycle: a connection cap
+    (``max_clients`` / ``MAX_CLIENTS``) and a bound on the console bytes
+    held while the link is down (``MAX_HELD_BYTES``). Excess is rejected
+    or dropped without disrupting established clients."""
+
+    def test_clients_up_to_the_limit_are_all_accepted(self) -> None:
+        relay = RelayServer("127.0.0.1", 0, max_clients=3)
+        clients = [connect_client(relay.port) for _ in range(3)]
+        try:
+            assert accept_until(relay, 3)
+        finally:
+            for client in clients:
+                client.close()
+            relay.close()
+
+    def test_client_beyond_the_limit_is_rejected(self) -> None:
+        relay = RelayServer("127.0.0.1", 0, max_clients=2)
+        a = connect_client(relay.port)
+        b = connect_client(relay.port)
+        assert accept_until(relay, 2)
+        excess = connect_client(relay.port)  # connect succeeds: backlog
+        try:
+            relay.service()  # accept-drain closes the excess immediately
+            excess.settimeout(2.0)
+            assert excess.recv(16) == b""  # server closed the rejection
+            assert relay.client_count == 2  # cap held; a and b untouched
+        finally:
+            for client in (a, b, excess):
+                client.close()
+            relay.close()
+
+    def test_established_clients_survive_a_rejection(self) -> None:
+        relay = RelayServer("127.0.0.1", 0, max_clients=2)
+        a = connect_client(relay.port)
+        b = connect_client(relay.port)
+        assert accept_until(relay, 2)
+        excess = connect_client(relay.port)
+        relay.service()  # reject the excess connection
+        try:
+            assert relay.client_count == 2
+            # link -> client still flows for an established client…
+            relay.broadcast(b"\xaa\xbb")
+            relay.service()
+            assert recv_soon(a) == b"\xaa\xbb"
+            # …and console -> link still flows, too.
+            to_link: list[bytes] = []
+            b.sendall(b"\x0c")
+            relay.service(write_to_link=to_link.append)
+            assert b"".join(to_link) == b"\x0c"
+        finally:
+            for client in (a, b, excess):
+                client.close()
+            relay.close()
+
+    def test_slot_freed_after_a_client_disconnects(self) -> None:
+        relay = RelayServer("127.0.0.1", 0, max_clients=1)
+        first = connect_client(relay.port)
+        assert accept_until(relay, 1)
+        blocked = connect_client(relay.port)
+        relay.service()  # rejected while the single slot is taken
+        assert relay.client_count == 1
+        first.close()
+        assert accept_until(relay, 0)  # closed client is reaped
+        replacement = connect_client(relay.port)
+        try:
+            assert accept_until(relay, 1)  # the freed slot is reusable
+        finally:
+            for client in (blocked, replacement):
+                client.close()
+            relay.close()
+
+    def test_held_buffer_overrun_drops_the_offending_client(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        limit = 1024
+        monkeypatch.setattr(relay_module, "MAX_HELD_BYTES", limit)
+        relay = RelayServer("127.0.0.1", 0)
+        victim = connect_client(relay.port)
+        other = connect_client(relay.port)
+        assert accept_until(relay, 2)
+        victim.sendall(b"\x7f" * (limit + 1))
+        # Link down (write_to_link=None): the bytes would be held, but the
+        # held bound is exceeded, so the offender is dropped instead.
+        assert accept_until(relay, 1)
+        assert len(relay._held) <= limit
+        # The other client is unaffected: link bytes still reach it.
+        relay.broadcast(b"\x21")
+        relay.service()
+        assert recv_soon(other) == b"\x21"
+        for client in (victim, other):
+            client.close()
         relay.close()
 
 
