@@ -607,11 +607,21 @@ async def _link_loss_event_drops_drive_and_surfaces():
         await arm_and_drive(setup, pilot)
         await pilot.press("up")
         await wait_for(lambda: cmd_vels(setup.transport), "first CMD_VEL")
-        setup.push_status(status_frame(mode=1))
-        # arm_and_drive already confirmed PID, so latest_status is set;
-        # wait for *this* beat to leave the script instead, or it lands
-        # after the clock jump and re-arms the loss window.
-        await wait_for(lambda: not setup.transport.script, "STATUS consumed")
+        # The beat must be *ingested* before the clock jumps, not merely
+        # popped from the script: the reader stamps the store with
+        # ``self._clock()`` after the pop, so a frame still in flight when
+        # the clock advances is recorded at the post-advance time and the
+        # (then frozen) clock can never exceed the silence window again.
+        # A distinct packet_number is the discriminator that proves this
+        # frame landed — the script draining proves nothing.
+        setup.push_status(status_frame(mode=1, packet_number=1))
+        await wait_for(
+            lambda: (
+                (s := setup.session.store.latest_status) is not None
+                and s.packet_number == 1
+            ),
+            "STATUS ingested",
+        )
         # Freeze the wire: advance past the host link-loss window so the
         # reader's check_link_loss publishes LINK_LOST.
         setup.clock.advance(5.0)
