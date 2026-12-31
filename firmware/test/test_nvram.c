@@ -32,10 +32,25 @@
 #include "arlobot_codec.h"
 #include "caltab.h"
 #include "config.h"
+#include "dbc.h"
+#include "dbc_test_handler.h"
 #include "modectl.h"
 #include "nvm_file.h"
 #include "nvmcore.h"
 #include "unity.h"
+
+/* Compile the blob core TU directly into this suite (the linker then never
+ * pulls core/nvmcore.o out of arlobot_core: every symbol it exports is
+ * already defined here — the ports/nvm.h globals its default binding
+ * references come from adapters/sim/nvm_file.c, and fault_lvd_event from
+ * the stub below). The reason is the commit-target contract ("nvm" label
+ * 10): it guards a selection decision that cannot be violated through the
+ * medium — the step-2 selection never picks the only VALID slot by
+ * construction, and A4's read-failure abort closes the transient-read
+ * route — so the violation triples are driven by calling the static
+ * check_commit_target directly, and a clean case proves normal commits
+ * never fire the handler. Same pattern as test_app.c's app.c include. */
+#include "../core/nvmcore.c"
 
 #define TEST_PATH_LEN 64
 #define CFG_ROWS 6U  /* 16 B header + 76 B payload → 96 B */
@@ -266,7 +281,7 @@ static void file_write(uint16_t off, const uint8_t *buf, uint16_t n_rows) {
     TEST_ASSERT_TRUE_MESSAGE(nvm_file_write_rows(&g_f, off, buf, n_rows), "file write");
 }
 
-static uint16_t slot_crc(const uint8_t *hdr, const uint8_t *payload, uint16_t psize) {
+static uint16_t test_slot_crc(const uint8_t *hdr, const uint8_t *payload, uint16_t psize) {
     uint8_t buf[12 + ARLO_NVM_CAL_PAYLOAD];
     memcpy(buf, hdr, 12U);
     memcpy(buf + 12U, payload, psize);
@@ -290,7 +305,7 @@ static void plant_bad_slot(uint16_t off) {
         TEST_FAIL_MESSAGE("plant read");
     }
     pl[(unsigned)idx * 4U] ^= 0x01U; /* smallest possible value change */
-    put_u16(hdr + 12, slot_crc(hdr, pl, ARLO_NVM_CONFIG_PAYLOAD));
+    put_u16(hdr + 12, test_slot_crc(hdr, pl, ARLO_NVM_CONFIG_PAYLOAD));
     nvm_file_write_rows(&g_f, sbase, hdr, 1U);
     nvm_file_write_rows(&g_f, (uint16_t)(sbase + ARLO_NVM_HEADER_SIZE), pl, CFG_PAYLOAD_ROWS);
 }
@@ -306,7 +321,7 @@ static void build_slot(uint8_t *image, uint32_t magic, uint16_t fmt, uint16_t ps
     put_u16(image + 6, psize);
     put_u32(image + 8, seq);
     put_u16(image + 14, 0U);
-    put_u16(image + 12, slot_crc(image, payload, psize));
+    put_u16(image + 12, test_slot_crc(image, payload, psize));
 }
 
 static void write_slot(arlo_nvm_blob_id_t blob, unsigned slot, const uint8_t *image,
@@ -431,6 +446,7 @@ static void modectl_set_mode_expect(arlo_modectl_t *m, uint8_t mode, uint8_t wan
 void setUp(void) {
     const char *err = NULL;
     g_seq_no++;
+    arlo_dbc_test_reset();
     snprintf(g_path, sizeof g_path, "/tmp/arlobot_nvram_%u.bin", g_seq_no);
     unlink(g_path);
     rig_reset();
@@ -1374,7 +1390,7 @@ static int find_crc_collision(const uint8_t *hdr, const uint8_t *payload, uint16
     for (k = 1; k <= 0xFFFFU; k++) {
         out[p] = (uint8_t)(payload[p] ^ (uint8_t)k);
         out[p + 1] = (uint8_t)(payload[p + 1] ^ (uint8_t)(k >> 8));
-        if (slot_crc(hdr, out, psize) == want) {
+        if (test_slot_crc(hdr, out, psize) == want) {
             return 1;
         }
     }
@@ -1809,6 +1825,92 @@ void test_erase_aware_flash_contract(void) {
     config_assert_eq(&v3, arlo_nvm_config_image(&g_nvm));
 }
 
+/* ---- commit-target contract ("nvm" DBC label 10) --------------------------
+ * commit_blob must never target the only VALID copy of a blob (§4 step 2).
+ * The step-2 selection is correct by construction and the violating state
+ * cannot be produced through the medium (that is the contract's whole
+ * point), so the violation triples are driven straight into the pure
+ * selection-check helper — visible here through the TU-include above —
+ * and a clean case proves normal commits never fire the handler. The
+ * handler is unarmed everywhere else, so every other test in this suite
+ * already fails the binary if any commit fires the contract. */
+static void expect_target_contract_fault(arlo_nvm_slot_state_t s0, arlo_nvm_slot_state_t s1,
+                                         uint8_t target) {
+    if (arlo_dbc_test_arm() == 0) {
+        check_commit_target(s0, s1, target);
+    }
+    arlo_dbc_test_disarm();
+    TEST_ASSERT_EQUAL_STRING("nvm", arlo_dbc_test_fault.module);
+    arlo_dbc_test_expect((int)DBC_KIND_REQUIRE, 10U);
+    arlo_dbc_test_reset();
+}
+
+/* The exact violation — the only VALID slot is the target — and its mirror
+ * on slot 1. ERASED and INVALID both count as "not the VALID copy". */
+void test_target_contract_only_valid_slot_faults(void) {
+    expect_target_contract_fault(ARLO_NVM_SLOT_VALID, ARLO_NVM_SLOT_INVALID, 0U);
+    expect_target_contract_fault(ARLO_NVM_SLOT_VALID, ARLO_NVM_SLOT_ERASED, 0U);
+    expect_target_contract_fault(ARLO_NVM_SLOT_INVALID, ARLO_NVM_SLOT_VALID, 1U);
+    expect_target_contract_fault(ARLO_NVM_SLOT_ERASED, ARLO_NVM_SLOT_VALID, 1U);
+}
+
+/* Every legal (slot0, slot1, target) triple: with exactly one VALID slot
+ * the target is the other one; with both VALID (lower-seq rule) or neither
+ * VALID any target is legal — the contract guards only the single-VALID
+ * case, and corrupt/invalid stored data stays a handled error, never a
+ * contract violation. */
+void test_target_contract_legal_combinations_raise_no_fault(void) {
+    static const struct {
+        arlo_nvm_slot_state_t s0, s1;
+        uint8_t target;
+    } legal[] = {
+        {ARLO_NVM_SLOT_VALID, ARLO_NVM_SLOT_INVALID, 1U},
+        {ARLO_NVM_SLOT_VALID, ARLO_NVM_SLOT_ERASED, 1U},
+        {ARLO_NVM_SLOT_INVALID, ARLO_NVM_SLOT_VALID, 0U},
+        {ARLO_NVM_SLOT_ERASED, ARLO_NVM_SLOT_VALID, 0U},
+        {ARLO_NVM_SLOT_VALID, ARLO_NVM_SLOT_VALID, 0U},
+        {ARLO_NVM_SLOT_VALID, ARLO_NVM_SLOT_VALID, 1U},
+        {ARLO_NVM_SLOT_ERASED, ARLO_NVM_SLOT_ERASED, 0U},
+        {ARLO_NVM_SLOT_ERASED, ARLO_NVM_SLOT_ERASED, 1U},
+        {ARLO_NVM_SLOT_INVALID, ARLO_NVM_SLOT_INVALID, 0U},
+        {ARLO_NVM_SLOT_INVALID, ARLO_NVM_SLOT_ERASED, 1U},
+    };
+    unsigned i;
+    for (i = 0; i < sizeof legal / sizeof legal[0]; i++) {
+        if (arlo_dbc_test_arm() == 0) {
+            check_commit_target(legal[i].s0, legal[i].s1, legal[i].target);
+        }
+        arlo_dbc_test_disarm();
+        arlo_dbc_test_expect_none();
+        arlo_dbc_test_reset();
+    }
+}
+
+/* End-to-end: a first commit from FACTORY (both slots ERASED) and a second
+ * over one VALID slot run with the handler armed and raise nothing — the
+ * contract holds on the real selection path, and it is checked before any
+ * row write, so a violation could never have destroyed the medium. */
+void test_commits_never_fire_target_contract(void) {
+    arlo_config_t cfg;
+    arlo_nvm_commit_result_t r = ARLO_NVM_COMMIT_NVM_ERROR;
+    boot_core();
+    config_variant(&cfg, ARLO_CFG_TELEM_STATUS_HZ, 0.25f);
+    if (arlo_dbc_test_arm() == 0) {
+        r = arlo_nvm_commit_config(&g_nvm, &cfg); /* first commit: both ERASED */
+    }
+    arlo_dbc_test_disarm();
+    arlo_dbc_test_expect_none();
+    TEST_ASSERT_EQUAL_INT(ARLO_NVM_COMMIT_OK, r);
+    config_variant(&cfg, ARLO_CFG_TELEM_STATUS_HZ, 0.75f);
+    r = ARLO_NVM_COMMIT_NVM_ERROR;
+    if (arlo_dbc_test_arm() == 0) {
+        r = arlo_nvm_commit_config(&g_nvm, &cfg); /* one VALID slot: targets the other */
+    }
+    arlo_dbc_test_disarm();
+    arlo_dbc_test_expect_none();
+    TEST_ASSERT_EQUAL_INT(ARLO_NVM_COMMIT_OK, r);
+}
+
 /* ---- main ------------------------------------------------------------------- */
 #define RUN_CASE(t) UnityDefaultTestRun(t, #t, __LINE__)
 
@@ -1850,5 +1952,8 @@ int main(void) {
     RUN_CASE(test_t20_seq_exhaustion_single_valid_slot_config);
     RUN_CASE(test_t20_seq_exhaustion_single_valid_slot_cal);
     RUN_CASE(test_erase_aware_flash_contract);
+    RUN_CASE(test_target_contract_only_valid_slot_faults);
+    RUN_CASE(test_target_contract_legal_combinations_raise_no_fault);
+    RUN_CASE(test_commits_never_fire_target_contract);
     return UnityEnd();
 }

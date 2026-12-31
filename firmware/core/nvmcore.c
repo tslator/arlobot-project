@@ -6,8 +6,16 @@
 #include <string.h>
 
 #include "caltab.h"
+#include "dbc.h"   /* core/dbc.h — DBC_REQUIRE + per-TU module name */
 #include "fault.h" /* ports/fault.h fault_lvd_event — the default LVD poll */
 #include "nvm.h"   /* ports/nvm.h globals — the default ops binding */
+
+DBC_MODULE_NAME("nvm") // note: no trailing semicolon
+
+/* DBC label registry (core/dbc.h label policy; unique, never reused):
+ *   10 — commit_blob target selection (§4 step 2): when exactly one slot
+ *        is VALID, the chosen commit target must be the other slot — the
+ *        core never overwrites the only VALID copy of a blob. */
 
 /* Region map (§2): blob base = 0x0000 (config) / 0x0200 (cal); slots are
  * 256 B apart inside the blob. */
@@ -483,6 +491,24 @@ const uint8_t *arlo_nvm_cal_image(const arlo_nvm_t *n) {
     return n != NULL ? n->cal_body : NULL;
 }
 
+/* Belt-and-braces contract on the step-2 target selection (§4 step 2): the
+ * commit must never target the only VALID copy of a blob. The selection in
+ * commit_blob picks the target so this can never happen by construction —
+ * one VALID slot ⇒ the other slot is the target, and A4's read-failure
+ * abort keeps a transient read from misclassifying the intact copy into
+ * being the target — so this checks the decision, it never chooses: it runs
+ * once per commit right after the selection, before any row write, and it
+ * inspects only the classification states, never stored data (corrupt or
+ * invalid slots stay handled errors, not contract violations). A violation
+ * means a future edit broke the selection logic: fault (label 10) before
+ * any write can destroy the only good copy. */
+static void check_commit_target(arlo_nvm_slot_state_t st0, arlo_nvm_slot_state_t st1,
+                                uint8_t target) {
+    bool v0 = st0 == ARLO_NVM_SLOT_VALID;
+    bool v1 = st1 == ARLO_NVM_SLOT_VALID;
+    DBC_REQUIRE(10U, !((v0 && !v1 && target == 0U) || (v1 && !v0 && target == 1U)));
+}
+
 /* Commit core (§4 steps 2–6): slot choice, seq, row writes, read-back
  * verify, fault lifecycle. Payload validation happened in the caller
  * before any NVRAM access (§4 step 1). */
@@ -532,6 +558,7 @@ static arlo_nvm_commit_result_t commit_blob(arlo_nvm_t *n, arlo_nvm_blob_id_t bl
     } else {
         target = 1u;
     }
+    check_commit_target(st[0], st[1], target); /* label 10: before any write */
     base = SLOT_BASE(blob, target);
 
     /* Step 3: seq = max(valid seqs) + 1, or 1 if none valid.
