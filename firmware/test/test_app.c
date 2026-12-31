@@ -26,6 +26,18 @@
 #include "time.h"
 #include "unity.h"
 
+/* Compile the app TU directly into this suite (the linker then never pulls
+ * core/app.o out of arlobot_core: every symbol it exports is already
+ * defined here). The reason is the write_motor_outputs preconditions
+ * ("app" labels 16/17): they guard a core defect that is unreachable
+ * through the wire paths — RAW offsets saturate to ±500 at modectl ingest
+ * (clamp_raw_pwm_us), the PID stage can only produce [1000, 2000] µs
+ * (caltab validator domain + identity clamp), and the control tick only
+ * computes non-zero offsets while the relay is on. So the violation tests
+ * call the static write_motor_outputs directly with the bad arguments,
+ * and a clean case proves normal ticks never fire the handler. */
+#include "../core/app.c"
+
 /* ---- fake ports ----------------------------------------------------------
  * The app binds nvm_ops = NULL, so nvmcore's default binding routes every
  * medium access through the ports/nvm.h globals implemented right here:
@@ -2351,6 +2363,74 @@ static void test_init_nonpositive_odom_cpr_faults(void) {
     expect_init_require_fault(&app, &cfg, 15U);
 }
 
+/* ---- write_motor_outputs preconditions (DBC_REQUIRE, "app" labels 16..17)
+ *
+ * The wire paths cannot deliver a violating value (RAW ingest clamps to
+ * ±500 in modectl, the caltab stage is range-bound to [1000, 2000] µs,
+ * and the tick only computes non-zero offsets while the relay is on —
+ * see the file-top note on the app.c include), so each case calls the
+ * static write-out directly with the bad arguments and pins the exact
+ * (module, kind, label) triple, the same arm/expect pattern as the init
+ * preconditions above. */
+static void expect_write_require_fault(int pwm_l, int pwm_r, int relay_on, uint16_t label) {
+    if (arlo_dbc_test_arm() == 0) {
+        write_motor_outputs(pwm_l, pwm_r, relay_on);
+    }
+    arlo_dbc_test_disarm();
+    TEST_ASSERT_EQUAL_STRING("app", arlo_dbc_test_fault.module);
+    arlo_dbc_test_expect((int)DBC_KIND_REQUIRE, label);
+    arlo_dbc_test_reset();
+}
+
+static void test_write_motor_above_band_faults(void) {
+    /* One step past the +500 offset edge, then a deep violation: either
+     * wheel alone is enough to fault (label 16 covers both). */
+    expect_write_require_fault(501, 0, 1, 16U);
+    expect_write_require_fault(0, 600, 1, 16U);
+    expect_write_require_fault(600, 600, 1, 16U);
+}
+
+static void test_write_motor_below_band_faults(void) {
+    expect_write_require_fault(-501, 0, 1, 16U);
+    expect_write_require_fault(0, -600, 1, 16U);
+}
+
+static void test_write_motor_relay_off_nonzero_faults(void) {
+    /* Relay open with any off-center offset: no motion command may reach
+     * the port (label 17). */
+    expect_write_require_fault(1, 0, 0, 17U);
+    expect_write_require_fault(0, -5, 0, 17U);
+    expect_write_require_fault(120, -80, 0, 17U);
+}
+
+static void test_write_motor_legal_combinations_raise_no_fault(void) {
+    /* Band edges are legal; relay-on with motion, the centered safe state,
+     * and centered-with-relay-on (settle hold) are all legal. */
+    if (arlo_dbc_test_arm() == 0) {
+        write_motor_outputs(500, -500, 1);
+        write_motor_outputs(-500, 500, 1);
+        write_motor_outputs(0, 0, 0);
+        write_motor_outputs(0, 0, 1);
+    }
+    arlo_dbc_test_disarm();
+    arlo_dbc_test_expect_none();
+}
+
+static void test_normal_ticks_raise_no_motor_fault(void) {
+    /* A live RAW run (relay on, off-center PWM applied across many ticks)
+     * plus one more control tick: the normal write-out never trips the
+     * motor-output preconditions. */
+    send_hello();
+    step();
+    enter_raw_with_motion();
+    if (arlo_dbc_test_arm() == 0) {
+        g_now += 20U;
+        step();
+    }
+    arlo_dbc_test_disarm();
+    arlo_dbc_test_expect_none();
+}
+
 int main(void) {
     UNITY_BEGIN();
     RUN_TEST(test_reply_capture_capacity);
@@ -2405,5 +2485,10 @@ int main(void) {
     RUN_TEST(test_init_nonpositive_odom_r_faults);
     RUN_TEST(test_init_nonpositive_odom_L_faults);
     RUN_TEST(test_init_nonpositive_odom_cpr_faults);
+    RUN_TEST(test_write_motor_above_band_faults);
+    RUN_TEST(test_write_motor_below_band_faults);
+    RUN_TEST(test_write_motor_relay_off_nonzero_faults);
+    RUN_TEST(test_write_motor_legal_combinations_raise_no_fault);
+    RUN_TEST(test_normal_ticks_raise_no_motor_fault);
     return UNITY_END();
 }

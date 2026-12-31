@@ -26,7 +26,9 @@ DBC_MODULE_NAME("app") // note: no trailing semicolon
  *  12  arlo_app_init: cfg->odom_params != NULL
  *  13  arlo_app_init: odom r > 0 (wheel radius)
  *  14  arlo_app_init: odom L > 0 (track width)
- *  15  arlo_app_init: odom cpr > 0 (counts per wheel revolution) */
+ *  15  arlo_app_init: odom cpr > 0 (counts per wheel revolution)
+ *  16  write_motor_outputs: PWM offsets inside the port band (both wheels)
+ *  17  write_motor_outputs: relay off means zero PWM offsets (both wheels) */
 
 /* Wheel-revolution constant for the cps <-> m/s conversions (the plant
  * and the odometer use the same 2*pi/cpr mapping). */
@@ -497,8 +499,22 @@ static void handle_config_frame(arlo_app_t *app, const arlo_frame_t *frame) {
  * pulse widths — the offsets rebased on the 1500 µs center — and the relay
  * (the port is idempotent). Shared by the control tick and the NVM_ERASE
  * pre-erase safe state so the two write-outs cannot drift (safety-v0
- * S18). */
+ * S18).
+ *
+ * Port preconditions (ports/motor.h: the value arrives already validated
+ * by the core; an out-of-band width is a core defect, not something the
+ * adapter may reinterpret): the rebased absolute widths must stay inside
+ * the commanded [MOTOR_PWM_MIN_US, MOTOR_PWM_MAX_US] band — equivalently
+ * each center offset in [-500, +500] — and with the relay open no motion
+ * command may reach the port, so both offsets must be zero. Checked once
+ * here so the sim and PSoC builds enforce the same contract; the adapters
+ * keep their defensive saturation but carry no asserts. */
 static void write_motor_outputs(int pwm_l, int pwm_r, int relay_on) {
+    DBC_REQUIRE(16U, pwm_l >= MOTOR_PWM_MIN_US - MOTOR_PWM_CENTER_US &&
+                         pwm_l <= MOTOR_PWM_MAX_US - MOTOR_PWM_CENTER_US &&
+                         pwm_r >= MOTOR_PWM_MIN_US - MOTOR_PWM_CENTER_US &&
+                         pwm_r <= MOTOR_PWM_MAX_US - MOTOR_PWM_CENTER_US);
+    DBC_REQUIRE(17U, relay_on != 0 || (pwm_l == 0 && pwm_r == 0));
     motor_set_pwm(MOTOR_LEFT, (int16_t)(MOTOR_PWM_CENTER_US + pwm_l));
     motor_set_pwm(MOTOR_RIGHT, (int16_t)(MOTOR_PWM_CENTER_US + pwm_r));
     motor_set_relay(relay_on != 0U);
