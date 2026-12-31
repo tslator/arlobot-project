@@ -11,8 +11,17 @@
  * the pins from them.
  */
 #include "modectl.h"
+#include "dbc.h"
 
 #include <string.h>
+
+DBC_MODULE_NAME("modectl") // note: no trailing semicolon
+
+/* DBC label registry (core/dbc.h label policy; unique, never reused):
+ *  100 mode is one of IDLE/PID/RAW
+ *  101 relay_on is set exactly in the active modes (PID/RAW)
+ *  102 IDLE implies PWM centered (pwm_center set, both offsets zero)
+ *  103 settle_hold implies zero PWM offsets (safety-v0 §3, S13) */
 
 /* Reply buffer size: exact worst-case wire frame for the frozen §1 bound —
  * COBS(n) ≤ n + ceil(n/254) = 161 for n ≤ 160, plus the 0x00 delimiter
@@ -125,6 +134,24 @@ static int is_active_mode(uint8_t mode) {
     return mode == ARLO_MODE_PID || mode == ARLO_MODE_RAW;
 }
 
+/* FSM state invariant, checked at every exit of the three public entry
+ * points (command/tick/force_idle, after their NULL guards): the four
+ * documented safety properties of the observable state (modectl.h field
+ * notes) — a valid mode, the relay closed exactly in the active modes,
+ * IDLE always PWM-centered, and the settle hold never admits off-center
+ * output. The latches (nvm_error/fw_fault/estop_latched) are deliberately
+ * NOT tied to IDLE: the setters record them without forcing IDLE (the
+ * integration layer adds that on top). A violation means internal
+ * corruption; the fault handler never returns. */
+static void check_invariants(const arlo_modectl_t *m) {
+    DBC_INVARIANT(100U, m->mode == ARLO_MODE_IDLE || m->mode == ARLO_MODE_PID ||
+                            m->mode == ARLO_MODE_RAW);
+    DBC_INVARIANT(101U, (m->relay_on != 0U) == (is_active_mode(m->mode) != 0));
+    DBC_INVARIANT(102U, m->mode != ARLO_MODE_IDLE ||
+                            (m->pwm_center != 0U && m->pwm_l_us == 0 && m->pwm_r_us == 0));
+    DBC_INVARIANT(103U, m->settle_hold == 0U || (m->pwm_l_us == 0 && m->pwm_r_us == 0));
+}
+
 /* Non-finite test on one raw little-endian binary32 word (CMD_VEL f32
  * payload, safety-v0 §7 C22): exponent-all-ones (0xFF) means ±inf or
  * NaN — quiet OR signaling — so the word is rejected without ever
@@ -222,11 +249,11 @@ static int entry_block_err(const arlo_modectl_t *m, uint8_t *err) {
     return 0;
 }
 
-arlo_modectl_result_t arlo_modectl_command(arlo_modectl_t *m, uint8_t msg_id, uint8_t seq,
-                                           const uint8_t *body, size_t body_len) {
-    if (m == NULL) {
-        return ARLO_MODECTL_NOT_CONTROL;
-    }
+/* Command handling body: every path is an exit of the public wrapper
+ * below, which applies the state invariant once after this returns. The
+ * NULL-module guard lives in the wrapper (documented no-op). */
+static arlo_modectl_result_t command_impl(arlo_modectl_t *m, uint8_t msg_id, uint8_t seq,
+                                          const uint8_t *body, size_t body_len) {
     /* Per-call reject-reason reset: only the CMD_VEL non-finite guard
      * below sets NONFINITE (safety-v0 §7 C22), so a stale value from an
      * earlier call can never leak into the dispatcher's
@@ -452,6 +479,18 @@ arlo_modectl_result_t arlo_modectl_command(arlo_modectl_t *m, uint8_t msg_id, ui
     }
 }
 
+arlo_modectl_result_t arlo_modectl_command(arlo_modectl_t *m, uint8_t msg_id, uint8_t seq,
+                                           const uint8_t *body, size_t body_len) {
+    if (m == NULL) {
+        return ARLO_MODECTL_NOT_CONTROL;
+    }
+    /* Checking after command_impl returns covers every command exit —
+     * including each early return — with a single invariant call. */
+    const arlo_modectl_result_t result = command_impl(m, msg_id, seq, body, body_len);
+    check_invariants(m);
+    return result;
+}
+
 arlo_modectl_reject_reason_t arlo_modectl_reject_reason(const arlo_modectl_t *m) {
     if (m == NULL) {
         return ARLO_MODECTL_REJECT_NONE;
@@ -468,6 +507,7 @@ void arlo_modectl_force_idle(arlo_modectl_t *m) {
     if (is_active_mode(m->mode)) {
         exit_to_idle(m);
     }
+    check_invariants(m);
 }
 
 void arlo_modectl_tick(arlo_modectl_t *m, uint32_t now_ms) {
@@ -513,4 +553,5 @@ void arlo_modectl_tick(arlo_modectl_t *m, uint32_t now_ms) {
         }
     }
     m->last_tick_ms = now_ms;
+    check_invariants(m);
 }

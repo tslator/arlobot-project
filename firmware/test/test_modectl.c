@@ -57,6 +57,14 @@
  * original deadline, and a flood of rejects across the window neither
  * refreshes nor cancels the timeout (S11).
  *
+ * The DbC invariant cases (DBC_INVARIANT, "modectl" labels 100..103)
+ * pin the state checks that run at every exit of command/tick/force_idle:
+ * one violation case per invariant (mode range, relay-vs-mode, IDLE PWM
+ * center, settle-hold zero PWM) driven through the shared
+ * dbc_test_handler arm/expect API on directly corrupted state, plus a
+ * clean run proving no legal transition — including ESTOP in IDLE and
+ * the latch setters that do not force IDLE — trips any check.
+ *
  * Spec scenario IDs: S1, S2, S11, S12, S13
  * Plan/decision IDs: B2
  */
@@ -65,6 +73,7 @@
 #include <string.h>
 
 #include "arlobot_codec.h"
+#include "dbc_test_handler.h"
 #include "modectl.h"
 #include "unity.h"
 
@@ -139,6 +148,7 @@ void setUp(void) {
     evt_n = 0;
     ramp_calls = 0;
     ramp_holdoff = 0;
+    arlo_dbc_test_reset();
     arlo_modectl_init(&mc, sink, &cap);
 }
 
@@ -1953,6 +1963,138 @@ static void test_null_safety(void) {
     TEST_ASSERT_EQUAL_UINT_MESSAGE(0, cap.count, "nothing captured");
 }
 
+/* ---- FSM state invariants (DBC_INVARIANT, "modectl" labels 100..103) ----
+ * check_invariants runs at every exit of arlo_modectl_command,
+ * arlo_modectl_tick and arlo_modectl_force_idle (after their NULL
+ * guards). The state struct is exposed in modectl.h, so violation cases
+ * corrupt the fields directly and drive one entry point with an
+ * operation that changes nothing (a NOT_CONTROL CFG_SET command, a tick
+ * with no window armed, or force_idle from IDLE): the captured fault is
+ * the corruption itself, not a side effect of the call. The latches
+ * (nvm_error/fw_fault/estop_latched) are deliberately NOT tied to IDLE —
+ * the setters record them without forcing IDLE — so they are legal in
+ * any mode and never trip the check. */
+
+/* Verdict for the armed call: exactly one modectl/INVARIANT fault with
+ * this label; resets the capture so a test can chain cases. */
+static void expect_invariant_fault(uint16_t label) {
+    arlo_dbc_test_disarm();
+    TEST_ASSERT_EQUAL_STRING("modectl", arlo_dbc_test_fault.module);
+    arlo_dbc_test_expect((int)DBC_KIND_INVARIANT, label);
+    arlo_dbc_test_reset();
+}
+
+/* Drive arlo_modectl_command with a NOT_CONTROL CFG_SET frame (no state
+ * change, no emit) so the exit check sees exactly the corrupted state. */
+static void expect_invariant_via_command(uint16_t label) {
+    if (arlo_dbc_test_arm() == 0) {
+        arlo_modectl_command(&mc, ARLO_MSG_CFG_SET, 7, NULL, 0);
+    }
+    expect_invariant_fault(label);
+}
+
+static void expect_invariant_via_tick(uint16_t label) {
+    if (arlo_dbc_test_arm() == 0) {
+        arlo_modectl_tick(&mc, 100U);
+    }
+    expect_invariant_fault(label);
+}
+
+static void expect_invariant_via_force_idle(uint16_t label) {
+    if (arlo_dbc_test_arm() == 0) {
+        arlo_modectl_force_idle(&mc);
+    }
+    expect_invariant_fault(label);
+}
+
+static void test_invariant_mode_out_of_range(void) {
+    /* 100: mode must be one of IDLE/PID/RAW. */
+    mc.mode = 3U; /* first unassigned arlo_mode value */
+    expect_invariant_via_command(100U);
+    mc.mode = 200U;
+    expect_invariant_via_command(100U);
+}
+
+static void test_invariant_relay_not_matching_mode(void) {
+    /* 101: relay closed exactly in the active modes. */
+    mc.relay_on = 1U; /* closed while IDLE */
+    expect_invariant_via_force_idle(101U);
+    mc.relay_on = 0U;
+    mc.mode = ARLO_MODE_PID;
+    mc.pwm_center = 1U;
+    /* open while PID */
+    expect_invariant_via_command(101U);
+}
+
+static void test_invariant_idle_pwm_off_center(void) {
+    /* 102: IDLE implies PWM centered (center flag set, both offsets 0). */
+    mc.pwm_l_us = 10; /* off-center offset in IDLE */
+    expect_invariant_via_command(102U);
+    mc.pwm_l_us = 0;
+    mc.pwm_center = 0U; /* center flag dropped while IDLE */
+    expect_invariant_via_command(102U);
+}
+
+static void test_invariant_settle_hold_pwm(void) {
+    /* 103: the settle hold never admits off-center output. Legal mode
+     * and relay so only 103 can fire; tick(100) sits inside the 500 ms
+     * window (relay_on_ms = 0), so nothing releases the hold first. */
+    mc.mode = ARLO_MODE_PID;
+    mc.relay_on = 1U;
+    mc.settle_hold = 1U;
+    mc.pwm_center = 0U;
+    mc.pwm_l_us = 5;
+    expect_invariant_via_tick(103U);
+}
+
+static void test_invariants_checked_by_all_entry_points(void) {
+    /* The same corruption trips the check from each public entry point:
+     * command, tick and force_idle all end in check_invariants. */
+    mc.mode = 200U;
+    expect_invariant_via_command(100U);
+    expect_invariant_via_tick(100U);
+    expect_invariant_via_force_idle(100U);
+}
+
+static void test_invariants_quiet_on_legal_transitions(void) {
+    /* Every legal transition — including ESTOP in IDLE and the latch
+     * setters (which record a latch without forcing IDLE) — passes the
+     * exit checks with no fault anywhere. */
+    if (arlo_dbc_test_arm() == 0) {
+        /* IDLE -> PID: CMD_VEL arms the timeout, one tick inside every
+         * window, all latches set while driving (legal: the setters do
+         * not force IDLE), then force-IDLE back out. */
+        TEST_ASSERT_EQUAL_INT(ARLO_MODECTL_CONSUMED, send_set_mode(ARLO_MODE_PID, 1));
+        TEST_ASSERT_EQUAL_INT(ARLO_MODECTL_ACCEPTED, send_cmd_vel(0.5f, 0.0f, 2));
+        arlo_modectl_tick(&mc, 100U);
+        arlo_modectl_set_nvm_error(&mc, 1U);
+        arlo_modectl_set_fw_fault(&mc, 1U);
+        arlo_modectl_set_estop_latched(&mc, 1U);
+        arlo_modectl_force_idle(&mc);
+        arlo_modectl_set_nvm_error(&mc, 0U);
+        arlo_modectl_set_fw_fault(&mc, 0U);
+        send_estop_clear(ARLO_ESTOP_CLEAR_MAGIC, 3);
+        /* ESTOP in IDLE: latches and stays IDLE-safe, then releases. */
+        send_estop(4);
+        send_estop_clear(ARLO_ESTOP_CLEAR_MAGIC, 5);
+        /* IDLE -> RAW: settle hold blocks the request, releases it when
+         * the window elapses, then the watchdog expiry drops to IDLE.
+         * RAW entry stamps its timers at last_tick_ms = 100. */
+        TEST_ASSERT_EQUAL_INT(ARLO_MODECTL_CONSUMED, send_set_mode(ARLO_MODE_RAW, 6));
+        arlo_modectl_tick(&mc, 250U);
+        send_raw_motor(100, -100, 7); /* energize; held: settle window */
+        arlo_modectl_tick(&mc, 400U);
+        send_raw_motor(100, -100, 8);
+        arlo_modectl_tick(&mc, 560U);
+        send_raw_motor(100, -100, 9);
+        arlo_modectl_tick(&mc, 620U); /* settle elapses: PWM applied */
+        send_raw_motor(120, 0, 10);
+        arlo_modectl_tick(&mc, 900U); /* watchdog expiry -> IDLE */
+    }
+    arlo_dbc_test_disarm();
+    arlo_dbc_test_expect_none();
+}
+
 /* Unity already defines RUN_TEST; use our own name to avoid the clash. */
 #define RUN_CASE(t) UnityDefaultTestRun(t, #t, __LINE__)
 
@@ -2007,5 +2149,11 @@ int main(void) {
     RUN_CASE(test_c22_deadline_preserved_null_callback);
     RUN_CASE(test_c22_flood_never_refreshes_or_cancels);
     RUN_CASE(test_null_safety);
+    RUN_CASE(test_invariant_mode_out_of_range);
+    RUN_CASE(test_invariant_relay_not_matching_mode);
+    RUN_CASE(test_invariant_idle_pwm_off_center);
+    RUN_CASE(test_invariant_settle_hold_pwm);
+    RUN_CASE(test_invariants_checked_by_all_entry_points);
+    RUN_CASE(test_invariants_quiet_on_legal_transitions);
     return (int)UNITY_END();
 }
