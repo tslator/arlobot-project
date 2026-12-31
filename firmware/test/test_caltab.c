@@ -8,6 +8,11 @@
  * the n = 0 identity fallback (§6 amendment v0.10: full-scale cps →
  * the ±500 µs band edges).
  *
+ * Covers the zero-cps anchor semantics (§6 amendment v0.11, ADR-0047,
+ * creep-at-knee): pwm(0) = the stored anchor pwm_z (the measured deadband
+ * knee, which may exceed 1500 µs), near-anchor interpolation on both
+ * signs, and the mirror sweep with the m = 0 identity reading 2·pwm_z.
+ *
  * Covers the CAL_WRITE_TABLE validator (§6): valid tables accepted
  * (incl. the [1500, 2000] domain boundaries and the n = 0 identity
  * payload), sub-1500 pwm points rejected (the pwm-domain rule), pwm
@@ -210,12 +215,51 @@ static void test_mirror_symmetry_zero_and_extremes(void) {
     }
 }
 
-/* Zero commanded CPS is the anchor: both signs give the neutral 1500 µs
- * (the stored (1500, 0) point). */
+/* Zero commanded CPS is the anchor: both signs give the stored anchor
+ * pwm_us[0] — here pwm_z = 1500, so the neutral (protocol §6 v0.11:
+ * pwm(0) = pwm_z, no forced neutral). */
 static void test_mirror_zero_is_anchor(void) {
     load_ref();
     TEST_ASSERT_EQUAL_INT_MESSAGE(1500, arlo_caltab_pwm_for_cps(&ref_tab, 0), "zero -> 1500");
     TEST_ASSERT_EQUAL_INT_MESSAGE(1500, arlo_caltab_pwm_for_cps(&ref_tab, -0), "neg zero -> 1500");
+}
+
+/* Creep-at-knee (§6 amendment v0.11, ADR-0047): a capture anchor above
+ * neutral (cal-capture §5.2 stores (pwm_z, 0) with pwm_z the measured
+ * deadband knee) is what pwm(0) returns — not a forced 1500 µs neutral.
+ * Small magnitudes interpolate up from the anchor on both signs, the
+ * mirror identity pwm(+m) + pwm(-m) = 3000 holds for every m > 0, and at
+ * m = 0 it reads 2·pwm_z (3040 here, not 3000). */
+static void test_anchor_above_neutral_creep_at_knee(void) {
+    arlo_caltab_t t;
+    int16_t pwm[ARLO_CALTAB_MAX_POINTS] = {1520, 1600, 1700, 1800, 2000};
+    int16_t cps[ARLO_CALTAB_MAX_POINTS] = {0, 500, 1200, 2200, 4100};
+    arlo_caltab_load(&t, 5, pwm, cps);
+    /* pwm(0) = the stored knee pwm_z = 1520, both signs (0 and -0 are the
+     * same command; the sign branch keeps the forward value). */
+    TEST_ASSERT_EQUAL_INT_MESSAGE(1520, arlo_caltab_pwm_for_cps(&t, 0), "pwm(0) = pwm_z");
+    TEST_ASSERT_EQUAL_INT_MESSAGE(1520, arlo_caltab_pwm_for_cps(&t, -0), "pwm(-0) = pwm_z");
+    /* Near-anchor interpolation on (1520,0)-(1600,500): pwm = 1520 +
+     * round(80·m/500) forward, mirrored on output for negative m. */
+    TEST_ASSERT_EQUAL_INT_MESSAGE(1522, arlo_caltab_pwm_for_cps(&t, 10), "m=10 fwd");
+    TEST_ASSERT_EQUAL_INT_MESSAGE(1478, arlo_caltab_pwm_for_cps(&t, -10), "m=10 rev");
+    TEST_ASSERT_EQUAL_INT_MESSAGE(1536, arlo_caltab_pwm_for_cps(&t, 100), "m=100 fwd");
+    TEST_ASSERT_EQUAL_INT_MESSAGE(1464, arlo_caltab_pwm_for_cps(&t, -100), "m=100 rev");
+    TEST_ASSERT_EQUAL_INT_MESSAGE(1560, arlo_caltab_pwm_for_cps(&t, 250), "m=250 fwd");
+    TEST_ASSERT_EQUAL_INT_MESSAGE(1440, arlo_caltab_pwm_for_cps(&t, -250), "m=250 rev");
+    /* Mirror identity for every magnitude m > 0 (sign applied on output). */
+    for (int32_t m = 1; m <= 8000; m += 37) {
+        char where[48];
+        int16_t fwd = arlo_caltab_pwm_for_cps(&t, (int16_t)m);
+        int16_t rev = arlo_caltab_pwm_for_cps(&t, (int16_t)-m);
+        snprintf(where, sizeof where, "symmetry at m=%d", (int)m);
+        TEST_ASSERT_EQUAL_INT_MESSAGE(3000, (int)fwd + (int)rev, where);
+    }
+    /* m = 0 semantics: both signs return the anchor, so the identity
+     * reads 2·pwm_z = 3040 — equal to 3000 only when pwm_z = 1500. */
+    TEST_ASSERT_EQUAL_INT_MESSAGE(2 * 1520,
+                                  arlo_caltab_pwm_for_cps(&t, 0) + arlo_caltab_pwm_for_cps(&t, -0),
+                                  "m=0 identity reads 2*pwm_z");
 }
 
 /* Extremes: the curve maximum maps to the domain ends (2000 forward,
@@ -560,6 +604,7 @@ int main(void) {
     UNITY_BEGIN();
     RUN_CASE(test_mirror_symmetry_zero_and_extremes);
     RUN_CASE(test_mirror_zero_is_anchor);
+    RUN_CASE(test_anchor_above_neutral_creep_at_knee);
     RUN_CASE(test_mirror_extremes_and_clamp);
     RUN_CASE(test_mirror_interpolation);
     RUN_CASE(test_mirror_monotonic_sweep);

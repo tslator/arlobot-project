@@ -31,8 +31,13 @@
  *        pwm(cps ≥ 0) = f(|cps|)
  *        pwm(cps < 0) = 1500 − (f(|cps|) − 1500)
  *    where f is the interpolated inverse of the stored table. The mirror
- *    is exact: pwm(+m) + pwm(−m) = 3000 µs for every magnitude m, so the
- *    neutral point 1500 µs maps to commanded 0 cps (the anchor).
+ *    is exact for every magnitude m > 0 (sign applied on output):
+ *    pwm(+m) + pwm(−m) = 3000 µs. At m = 0 the lookup returns the stored
+ *    anchor pwm_us[0] = pwm_z — the measured deadband knee (cal-capture
+ *    §5.2), which may exceed 1500 µs — so a commanded 0 cps creeps at the
+ *    knee instead of being forced to the 1500 µs neutral (protocol §6
+ *    amendment v0.11, ADR-0047). The identity therefore reads 2·pwm_z at
+ *    m = 0 and equals 3000 µs only when pwm_z = 1500.
  *    An empty table (n = 0) falls back to a linear mapping that sends the
  *    nominal full-scale wheel cps (ARLO_CALTAB_FALLBACK_FULL_SCALE_CPS,
  *    §6 amendment v0.10) to the ±500 µs band edges:
@@ -118,8 +123,10 @@ void arlo_caltab_load(arlo_caltab_t *t, uint8_t n, const int16_t pwm_us[ARLO_CAL
 /* Mirror-reverse inverse lookup (cal-capture §2 + protocol B4): signed commanded
  * CPS → absolute PWM in µs. Positive commands read the stored curve
  * directly; negative commands take the mirrored point (sign applied on
- * output, pwm(+m) + pwm(−m) = 3000). Out-of-range magnitudes clamp to
- * the curve ends; the identity fallback (n = 0) maps
+ * output, pwm(+m) + pwm(−m) = 3000 for m > 0). Out-of-range magnitudes
+ * clamp to the curve ends — commanded 0 cps returns the stored anchor
+ * pwm_us[0] = pwm_z (the measured knee, may exceed 1500 µs, §6 v0.11);
+ * the identity fallback (n = 0) maps
  * pwm = 1500 + round(500·|cps| / ARLO_CALTAB_FALLBACK_FULL_SCALE_CPS)
  * with the sign applied on output, clamped to [1000, 2000] (§6 v0.10).
  * NULL table returns the 1500 µs center. */

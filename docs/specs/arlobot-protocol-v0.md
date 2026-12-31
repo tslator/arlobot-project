@@ -118,6 +118,18 @@ cal-capture §3). Mirror symmetry `pwm(+m) + pwm(−m) = 3000` is preserved. No
 framing, message, key, or error-code changes. Driven by the caltab
 fallback-slope fix (beads arlobot-tfc4); see
 [ADR-0046](../adr/0046-caltab-identity-fallback-slope.md).
+**Amendment v0.11 (2026-12-31):** semantic clarification — pins the §6
+`pwm(0)` meaning. The mirror-reverse lookup clamps magnitudes at or below
+the first stored cps to the first stored pwm, so a commanded **0 cps**
+outputs the stored anchor `pwm_us[0] = pwm_z` — the measured deadband knee
+of `cal-capture-v0.md` §5.2, which may exceed 1500 µs — not a forced
+1500 µs neutral. Ruled: **creep-at-knee** (the implementation already
+behaves this way; no code or wire change). The mirror identity
+`pwm(+m) + pwm(−m) = 3000` holds by construction for every magnitude
+`m > 0` (command sign applied on output); at `m = 0` it reads `2·pwm_z`
+and equals 3000 only when `pwm_z = 1500`. No framing, message, key, or
+error-code changes. Driven by the caltab zero-cps anchor fix (beads
+arlobot-tfc4.2); see [ADR-0047](../adr/0047-caltab-zero-cps-anchor-semantics.md).
 **Provenance:** open-item-1 discussion brief reconstructed 2026-12-20 (C4) — see `open-item-1-protocol-brief.md`.
 **Scope:** communication between the ArloBot MCU firmware core and host-side tools
 (ROS2 bridge, console/calibration CLI). Firmware update is **out of scope**
@@ -728,6 +740,13 @@ u16 table_crc         CRC-16/CCITT-FALSE (§1.4) over the four point arrays
   1500 µs are ambiguous under mirroring and are rejected `NACK(BAD_PAYLOAD)` —
   the [1000, 2000] layout bound above is the physical PWM range, not the
   accepted validator domain.
+- A commanded **0 cps** outputs the stored anchor `pwm_us[0] = pwm_z`
+  (v0.11): the capture's measured deadband knee (cal-capture §5.2), which
+  may exceed 1500 µs. There is **no forced 1500 µs neutral at zero** — the
+  robot creeps at the measured knee (creep-at-knee). The mirror identity
+  `pwm(+m) + pwm(−m) = 3000` holds by construction for every magnitude
+  `m > 0` (command sign applied on output); at `m = 0` it reads `2·pwm_z`
+  and equals 3000 only when `pwm_z = 1500`.
 - Empty/never-calibrated tables fall back to a linear identity mapping that
   maps **nominal full-scale wheel cps** to the ±500 µs band edges (v0.10):
   `pwm = 1500 + round(500·|cps| / 4100)`, command sign applied on output,

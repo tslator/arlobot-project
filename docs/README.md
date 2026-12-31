@@ -78,6 +78,7 @@ Architecture Decision Records, one per locked decision. Index:
 | [0044](adr/0044-psoc5lp-wdt-window-and-dlvi-interim.md) | Amend frozen WDT timeout to the realizable PSoC5LP 256–384 ms window (safety C23); record the DLVI poll interim pending the vector-0 fix | Accepted 2026-12-29 |
 | [0045](adr/0045-psoc5-dbc-fault-policy.md) | PSoC5LP DbC fault policy: relay-first halt, `.noinit` violation record, hard-fault marker reuse (no protocol change); reset-loop risk and no-assert rule during NVM row writes | Proposed 2026-12-31 |
 | [0046](adr/0046-caltab-identity-fallback-slope.md) | Cal identity fallback maps nominal full-scale cps (~4100 at §7 defaults) to the ±500 µs band: `pwm = 1500 + round(500·|cps|/4100)` (protocol §6 v0.10); fixes the ~8–9x hotter uncalibrated plant gain | Accepted 2026-12-31 |
+| [0047](adr/0047-caltab-zero-cps-anchor-semantics.md) | Cal zero-cps anchor semantics: `pwm(0)` = stored anchor `pwm_z` (measured deadband knee, may exceed 1500 µs) — creep-at-knee, no forced neutral; mirror identity exact for `m > 0`, reads `2·pwm_z` at `m = 0` (protocol §6 v0.11) | Accepted 2026-12-31 |
 
 Raw interview inputs behind the specs: [`adr/context/`](adr/context/) (`context-brief`,
 audit trail only).

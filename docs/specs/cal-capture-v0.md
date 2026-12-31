@@ -130,6 +130,13 @@ telemetry-config commands around the ladder.
    stored (strict monotonicity). The zero band applies only to the deadband
    run at the foot of the ladder; a point clearly above the deadband measuring
    ~0 cps is a stall and still fails under rule 5.
+   > **Amendment (2026-12-31, protocol §6 v0.11 / ADR-0047):** MCU-side
+   > interpretation consequence of the anchor: a commanded **0 cps** outputs
+   > the stored anchor `pwm_z` (creep-at-knee), **not** a forced 1500 µs
+   > neutral — `pwm_z` may exceed 1500 µs, and the mirror identity
+   > `pwm(+m) + pwm(−m) = 3000` reads `2·pwm_z` at `m = 0`. The capture
+   > procedure above is unchanged: storing the measured knee as the single
+   > zero-cps anchor is exactly what makes this the intended behavior.
 3. **Monotonicity:** after retries, if the point series still violates strict
    monotonicity, apply **PAVA (pool-adjacent-violators)** smoothing on cps and
    keep the run; log which points were merged. PAVA yields non-decreasing

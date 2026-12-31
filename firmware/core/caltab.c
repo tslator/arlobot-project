@@ -117,6 +117,11 @@ void arlo_caltab_load(arlo_caltab_t *t, uint8_t n, const int16_t pwm_us[ARLO_CAL
  * before this is reached). */
 static int16_t magnitude_pwm(const arlo_caltab_t *t, int32_t m) {
     uint8_t i;
+    /* Low-end clamp (creep-at-knee, protocol §6 amendment v0.11,
+     * ADR-0047): the capture stores the anchor as (pwm_z, 0) with pwm_z
+     * the measured deadband knee (cal-capture §5.2), so commanded 0 cps
+     * outputs pwm_us[0] = pwm_z — which may exceed 1500 µs — not a
+     * forced 1500 µs neutral. */
     if (m <= t->cps[0]) {
         return t->pwm_us[0];
     }
