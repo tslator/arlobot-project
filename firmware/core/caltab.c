@@ -147,16 +147,25 @@ int16_t arlo_caltab_pwm_for_cps(const arlo_caltab_t *t, int16_t cmd_cps) {
         return ARLO_CALTAB_PWM_CENTER_US;
     }
     if (t->n == 0) {
-        /* Identity fallback (§6): pwm = 1500 + cps, clamped to the
-         * physical [1000, 2000] µs range; trivially mirror-symmetric. */
-        int32_t pwm = (int32_t)ARLO_CALTAB_PWM_CENTER_US + (int32_t)cmd_cps;
-        if (pwm < ARLO_CALTAB_PWM_PHYS_MIN_US) {
-            pwm = ARLO_CALTAB_PWM_PHYS_MIN_US;
+        /* Identity fallback (§6 amendment v0.10, ADR-0046): map nominal
+         * full-scale cps to the ±500 µs band edges —
+         * pwm = 1500 + round(500·|cps| / FULL_SCALE_CPS) — clamped to the
+         * physical [1000, 2000] µs range. Multiply-before-divide on the
+         * magnitude with the sign applied on output keeps the mirror exact:
+         * pwm(+m) + pwm(−m) = 3000. The old 1 µs/cps slope saturated at
+         * 500 cps (~12 % of full scale), an ~8–9x hotter plant than the
+         * calibrated design. */
+        int32_t m = (cmd_cps < 0) ? -(int32_t)cmd_cps : (int32_t)cmd_cps;
+        int32_t off = (m * (ARLO_CALTAB_PWM_MAX_US - ARLO_CALTAB_PWM_CENTER_US) +
+                       ARLO_CALTAB_FALLBACK_FULL_SCALE_CPS / 2) /
+                      ARLO_CALTAB_FALLBACK_FULL_SCALE_CPS;
+        if (off > ARLO_CALTAB_PWM_MAX_US - ARLO_CALTAB_PWM_CENTER_US) {
+            off = ARLO_CALTAB_PWM_MAX_US - ARLO_CALTAB_PWM_CENTER_US;
         }
-        if (pwm > ARLO_CALTAB_PWM_MAX_US) {
-            pwm = ARLO_CALTAB_PWM_MAX_US;
+        if (cmd_cps >= 0) {
+            return (int16_t)(ARLO_CALTAB_PWM_CENTER_US + off);
         }
-        return (int16_t)pwm;
+        return (int16_t)(ARLO_CALTAB_PWM_CENTER_US - off);
     }
     mag = (cmd_cps < 0) ? -(int32_t)cmd_cps : (int32_t)cmd_cps;
     fwd = magnitude_pwm(t, mag);

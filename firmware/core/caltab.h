@@ -33,10 +33,14 @@
  *    where f is the interpolated inverse of the stored table. The mirror
  *    is exact: pwm(+m) + pwm(−m) = 3000 µs for every magnitude m, so the
  *    neutral point 1500 µs maps to commanded 0 cps (the anchor).
- *    An empty table (n = 0) falls back to the linear identity mapping
- *    pwm = 1500 + cps, clamped to the physical [1000, 2000] µs range (§6:
- *    "empty/never-calibrated tables fall back to a linear identity
- *    mapping").
+ *    An empty table (n = 0) falls back to a linear mapping that sends the
+ *    nominal full-scale wheel cps (ARLO_CALTAB_FALLBACK_FULL_SCALE_CPS,
+ *    §6 amendment v0.10) to the ±500 µs band edges:
+ *        pwm = 1500 + round(500·|cps| / FULL_SCALE_CPS)
+ *    with the command sign applied on output, clamped to the physical
+ *    [1000, 2000] µs range. The old 1 µs/cps slope saturated at 500 cps
+ *    (~12 % of full scale) and made an uncalibrated plant ~8–9x hotter
+ *    than the calibrated design (see ADR-0046).
  *
  * Scope boundaries (integration points):
  *  - Applying/persisting an accepted table (RAM copy + NVRAM commit +
@@ -71,6 +75,13 @@ extern "C" {
 #define ARLO_CALTAB_PWM_MIN_US 1500
 #define ARLO_CALTAB_PWM_MAX_US 2000
 #define ARLO_CALTAB_PWM_PHYS_MIN_US 1000
+
+/* Identity-fallback full scale (§6 amendment v0.10, ADR-0046): nominal
+ * full-scale wheel cps at the frozen §7 kinematics defaults — kin.cpr
+ * 2000 counts/rev, kin.wheel_radius 0.0775 m, lim.v_max 1.0 m/s give
+ * v_max·cpr/(2π·r) ≈ 4107 cps, rounded to ~4100 (cal-capture §3). The
+ * fallback maps ±this cps to the ±500 µs band edges [1000, 2000] µs. */
+#define ARLO_CALTAB_FALLBACK_FULL_SCALE_CPS 4100
 
 /* Stored cps magnitude bound (§6: cps within [0, 8000]). */
 #define ARLO_CALTAB_CPS_MAX 8000
@@ -108,8 +119,10 @@ void arlo_caltab_load(arlo_caltab_t *t, uint8_t n, const int16_t pwm_us[ARLO_CAL
  * CPS → absolute PWM in µs. Positive commands read the stored curve
  * directly; negative commands take the mirrored point (sign applied on
  * output, pwm(+m) + pwm(−m) = 3000). Out-of-range magnitudes clamp to
- * the curve ends; the identity fallback (n = 0) maps pwm = 1500 + cps
- * clamped to [1000, 2000]. NULL table returns the 1500 µs center. */
+ * the curve ends; the identity fallback (n = 0) maps
+ * pwm = 1500 + round(500·|cps| / ARLO_CALTAB_FALLBACK_FULL_SCALE_CPS)
+ * with the sign applied on output, clamped to [1000, 2000] (§6 v0.10).
+ * NULL table returns the 1500 µs center. */
 int16_t arlo_caltab_pwm_for_cps(const arlo_caltab_t *t, int16_t cmd_cps);
 
 #ifdef __cplusplus

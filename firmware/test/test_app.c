@@ -390,8 +390,8 @@ void setUp(void) {
     /* kp-only cps-domain seed: with the harness kinematics (r=0.035,
      * cpr=1000 -> k ~ 4547 cps per m/s) a 0.3 m/s command yields a
      * ~1364 cps setpoint and a ~2728 cps output; the identity cal
-     * fallback clamps that to the +500 us actuator end. Small commands
-     * (0.05 m/s -> ~454 cps out) stay inside the linear identity range. */
+     * fallback (§6 v0.10: 4100 cps -> +500 us) maps that to ~+333 us.
+     * Small commands (0.05 m/s -> ~454 cps out) map to ~+55 us. */
     static const arlo_pid_params_t pid_params = {
         2.0f, 0.0f, 0.0f, 2.0f, 0.0f, 0.0f, 0.16f, 0.035f, 1000.0f,
     };
@@ -2174,22 +2174,25 @@ static void test_caltab_mirror_symmetry(void) {
 }
 
 /* Acceptance (c): with no table committed the identity fallback drives
- * (pwm = 1500 + cps, clamped): a missing calibration must never make the
- * PID path dead, and the fallback respects the actuator range. */
+ * (pwm = 1500 + round(500·|cps|/4100), clamped — §6 amendment v0.10):
+ * a missing calibration must never make the PID path dead, and the
+ * fallback respects the actuator range. */
 static void test_caltab_identity_fallback_drives(void) {
     send_hello();
     step();
     drive_pid_still(0.05f, 40);
-    /* out_cps = kp * 0.05 * k = 454 cps -> identity maps to +454 us.
-     * Within 1 to absorb the float->int truncation path. */
-    const int expect = (int)(2.0f * (0.05f * TEST_K_CPS_PER_MPS));
+    /* out_cps = kp * 0.05 * k = 454 cps -> identity maps to
+     * round(454·500/4100) = +55 us. Within 1 to absorb the float->int
+     * truncation path. */
+    const int expect = (int)(2.0f * (0.05f * TEST_K_CPS_PER_MPS) * 500.0f / 4100.0f + 0.5f);
     const int diff = g_pwm_l - expect;
     TEST_ASSERT_TRUE_MESSAGE(g_pwm_l != 0, "identity fallback drives the motor");
-    TEST_ASSERT_TRUE_MESSAGE(diff <= 1 && diff >= -1, "identity pwm = 1500 + cps");
-    /* A large command saturates at the 2000 us table end (offset +500),
-     * not at the raw cps number: the lookup — not the PID clamp — is
-     * what bounds the actuator here. */
-    drive_pid_still(0.3f, 40);
+    TEST_ASSERT_TRUE_MESSAGE(diff <= 1 && diff >= -1, "identity pwm = 1500 + 500·cps/4100");
+    /* A command beyond fallback full scale (0.46 m/s -> ~4183 cps >
+     * 4100) saturates at the +500 us band end (offset +500), not at the
+     * raw cps number: the lookup — not the PID clamp — is what bounds
+     * the actuator here. */
+    drive_pid_still(0.46f, 40);
     TEST_ASSERT_EQUAL_INT_MESSAGE(500, g_pwm_l, "identity clamps to the +500 us end");
 }
 
@@ -2205,10 +2208,10 @@ static void test_caltab_write_clear_and_reboot_reload(void) {
     send_hello();
     step();
 
-    /* No table yet: identity fallback (~454 us at 0.05 m/s). */
+    /* No table yet: identity fallback (~55 us at 0.05 m/s). */
     drive_pid_still(0.05f, 40);
     const int identity = g_pwm_l;
-    TEST_ASSERT_TRUE_MESSAGE(identity > 400, "identity fallback before any table");
+    TEST_ASSERT_TRUE_MESSAGE(identity > 50, "identity fallback before any table");
 
     /* Commit table B: the next ticks use it immediately (no reboot). */
     make_cal_body(body, 1600);

@@ -5,7 +5,8 @@
  * every magnitude incl. zero and the curve extremes (pwm(+m) + pwm(-m) =
  * 3000), exact interpolated points, clamping beyond the curve ends, the
  * monotonic forward/reverse sweeps, the single-point degenerate table, and
- * the n = 0 identity fallback (§6).
+ * the n = 0 identity fallback (§6 amendment v0.10: full-scale cps →
+ * the ±500 µs band edges).
  *
  * Covers the CAL_WRITE_TABLE validator (§6): valid tables accepted
  * (incl. the [1500, 2000] domain boundaries and the n = 0 identity
@@ -275,16 +276,35 @@ static void test_mirror_single_point(void) {
         3000, arlo_caltab_pwm_for_cps(&t, 500) + arlo_caltab_pwm_for_cps(&t, -500), "symmetry");
 }
 
-/* Identity fallback (§6, n = 0): pwm = 1500 + cps clamped to the
- * physical [1000, 2000] range; mirror-symmetric by construction. */
+/* Identity fallback (§6 amendment v0.10, n = 0): pwm = 1500 +
+ * round(500·|cps| / 4100) — nominal full scale (4100 cps at the frozen
+ * kinematics defaults) maps to the ±500 µs band edges, clamped to
+ * [1000, 2000]; mirror-symmetric by construction (sign applied on
+ * output). */
 static void test_identity_fallback(void) {
     arlo_caltab_t t;
     arlo_caltab_load(&t, 0, NULL, NULL);
+    /* Neutral anchor: 0 cps -> 1500 µs. */
     TEST_ASSERT_EQUAL_INT_MESSAGE(1500, arlo_caltab_pwm_for_cps(&t, 0), "center");
-    TEST_ASSERT_EQUAL_INT_MESSAGE(1600, arlo_caltab_pwm_for_cps(&t, 100), "fwd");
-    TEST_ASSERT_EQUAL_INT_MESSAGE(1400, arlo_caltab_pwm_for_cps(&t, -100), "rev");
-    TEST_ASSERT_EQUAL_INT_MESSAGE(2000, arlo_caltab_pwm_for_cps(&t, 30000), "clamp fwd");
-    TEST_ASSERT_EQUAL_INT_MESSAGE(1000, arlo_caltab_pwm_for_cps(&t, -30000), "clamp rev");
+    /* Slope: nominal full scale maps to the band edge — 4100 cps -> +500 µs. */
+    TEST_ASSERT_EQUAL_INT_MESSAGE(2000, arlo_caltab_pwm_for_cps(&t, 4100), "full scale fwd");
+    TEST_ASSERT_EQUAL_INT_MESSAGE(1000, arlo_caltab_pwm_for_cps(&t, -4100), "full scale rev");
+    /* Mid-scale slope ~0.122 µs/cps: 500 cps -> 1500 + round(250000/4100) = 1561. */
+    TEST_ASSERT_EQUAL_INT_MESSAGE(1561, arlo_caltab_pwm_for_cps(&t, 500), "500 cps fwd");
+    TEST_ASSERT_EQUAL_INT_MESSAGE(1439, arlo_caltab_pwm_for_cps(&t, -500), "500 cps rev");
+    /* Clamp bounds: beyond full scale saturates at the ±500 µs band edges. */
+    TEST_ASSERT_EQUAL_INT_MESSAGE(2000, arlo_caltab_pwm_for_cps(&t, 8000), "clamp fwd");
+    TEST_ASSERT_EQUAL_INT_MESSAGE(1000, arlo_caltab_pwm_for_cps(&t, -8000), "clamp rev");
+    TEST_ASSERT_EQUAL_INT_MESSAGE(2000, arlo_caltab_pwm_for_cps(&t, 32767), "i16 max fwd");
+    TEST_ASSERT_EQUAL_INT_MESSAGE(1000, arlo_caltab_pwm_for_cps(&t, -32767), "i16 min rev");
+    /* Mirror symmetry: pwm(+m) + pwm(-m) = 3000 for every magnitude. */
+    for (int32_t m = 0; m <= 8000; m += 37) {
+        char where[48];
+        int16_t fwd = arlo_caltab_pwm_for_cps(&t, (int16_t)m);
+        int16_t rev = arlo_caltab_pwm_for_cps(&t, (int16_t)-m);
+        snprintf(where, sizeof where, "symmetry at m=%d", (int)m);
+        TEST_ASSERT_EQUAL_INT_MESSAGE(3000, (int)fwd + (int)rev, where);
+    }
 }
 
 /* Load guards: n > 16 falls back to identity; NULL table returns the
@@ -293,7 +313,7 @@ static void test_load_guards(void) {
     arlo_caltab_t t;
     arlo_caltab_load(&t, 17, ref_pwm, ref_cps);
     TEST_ASSERT_EQUAL_UINT_MESSAGE(0, t.n, "n > 16 -> identity");
-    TEST_ASSERT_EQUAL_INT_MESSAGE(1600, arlo_caltab_pwm_for_cps(&t, 100), "identity active");
+    TEST_ASSERT_EQUAL_INT_MESSAGE(1512, arlo_caltab_pwm_for_cps(&t, 100), "identity active");
     TEST_ASSERT_EQUAL_INT_MESSAGE(1500, arlo_caltab_pwm_for_cps(NULL, 1234), "NULL -> center");
 }
 

@@ -103,6 +103,21 @@ arrival and observable at control-tick granularity (§3.2). No framing,
 message, key, or error-code changes. Driven by the owner PING-liveness
 adjudication of 2026-12-25 (beads arlobot-hyy.1/hyy.2); see
 [ADR-0041](../adr/0041-ping-pong-only-client-blind-liveness.md).
+**Amendment v0.10 (2026-12-31):** semantic correction — the §6 empty-table
+(`n = 0`) identity-fallback **slope** is pinned. The previously stated "linear
+identity mapping" was implemented as `pwm = 1500 + cps` (1 µs per cps), which
+saturates at the 2000 µs full-throttle end at only 500 cps — ~12 % of nominal
+full scale — so an uncalibrated robot presents a plant gain ~8–9× hotter than
+the calibrated design and PID gains tuned against a captured table can
+oscillate on it. Ruled: the fallback maps **nominal full-scale wheel cps** to
+the ±500 µs band edges — `pwm = 1500 + round(500·|cps| / 4100)` with the
+command sign applied on output, clamped to [1000, 2000] µs. 4100 cps is the
+nominal full scale at the frozen §7 defaults (kin.cpr 2000, kin.wheel_radius
+0.0775 m, lim.v_max 1.0 m/s → v_max·cpr / (2π·r) ≈ 4107, rounded to ~4100 per
+cal-capture §3). Mirror symmetry `pwm(+m) + pwm(−m) = 3000` is preserved. No
+framing, message, key, or error-code changes. Driven by the caltab
+fallback-slope fix (beads arlobot-tfc4); see
+[ADR-0046](../adr/0046-caltab-identity-fallback-slope.md).
 **Provenance:** open-item-1 discussion brief reconstructed 2026-12-20 (C4) — see `open-item-1-protocol-brief.md`.
 **Scope:** communication between the ArloBot MCU firmware core and host-side tools
 (ROS2 bridge, console/calibration CLI). Firmware update is **out of scope**
@@ -713,8 +728,13 @@ u16 table_crc         CRC-16/CCITT-FALSE (§1.4) over the four point arrays
   1500 µs are ambiguous under mirroring and are rejected `NACK(BAD_PAYLOAD)` —
   the [1000, 2000] layout bound above is the physical PWM range, not the
   accepted validator domain.
-- Empty/never-calibrated tables fall back to a linear identity mapping
-  (robot still drives).
+- Empty/never-calibrated tables fall back to a linear identity mapping that
+  maps **nominal full-scale wheel cps** to the ±500 µs band edges (v0.10):
+  `pwm = 1500 + round(500·|cps| / 4100)`, command sign applied on output,
+  clamped to [1000, 2000] µs. 4100 cps is the nominal full scale at the §7
+  kinematics/limit defaults (kin.cpr 2000, kin.wheel_radius 0.0775 m,
+  lim.v_max 1.0 m/s; cal-capture §3). The robot still drives, and the
+  fallback slope stays consistent with the calibrated design's plant gain.
 - Capture procedure is entirely host-side: `SET_MODE(RAW)` → enable `SAMPLE`
   at 100 Hz → step `RAW_MOTOR` setpoints → compute tables → `CAL_WRITE_TABLE`.
 
