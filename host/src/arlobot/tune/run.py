@@ -132,6 +132,10 @@ class _Runner:
         self._collect: list | None = None
         self._n_sample = 0
         self._in_pid = False
+        # Human-readable names of safety-stop commands (final zero CMD_VEL,
+        # SET_MODE(IDLE)) that were not acknowledged. Nonempty on a run whose
+        # fit completed but whose board may still be energised.
+        self._stop_failures: list[str] = []
         self._precheck = False
         self._step_v = 0.0
         self._step_w = 0.0
@@ -325,9 +329,17 @@ class _Runner:
         self._cmd_vel(0.0, 0.0)
 
     def _exit_to_idle(self) -> None:
+        # Best-effort, but every unacknowledged stop command is recorded in
+        # _stop_failures so a completed fit cannot be reported as an
+        # unqualified success while the board state is uncertain (arlobot-
+        # 47w9.5). The operator-visible warnings stay either way.
         self._in_pid = False
         try:
             self._cmd_vel(0.0, 0.0)
+        except Exception:  # noqa: BLE001 — best-effort zeroing, recorded
+            self._stop_failures.append("zero-velocity CMD_VEL")
+            self.print("warning: zero-velocity CMD_VEL not acknowledged")
+        try:
             self._pump(RAMPDOWN_S)
         except Exception:  # noqa: BLE001, S110 — best-effort ramp-down
             pass
@@ -336,7 +348,8 @@ class _Runner:
                 codec.MsgId.SET_MODE,
                 codec.set_mode_encode(codec.SetModeFields(mode=int(codec.Mode.IDLE))),
             )
-        except Exception:  # noqa: BLE001 — best-effort IDLE
+        except Exception:  # noqa: BLE001 — best-effort IDLE, recorded
+            self._stop_failures.append("SET_MODE(IDLE)")
             self.print("warning: SET_MODE(IDLE) not acknowledged")
 
     def _pump_with_refresh(self, duration_s: float, collect: list) -> None:
@@ -563,6 +576,18 @@ class _Runner:
             self.print(
                 f"{wheel}: proposed kp={p['kp']:.2f} ki={p['ki']:.2f} kd={p['kd']:.2f}"
                 + ("" if p["in_bounds"] else "  [OUT OF BOUNDS — apply will refuse]")
+            )
+        if self._stop_failures:
+            # The fit is valid but the safety stop was not acknowledged, so
+            # the board may still be energised: never report an unqualified
+            # success (arlobot-47w9.5). The error paths above already exit
+            # non-zero, so only the success path needs this downgrade.
+            names = " and ".join(self._stop_failures)
+            return CaptureResult(
+                EXIT_ABORT,
+                f"capture fit completed but {names} not acknowledged — "
+                f"board state uncertain (run dir: {self.run_dir})",
+                self.run_dir,
             )
         msg = f"capture complete (run dir: {self.run_dir})"
         return CaptureResult(EXIT_OK, msg, self.run_dir)

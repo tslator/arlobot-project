@@ -566,6 +566,96 @@ class TestMotionCleanupOnUnexpectedFailure:
         assert any("IDLE" in line or "cleanup" in line for line in logged)
 
 
+# -- unacknowledged safety stop downgrades success (arlobot-47w9.5) -------------
+
+
+class _StopFaultClient:
+    """Wraps a board and fails the final safety stop exactly once.
+
+    ``fault`` selects the injection: ``zero-nack`` NACKs the cleanup zero
+    CMD_VEL, ``idle-nack`` NACKs SET_MODE(IDLE), ``idle-drop`` never
+    replies to SET_MODE(IDLE) (raises TimeoutError, modelling a dropped
+    command). ``None`` passes everything through, so the same wrapper
+    proves a fully acknowledged cleanup still yields EXIT_OK.
+    """
+
+    def __init__(self, board: TuneFakeBoard, fault: str | None) -> None:
+        self.board = board
+        self.fault = fault
+        self.motion_started = False
+        self.fired = False
+
+    @property
+    def hello_ack(self):
+        return self.board.hello_ack
+
+    def command(self, msg_id: int, body: bytes = b"") -> CommandResult:
+        msg_id = int(msg_id)
+        if msg_id == int(codec.MsgId.CMD_VEL):
+            f = codec.cmd_vel_decode(body)
+            if f.v_m_s or f.w_rad_s:
+                self.motion_started = True
+            elif self.motion_started and self.fault == "zero-nack" and not self.fired:
+                self.fired = True
+                return CommandResult(
+                    msg_id, 0, nack_code=int(codec.NackCode.BAD_PAYLOAD)
+                )
+        elif (
+            msg_id == int(codec.MsgId.SET_MODE)
+            and codec.set_mode_decode(body).mode == int(codec.Mode.IDLE)
+            and self.fault in ("idle-nack", "idle-drop")
+            and not self.fired
+        ):
+            self.fired = True
+            if self.fault == "idle-drop":
+                raise TimeoutError("no reply to SET_MODE(IDLE)")
+            return CommandResult(msg_id, 0, nack_code=int(codec.NackCode.BAD_PAYLOAD))
+        return self.board.command(msg_id, body)
+
+    def poll(self, timeout: float = 0.0):
+        return self.board.poll(timeout)
+
+    def close(self) -> None:
+        self.board.close()
+
+
+class TestUnacknowledgedSafetyStop:
+    """arlobot-47w9.5: a failed final zero or SET_MODE(IDLE) must never
+    leave an unqualified EXIT_OK capture — the result names the failed
+    stop and the board-state uncertainty, and the operator sees a warning."""
+
+    @pytest.mark.parametrize(
+        "fault,expected_name",
+        [("zero-nack", "zero-velocity"), ("idle-nack", "IDLE"), ("idle-drop", "IDLE")],
+    )
+    def test_stop_failure_downgrades_success(self, tmp_path, fault, expected_name):
+        clock = VClock()
+        board = TuneFakeBoard(clock)
+        set_gains(board, 100.0, 100.0)
+        client = _StopFaultClient(board, fault)
+        logged: list[str] = []
+        res = capture_client(client, clock, tmp_path / "r", print_fn=logged.append)
+        assert res.exit_code == tune_run.EXIT_ABORT, res.message
+        assert "not acknowledged" in res.message
+        assert expected_name in res.message
+        assert "board state uncertain" in res.message
+        # operator-visible cleanup-failure line
+        assert any("not acknowledged" in line for line in logged)
+        # the fit itself still completed: the proposal is written
+        assert res.run_dir is not None
+        assert (res.run_dir / artifacts.PROPOSAL_NAME).exists()
+
+    def test_fully_acknowledged_stop_still_succeeds(self, tmp_path):
+        clock = VClock()
+        board = TuneFakeBoard(clock)
+        set_gains(board, 100.0, 100.0)
+        client = _StopFaultClient(board, None)
+        logged: list[str] = []
+        res = capture_client(client, clock, tmp_path / "r", print_fn=logged.append)
+        assert res.exit_code == tune_run.EXIT_OK, res.message
+        assert not any("not acknowledged" in line for line in logged)
+
+
 # -- owned telemetry restore on every exit path (arlobot-47w9.11) ---------------
 
 TELEM_KEY = int(codec.ConfigKeyId.TELEM_SAMPLE_HZ)

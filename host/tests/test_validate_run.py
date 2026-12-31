@@ -476,6 +476,123 @@ def test_cleanup_failure_reported_without_concealing(tmp_path, monkeypatch):
     assert any("IDLE" in line or "cleanup" in line for line in logged)
 
 
+# -- unacknowledged safety stop downgrades the verdict (arlobot-47w9.5) ---------
+
+
+class _StopFaultClient:
+    """Wraps a board and fails the final safety stop exactly once.
+
+    ``fault`` selects the injection: ``zero-nack`` NACKs the cleanup zero
+    CMD_VEL, ``idle-nack`` NACKs SET_MODE(IDLE), ``idle-drop`` never
+    replies to SET_MODE(IDLE) (raises TimeoutError, modelling a dropped
+    command). ``None`` passes everything through, so the same wrapper
+    proves a fully acknowledged cleanup still yields exit 0.
+    """
+
+    def __init__(self, board: FakePidBoard, fault: str | None) -> None:
+        self.board = board
+        self.fault = fault
+        self.motion_started = False
+        self.fired = False
+
+    @property
+    def hello_ack(self):
+        return self.board.hello_ack
+
+    def command(self, msg_id: int, body: bytes = b"") -> CommandResult:
+        msg_id = int(msg_id)
+        if msg_id == int(codec.MsgId.CMD_VEL):
+            f = codec.cmd_vel_decode(body)
+            if f.v_m_s or f.w_rad_s:
+                self.motion_started = True
+            elif self.motion_started and self.fault == "zero-nack" and not self.fired:
+                self.fired = True
+                return CommandResult(msg_id, 0, nack_code=2)
+        elif (
+            msg_id == int(codec.MsgId.SET_MODE)
+            and codec.set_mode_decode(body).mode == int(codec.Mode.IDLE)
+            and self.fault in ("idle-nack", "idle-drop")
+            and not self.fired
+        ):
+            self.fired = True
+            if self.fault == "idle-drop":
+                raise TimeoutError("no reply to SET_MODE(IDLE)")
+            return CommandResult(msg_id, 0, nack_code=2)
+        return self.board.command(msg_id, body)
+
+    def poll(self, timeout: float = 0.0):
+        return self.board.poll(timeout)
+
+    def close(self) -> None:
+        self.board.close()
+
+
+@pytest.mark.parametrize(
+    "fault,expected_name",
+    [("zero-nack", "zero-velocity"), ("idle-nack", "IDLE"), ("idle-drop", "IDLE")],
+)
+def test_unacked_stop_downgrades_measured_to_incomplete(tmp_path, fault, expected_name):
+    # Metrics-only mode (MEASURED, exit 0) is an unqualified success too:
+    # an unacknowledged zero/IDLE stop must downgrade it to INCOMPLETE
+    # (exit 6) with a note naming the failed stop and the uncertainty.
+    board = FakePidBoard(VClock())
+    client = _StopFaultClient(board, fault)
+    logged: list[str] = []
+    res = run_client(
+        client, tmp_path, profiles=("straight-fwd",), print_fn=logged.append
+    )
+    assert res.exit_code == 6, res.message
+    prof = res.summary["profiles"][0]
+    assert prof["verdict"] == "INCOMPLETE"
+    assert res.summary["overall"] == "INCOMPLETE"
+    assert res.message.startswith("validation incomplete")
+    assert any(
+        "stop not acknowledged" in note and expected_name in note
+        for note in prof["notes"]
+    )
+    assert any("board state uncertain" in note for note in prof["notes"])
+    # operator-visible cleanup-failure line
+    assert any("not acknowledged" in line for line in logged)
+
+
+def test_unacked_stop_downgrades_pass_to_incomplete(tmp_path):
+    # The fully-passing baseline fixture from test_run_with_baseline_passes:
+    # with the IDLE stop unacknowledged the profile may not claim PASS.
+    baseline = Baseline(
+        values={
+            "straight-fwd:v_rms_mps": 0.02,
+            "straight-fwd:heading_drift_deg": 5.0,
+        }
+    )
+    board = FakePidBoard(VClock())
+    client = _StopFaultClient(board, "idle-nack")
+    logged: list[str] = []
+    res = run_client(
+        client,
+        tmp_path,
+        baseline=baseline,
+        profiles=("straight-fwd",),
+        print_fn=logged.append,
+    )
+    assert res.exit_code == 6, res.message
+    prof = res.summary["profiles"][0]
+    assert prof["verdict"] == "INCOMPLETE"
+    assert any("stop not acknowledged (SET_MODE(IDLE))" in n for n in prof["notes"])
+    assert any("not acknowledged" in line for line in logged)
+
+
+def test_fully_acknowledged_stop_still_succeeds(tmp_path):
+    board = FakePidBoard(VClock())
+    client = _StopFaultClient(board, None)
+    logged: list[str] = []
+    res = run_client(
+        client, tmp_path, profiles=("straight-fwd",), print_fn=logged.append
+    )
+    assert res.exit_code == 0, res.message
+    assert res.summary["profiles"][0]["verdict"] == "MEASURED"
+    assert not any("not acknowledged" in line for line in logged)
+
+
 # -- owned telemetry restore on every exit path (arlobot-47w9.11) ---------------
 
 TELEM_KEY = int(codec.ConfigKeyId.TELEM_SAMPLE_HZ)

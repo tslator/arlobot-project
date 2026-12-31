@@ -155,6 +155,10 @@ class _Runner:
         self._n_sample = 0
         self._n_odom = 0
         self._in_pid = False
+        # Human-readable names of safety-stop commands (final zero CMD_VEL,
+        # SET_MODE(IDLE)) that were not acknowledged, per profile run. Any
+        # entry means the board state is uncertain after that profile.
+        self._stop_failures: list[str] = []
         self._precheck = False
         self._cmd_v = 0.0
         self._cmd_w = 0.0
@@ -398,9 +402,17 @@ class _Runner:
         self._cmd_vel(0.0, 0.0)
 
     def _exit_to_idle(self) -> None:
+        # Best-effort, but every unacknowledged stop command is recorded in
+        # _stop_failures so a profile cannot claim PASS/MEASURED while the
+        # board state is uncertain (arlobot-47w9.5). The operator-visible
+        # warnings stay either way.
         self._in_pid = False
         try:
             self._cmd_vel(0.0, 0.0)
+        except Exception:  # noqa: BLE001 — best-effort zeroing, recorded
+            self._stop_failures.append("zero-velocity CMD_VEL")
+            self.print("warning: zero-velocity CMD_VEL not acknowledged")
+        try:
             self._pump(RAMPDOWN_S)
         except Exception:  # noqa: BLE001, S110 — best-effort ramp-down
             pass
@@ -409,7 +421,8 @@ class _Runner:
                 codec.MsgId.SET_MODE,
                 codec.set_mode_encode(codec.SetModeFields(mode=int(codec.Mode.IDLE))),
             )
-        except Exception:  # noqa: BLE001 — best-effort IDLE
+        except Exception:  # noqa: BLE001 — best-effort IDLE, recorded
+            self._stop_failures.append("SET_MODE(IDLE)")
             self.print("warning: SET_MODE(IDLE) not acknowledged")
 
     # -- one profile ------------------------------------------------------------------
@@ -447,6 +460,7 @@ class _Runner:
 
     def _run_profile(self, plan: ProfileParams, index: int) -> dict:
         """Run one profile end-to-end; returns its summary entry."""
+        stop_base = len(self._stop_failures)
         skip_s = self._steady_skip_for(plan)
         collected: dict[str, list] = {
             "status": [],
@@ -505,6 +519,19 @@ class _Runner:
             self.art = None
 
         entry = self._evaluate(plan, collected, skip_s)
+        failed_stops = self._stop_failures[stop_base:]
+        if failed_stops:
+            # An unacknowledged zero/IDLE stop means the board may still be
+            # energised, so the profile may not claim PASS or MEASURED:
+            # downgrade to INCOMPLETE (nonpassing, exit 6) and name the
+            # failed stop in the notes (arlobot-47w9.5). FAIL dominates and
+            # is never upgraded or downgraded here.
+            names = " and ".join(failed_stops)
+            entry["notes"].append(
+                f"stop not acknowledged ({names}) — board state uncertain"
+            )
+            if entry["verdict"] in ("PASS", "MEASURED"):
+                entry["verdict"] = "INCOMPLETE"
         entry["file"] = artifacts.profile_filename(index, plan.name)
         entry["n_status"] = len(collected["status"])
         entry["n_odom"] = len(collected["odom"])
