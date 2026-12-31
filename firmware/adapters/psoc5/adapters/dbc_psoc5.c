@@ -89,7 +89,7 @@ bool arlo_dbc_fault_record_take(char const **module, arlo_dbc_kind_t *kind, uint
 DBC_NORETURN void arlo_dbc_fault(char const *module, arlo_dbc_kind_t kind, uint16_t label) {
     /* Order is contractual (host test pins it): interrupts off, relay
      * open, record saved, marker set, spin unfed. */
-    CyGlobalIntDisable();
+    CyGlobalIntDisable;
 
     /* Relay open = estop (safety §3: relay-only). Direct pin writes,
      * identical to motor_set_relay(false), so the handler needs nothing
