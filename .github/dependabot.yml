@@ -1,0 +1,15 @@
+# .github/dependabot.yml — the explicit update process for the pinned
+# references (bead arlobot-4jd6.35). Dependabot bumps the SHA pins in
+# .github/workflows/ci.yml (keeping the version comments) and proposes
+# digest updates for the Dockerfiles. Merge one bump at a time and run the
+# full gate (./tools/make.sh ci) before merge.
+version: 2
+updates:
+  - package-ecosystem: "github-actions"
+    directory: "/"
+    schedule:
+      interval: "weekly"
+  - package-ecosystem: "docker"
+    directory: "/docker"
+    schedule:
+      interval: "weekly"

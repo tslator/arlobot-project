@@ -206,3 +206,38 @@ docker run --rm arlobot-bridge:dev bash -lc '
 prints an explicit `SKIPPED: docker` otherwise (the pilot sandbox has the
 CLI only, D11). The compose smoke is the manual/daemon-host acceptance run
 above; it is not a `ci.sh` step.
+
+## Pinned references and how to update them
+
+Mutable build inputs are pinned to immutable versions (bead
+[arlobot-4jd6.35]) so builds are reproducible and supply-chain changes are
+visible as diffs:
+
+| Reference | Where | Pin |
+|---|---|---|
+| `ros:humble` base image | `Dockerfile.bridge` | manifest-index digest (`FROM ros:humble@sha256:…`, tag kept for readability, digest authoritative) |
+| CMake | `Dockerfile.bridge` pip layer | `cmake==3.31.10` wheel (latest 3.x at pin time, satisfies the `>=3.28,<4` need) |
+| CI actions | `.github/workflows/ci.yml` | v-tag HEAD commit SHAs with the version as a trailing comment (Dependabot-compatible) |
+
+**Residuals that cannot be immutably pinned:** `runs-on: ubuntu-latest` is a
+supported moving label — GitHub retires old pinned runner images, so
+following the label *is* the security-update path. Apt package versions
+inside the digest-pinned `ros:humble` base are likewise fixed by the digest
+itself, not individually pinned.
+
+**Update process.** [`.github/dependabot.yml`](../.github/dependabot.yml)
+runs weekly `github-actions` and `docker` ecosystems: Dependabot bumps the
+action SHA pins (keeping the version comments) and proposes digest updates
+for the Dockerfiles. Merge **one bump at a time** and run the full gate
+(`./tools/make.sh ci`) before merge. To refresh a pin manually instead:
+
+- `ros:humble` digest: `docker buildx imagetools inspect ros:humble` (or
+  `GET https://hub.docker.com/v2/repositories/library/ros/tags/humble` and
+  take the top-level `digest` field).
+- CMake wheel: check PyPI (`https://pypi.org/pypi/cmake/json`) for the
+  latest 3.x release.
+- Action SHAs: `GET https://api.github.com/repos/<owner>/<action>/commits/<v-tag>`
+  and take `.sha` (or the action's releases page).
+
+Every refresh — Dependabot or manual — is followed by a full-gate run
+(`./tools/make.sh ci`) before committing the bump.

@@ -25,16 +25,22 @@
 # /opt/ros/humble) before running the bridge node or the smoke script;
 # see docker/compose.dev.yaml and docker/README.md.
 
-FROM ros:humble
+# Base pinned by digest (bead arlobot-4jd6.35): the digest is the manifest
+# index of ros:humble resolved from the Docker Hub API on 2026-12-31. The
+# tag stays for readability; the digest is authoritative. Update process:
+# docker/README.md "Pinned references and how to update them".
+FROM ros:humble@sha256:8e702b87749590be2c77dff5445624015f3a6637b6757da1b9984ec8cd3fc9b3
 
 # build-essential: the sim build (gcc/make). python3-pip: the dist install
 # and the CMake uplift below. Humble's apt CMake is 3.22, but
 # firmware/CMakeLists.txt requires >= 3.28, so CMake comes from the pip
-# wheel instead (static binary, no apt pinning games).
+# wheel instead (static binary, no apt pinning games). The wheel version is
+# pinned (3.31.10: latest 3.x on PyPI at pin time, satisfies the old
+# >=3.28,<4 range); update process: docker/README.md.
 RUN apt-get update \
  && apt-get install -y --no-install-recommends build-essential python3-pip \
  && rm -rf /var/lib/apt/lists/* \
- && python3 -m pip --no-cache-dir install "cmake>=3.28,<4"
+ && python3 -m pip --no-cache-dir install "cmake==3.31.10"
 
 WORKDIR /opt/arlobot
 COPY . /opt/arlobot/repo
