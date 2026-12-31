@@ -198,12 +198,12 @@
   "total_vectors": 49,
   "negatives": {
     "file": "negatives.json",
-    "total_cases": 8,
+    "total_cases": 10,
     "classes": {
       "bad_crc": 2,
       "truncated_frame": 2,
       "unknown_msg_id": 2,
-      "oversized_payload": 2
+      "oversized_payload": 4
     }
   }
 }

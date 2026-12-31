@@ -615,6 +615,7 @@ EDGE_GROUPS: list[dict[str, Any]] = [
 
 CODEC_ERRORS = {
     "ERR_TOO_LONG": -2,
+    "ERR_NO_SPACE": -3,
     "ERR_TRUNCATED": -5,
     "ERR_BAD_CRC": -7,
     "ERR_UNKNOWN_MSG": -8,
@@ -790,6 +791,7 @@ def _negative_groups(spec: Spec) -> list[dict[str, Any]]:
     # -- oversized payload (§1: max_payload_bytes is post-CRC, pre-COBS) -----
     oversized: list[dict[str, Any]] = []
     cmd_vel = by_name["CMD_VEL"]
+    max_payload = int(spec.frame["max_payload_bytes"])
     for extra, note in (
         (1, f"body is max+1 ({max_body + 1} B)"),
         (44, f"body is max+44 ({max_body + 44} B)"),
@@ -804,10 +806,32 @@ def _negative_groups(spec: Spec) -> list[dict[str, Any]]:
                 "seq": 7,
                 "note": (
                     f"encode-side: {note}; exceeds the §1 "
-                    f"{spec.frame['max_payload_bytes']} B payload limit"
+                    f"{max_payload} B payload limit"
                 ),
                 "hex_body": body.hex(),
                 "expected_codec_error": _codec_error("ERR_TOO_LONG"),
+                "expected_nack_code": _nack(spec, "BAD_PAYLOAD"),
+            }
+        )
+        # Decode-side twin: a CRC-valid wire frame whose payload exceeds the
+        # §1 cap. The C codec rejects it with NO_SPACE from the 160 B decode
+        # buffer cap inside cobs_decode (before the CRC check); the Python
+        # codec must match.
+        _payload, wire = _frame_pair(spec, cmd_vel.id, 7, body)
+        oversized.append(
+            {
+                "case": f"oversized_decode_payload_{max_payload + extra}",
+                "message": "CMD_VEL",
+                "msg_id": f"0x{cmd_vel.id:02X}",
+                "seq": 7,
+                "note": (
+                    f"decode-side: CRC-valid frame, payload is max+{extra} "
+                    f"({max_payload + extra} B post-CRC, pre-COBS); "
+                    "frame_decode must reject with ERR_NO_SPACE like the "
+                    "C decode-buffer cap"
+                ),
+                "hex_wire": wire.hex(),
+                "expected_codec_error": _codec_error("ERR_NO_SPACE"),
                 "expected_nack_code": _nack(spec, "BAD_PAYLOAD"),
             }
         )
@@ -815,10 +839,13 @@ def _negative_groups(spec: Spec) -> list[dict[str, Any]]:
         {
             "class": "oversized_payload",
             "description": (
-                "Encode-side cases: bodies whose msg_id|seq|body|crc16 "
-                "payload exceeds §1 max_payload_bytes (post-CRC, pre-COBS). "
-                "frame_encode must refuse with ERR_TOO_LONG before any "
-                "bytes hit the wire."
+                "Payloads whose msg_id|seq|body|crc16 exceeds §1 "
+                "max_payload_bytes (post-CRC, pre-COBS). Encode-side cases "
+                "(hex_body): frame_encode must refuse with ERR_TOO_LONG "
+                "before any bytes hit the wire. Decode-side cases "
+                "(hex_wire, CRC-valid): frame_decode must reject with "
+                "ERR_NO_SPACE, mirroring the C codec's 160 B decode-buffer "
+                "cap that fires before the CRC check."
             ),
             "cases": oversized,
         }
@@ -979,8 +1006,9 @@ def render_vectors(spec: Spec) -> dict[str, str]:
             "description": (
                 "Negative conformance vectors (P3b, repo-plan-v0 §2): "
                 "malformed frames the codec must reject. Decode-side cases "
-                "carry hex_wire; encode-side cases (oversized_payload) carry "
-                "hex_body for frame_encode. Every case names the expected "
+                "carry hex_wire; encode-side cases carry hex_body for "
+                "frame_encode (the oversized_payload class carries both "
+                "sides). Every case names the expected "
                 "codec rejection (expected_codec_error) and the protocol "
                 "NACK code from spec.yaml enums.nack_error_code "
                 "(expected_nack_code)."

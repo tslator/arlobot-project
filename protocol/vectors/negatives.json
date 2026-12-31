@@ -1,6 +1,6 @@
 {
   "file": "negatives",
-  "description": "Negative conformance vectors (P3b, repo-plan-v0 \u00a72): malformed frames the codec must reject. Decode-side cases carry hex_wire; encode-side cases (oversized_payload) carry hex_body for frame_encode. Every case names the expected codec rejection (expected_codec_error) and the protocol NACK code from spec.yaml enums.nack_error_code (expected_nack_code).",
+  "description": "Negative conformance vectors (P3b, repo-plan-v0 \u00a72): malformed frames the codec must reject. Decode-side cases carry hex_wire; encode-side cases carry hex_body for frame_encode (the oversized_payload class carries both sides). Every case names the expected codec rejection (expected_codec_error) and the protocol NACK code from spec.yaml enums.nack_error_code (expected_nack_code).",
   "classes": [
     {
       "class": "bad_crc",
@@ -116,7 +116,7 @@
     },
     {
       "class": "oversized_payload",
-      "description": "Encode-side cases: bodies whose msg_id|seq|body|crc16 payload exceeds \u00a71 max_payload_bytes (post-CRC, pre-COBS). frame_encode must refuse with ERR_TOO_LONG before any bytes hit the wire.",
+      "description": "Payloads whose msg_id|seq|body|crc16 exceeds \u00a71 max_payload_bytes (post-CRC, pre-COBS). Encode-side cases (hex_body): frame_encode must refuse with ERR_TOO_LONG before any bytes hit the wire. Decode-side cases (hex_wire, CRC-valid): frame_decode must reject with ERR_NO_SPACE, mirroring the C codec's 160 B decode-buffer cap that fires before the CRC check.",
       "cases": [
         {
           "case": "oversized_payload_157_bytes",
@@ -135,6 +135,22 @@
           }
         },
         {
+          "case": "oversized_decode_payload_161",
+          "message": "CMD_VEL",
+          "msg_id": "0x10",
+          "seq": 7,
+          "note": "decode-side: CRC-valid frame, payload is max+1 (161 B post-CRC, pre-COBS); frame_decode must reject with ERR_NO_SPACE like the C decode-buffer cap",
+          "hex_wire": "0310079f0102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f202122232425262728292a2b2c2d2e2f303132333435363738393a3b3c3d3e3f404142434445464748494a4b4c4d4e4f505152535455565758595a5b5c5d5e5f606162636465666768696a6b6c6d6e6f707172737475767778797a7b7c7d7e7f808182838485868788898a8b8c8d8e8f909192939495969798999a9b9c2a2500",
+          "expected_codec_error": {
+            "name": "ERR_NO_SPACE",
+            "value": -3
+          },
+          "expected_nack_code": {
+            "name": "BAD_PAYLOAD",
+            "code": 2
+          }
+        },
+        {
           "case": "oversized_payload_200_bytes",
           "message": "CMD_VEL",
           "msg_id": "0x10",
@@ -144,6 +160,22 @@
           "expected_codec_error": {
             "name": "ERR_TOO_LONG",
             "value": -2
+          },
+          "expected_nack_code": {
+            "name": "BAD_PAYLOAD",
+            "code": 2
+          }
+        },
+        {
+          "case": "oversized_decode_payload_204",
+          "message": "CMD_VEL",
+          "msg_id": "0x10",
+          "seq": 7,
+          "note": "decode-side: CRC-valid frame, payload is max+44 (204 B post-CRC, pre-COBS); frame_decode must reject with ERR_NO_SPACE like the C decode-buffer cap",
+          "hex_wire": "031007ca0102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f202122232425262728292a2b2c2d2e2f303132333435363738393a3b3c3d3e3f404142434445464748494a4b4c4d4e4f505152535455565758595a5b5c5d5e5f606162636465666768696a6b6c6d6e6f707172737475767778797a7b7c7d7e7f808182838485868788898a8b8c8d8e8f909192939495969798999a9b9c9d9e9fa0a1a2a3a4a5a6a7a8a9aaabacadaeafb0b1b2b3b4b5b6b7b8b9babbbcbdbebfc0c1c2c3c4c5c6c7507b00",
+          "expected_codec_error": {
+            "name": "ERR_NO_SPACE",
+            "value": -3
           },
           "expected_nack_code": {
             "name": "BAD_PAYLOAD",

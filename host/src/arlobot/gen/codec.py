@@ -719,12 +719,15 @@ def frame_encode(msg_id: int, seq: int, body: bytes = b"") -> bytes:
 def frame_decode(data: bytes) -> Frame:
     """Decode one delimited frame (data must end with the 0x00 delimiter).
 
-    Checks CRC, rejects unknown msg ids and truncated frames; raises
-    CodecError with the same status codes as the C codec.
+    Checks CRC, rejects unknown msg ids, truncated frames, and payloads
+    over the §1 cap; raises CodecError with the same status codes as
+    the C codec.
     """
     if not data or data[-1] != FRAME_DELIMITER:
         raise CodecError(CodecStatus.ERR_NO_DELIMITER)
     raw = cobs_decode(data[:-1])
+    if len(raw) > FRAME_MAX_PAYLOAD_BYTES:
+        raise CodecError(CodecStatus.ERR_NO_SPACE)
     if len(raw) < 4:
         raise CodecError(CodecStatus.ERR_TRUNCATED)
     crc = crc16_ccitt_false(raw[:-2])
