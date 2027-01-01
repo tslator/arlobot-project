@@ -9,6 +9,7 @@
 #define _POSIX_C_SOURCE 200809L
 
 #include <errno.h>
+#include <fcntl.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -202,6 +203,52 @@ void test_bounds_and_alignment_rejected(void) {
     nvm_file_close(&n);
 }
 
+void test_read_reports_unexpected_eof(void) {
+    nvm_file_t n;
+    uint8_t buf[8];
+
+    TEST_ASSERT_EQUAL_INT(NVM_FILE_OK, nvm_file_open(&n, g_path, NULL));
+    TEST_ASSERT_EQUAL_INT(0, ftruncate(n.fd, 4));
+    TEST_ASSERT_FALSE(nvm_file_read(&n, 0, buf, sizeof buf));
+    TEST_ASSERT_EQUAL_INT(EIO, errno);
+    nvm_file_close(&n);
+}
+
+void test_read_only_file_rejects_writes_and_erases(void) {
+    nvm_file_t n;
+    uint8_t buf[NVM_ROW_SIZE];
+
+    TEST_ASSERT_EQUAL_INT(NVM_FILE_OK, nvm_file_open(&n, g_path, NULL));
+    memset(buf, 0x5A, sizeof buf);
+    TEST_ASSERT_TRUE(nvm_file_write_rows(&n, 0, buf, 1));
+    nvm_file_close(&n);
+    n.fd = open(g_path, O_RDONLY);
+    TEST_ASSERT_TRUE(n.fd >= 0);
+
+    memset(buf, 0xA5, sizeof buf);
+    TEST_ASSERT_FALSE(nvm_file_write_rows(&n, 0, buf, 1));
+    TEST_ASSERT_EQUAL_INT(EBADF, errno);
+    TEST_ASSERT_FALSE(nvm_file_erase_rows(&n, 0, 1));
+    TEST_ASSERT_EQUAL_INT(EBADF, errno);
+    TEST_ASSERT_TRUE(nvm_file_read(&n, 0, buf, sizeof buf));
+    for (size_t i = 0; i < sizeof buf; i++) {
+        TEST_ASSERT_EQUAL_UINT8(0x5A, buf[i]);
+    }
+    nvm_file_close(&n);
+}
+
+void test_closed_instance_rejects_operations(void) {
+    nvm_file_t n = {-1};
+    uint8_t buf[NVM_ROW_SIZE] = {0};
+
+    TEST_ASSERT_FALSE(nvm_file_read(&n, 0, buf, sizeof buf));
+    TEST_ASSERT_EQUAL_INT(EINVAL, errno);
+    TEST_ASSERT_FALSE(nvm_file_write_rows(&n, 0, buf, 1));
+    TEST_ASSERT_EQUAL_INT(EINVAL, errno);
+    TEST_ASSERT_FALSE(nvm_file_erase_rows(&n, 0, 1));
+    TEST_ASSERT_EQUAL_INT(EINVAL, errno);
+}
+
 /* erase_rows fills exactly the requested rows with 0x00. */
 void test_erase_rows_zero_fills(void) {
     nvm_file_t n;
@@ -343,6 +390,9 @@ int main(void) {
     RUN_CASE(test_existing_file_used_as_is);
     RUN_CASE(test_row_write_read_roundtrip);
     RUN_CASE(test_bounds_and_alignment_rejected);
+    RUN_CASE(test_read_reports_unexpected_eof);
+    RUN_CASE(test_read_only_file_rejects_writes_and_erases);
+    RUN_CASE(test_closed_instance_rejects_operations);
     RUN_CASE(test_erase_rows_zero_fills);
     RUN_CASE(test_globals_delegate_to_activated);
     RUN_CASE(test_symlink_to_external_target_refused);

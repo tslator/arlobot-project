@@ -547,6 +547,38 @@ static void test_reply_order_within_drain(void) {
     TEST_ASSERT_EQUAL_UINT(1234U, pong.t_ms);
 }
 
+static void test_cfg_get_full_snapshot_is_ordered_and_acked(void) {
+    arlo_cfg_snapshot_fields_t snapshot;
+    arlo_ack_fields_t ack;
+
+    send_hello();
+    step();
+    g_out_len = 0;
+    send_cfg_get(ARLO_CFG_SNAPSHOT_KEY);
+    uint8_t seq = g_seq;
+    step();
+
+    TEST_ASSERT_EQUAL_UINT(ARLO_CFG_KEY_COUNT + 2U, g_nreplies);
+    for (size_t i = 0; i < ARLO_CFG_KEY_COUNT; i++) {
+        TEST_ASSERT_EQUAL_UINT(ARLO_MSG_CFG_SNAPSHOT, g_replies[i].id);
+        TEST_ASSERT_EQUAL_INT(
+            ARLO_OK, arlo_cfg_snapshot_decode(g_replies[i].body, g_replies[i].blen, &snapshot));
+        TEST_ASSERT_EQUAL_UINT(arlo_config_keys[i].key, snapshot.key);
+        TEST_ASSERT_FLOAT_WITHIN(0.0001f, app.cfg.values[i], snapshot.value);
+    }
+    TEST_ASSERT_EQUAL_UINT(ARLO_MSG_CFG_SNAPSHOT, g_replies[ARLO_CFG_KEY_COUNT].id);
+    TEST_ASSERT_EQUAL_INT(ARLO_OK,
+                          arlo_cfg_snapshot_decode(g_replies[ARLO_CFG_KEY_COUNT].body,
+                                                   g_replies[ARLO_CFG_KEY_COUNT].blen, &snapshot));
+    TEST_ASSERT_EQUAL_UINT(ARLO_CFG_SNAPSHOT_KEY, snapshot.key);
+    TEST_ASSERT_FLOAT_WITHIN(0.0001f, 0.0f, snapshot.value);
+    TEST_ASSERT_EQUAL_UINT(ARLO_MSG_ACK, g_replies[ARLO_CFG_KEY_COUNT + 1U].id);
+    TEST_ASSERT_EQUAL_INT(ARLO_OK, arlo_ack_decode(g_replies[ARLO_CFG_KEY_COUNT + 1U].body,
+                                                 g_replies[ARLO_CFG_KEY_COUNT + 1U].blen, &ack));
+    TEST_ASSERT_EQUAL_UINT(ARLO_MSG_CFG_GET, ack.ref_id);
+    TEST_ASSERT_EQUAL_UINT(seq, ack.ref_seq);
+}
+
 /* Fixed-dt rule across a blocking commit (E4/B10): a CFG_SAVE whose row
  * writes burn 120 ms of wall clock must cost the loop exactly ONE control
  * tick — the overdue ticks are dropped by the re-prime, never burst-
@@ -2242,6 +2274,51 @@ static void test_caltab_identity_fallback_drives(void) {
     TEST_ASSERT_TRUE_MESSAGE(g_pwm_l < 500, "bounded trim stays inside the identity band");
 }
 
+static void test_sample_reports_idle_and_pid_outputs(void) {
+    arlo_sample_fields_t sample;
+
+    send_hello();
+    step();
+    send_cfg_set(ARLO_CFG_TELEM_SAMPLE_HZ, 50.0f);
+    step();
+
+    g_out_len = 0;
+    g_enc_l = 2;
+    g_enc_r = -3;
+    g_now += ARLO_APP_TICK_MS;
+    step();
+    TEST_ASSERT_EQUAL_INT(1, count_reply(ARLO_MSG_SAMPLE));
+    for (size_t i = 0; i < g_nreplies; i++) {
+        if (g_replies[i].id == ARLO_MSG_SAMPLE) {
+            TEST_ASSERT_EQUAL_INT(
+                ARLO_OK, arlo_sample_decode(g_replies[i].body, g_replies[i].blen, &sample));
+            TEST_ASSERT_EQUAL_UINT32(app.uptime_ms, sample.t_ms);
+            TEST_ASSERT_EQUAL_INT16(0, sample.pwm_l_us);
+            TEST_ASSERT_EQUAL_INT16(0, sample.pwm_r_us);
+            TEST_ASSERT_EQUAL_INT16(100, sample.cps_l);
+            TEST_ASSERT_EQUAL_INT16(-150, sample.cps_r);
+            TEST_ASSERT_EQUAL_INT16(0, sample.tgt_cps_l);
+            TEST_ASSERT_EQUAL_INT16(0, sample.tgt_cps_r);
+        }
+    }
+
+    drive_pid_still(0.05f, 40);
+    TEST_ASSERT_EQUAL_INT(1, count_reply(ARLO_MSG_SAMPLE));
+    for (size_t i = 0; i < g_nreplies; i++) {
+        if (g_replies[i].id == ARLO_MSG_SAMPLE) {
+            TEST_ASSERT_EQUAL_INT(
+                ARLO_OK, arlo_sample_decode(g_replies[i].body, g_replies[i].blen, &sample));
+            TEST_ASSERT_EQUAL_UINT32(app.uptime_ms, sample.t_ms);
+            TEST_ASSERT_EQUAL_INT16(g_pwm_l, sample.pwm_l_us);
+            TEST_ASSERT_EQUAL_INT16(g_pwm_r, sample.pwm_r_us);
+            TEST_ASSERT_EQUAL_INT16(0, sample.cps_l);
+            TEST_ASSERT_EQUAL_INT16(0, sample.cps_r);
+            TEST_ASSERT_INT_WITHIN(1, 227, sample.tgt_cps_l);
+            TEST_ASSERT_INT_WITHIN(1, 227, sample.tgt_cps_r);
+        }
+    }
+}
+
 /* Acceptance (d): CAL_WRITE_TABLE applies on the running boot, CAL_CLEAR
  * reverts to identity for the running boot, and a reboot reloads the
  * persisted table (CAL_CLEAR is RAM-only: the NVRAM image keeps it). */
@@ -2999,6 +3076,7 @@ int main(void) {
     RUN_TEST(test_hello_ready);
     RUN_TEST(test_rejected_hello_preserves_active_pid_command);
     RUN_TEST(test_reply_order_within_drain);
+    RUN_TEST(test_cfg_get_full_snapshot_is_ordered_and_acked);
     RUN_TEST(test_blocking_commit_skips_missed_ticks);
     RUN_TEST(test_suspend_resets_on_ok_commit);
     RUN_TEST(test_suspend_resets_on_bad_payload);
@@ -3037,6 +3115,7 @@ int main(void) {
     RUN_TEST(test_caltab_table_changes_pid_pwm);
     RUN_TEST(test_caltab_mirror_symmetry);
     RUN_TEST(test_caltab_identity_fallback_drives);
+    RUN_TEST(test_sample_reports_idle_and_pid_outputs);
     RUN_TEST(test_caltab_write_clear_and_reboot_reload);
     RUN_TEST(test_caltab_top_bounds_pid_anti_windup);
     RUN_TEST(test_ff_zero_setpoint_lands_at_knee);
