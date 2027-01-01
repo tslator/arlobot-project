@@ -16,7 +16,9 @@
 #
 # Enforced here (fast PR gate): codegen (spec audit + regen-diff), build,
 # test (ctest + pytest + vector-corpus self-check), sim smoke, cal-capture
-# acceptance, format (ruff + black + clang-format), and coverage reports.
+# acceptance, format (ruff + black + clang-format), coverage reports, and
+# the acceptance inventory runner (per-scenario verdicts, published as the
+# acceptance-summary artifact; see docs/architecture/arlo-acceptance-inventory.md §9).
 # Local/full-gate only (see §3.3 amendment): valgrind, sanitize, plt-scan,
 # docker (bridge image), beads-lint — run `make ci` for those.
 
@@ -80,6 +82,22 @@ jobs:
           'sh tools/bootstrap.sh &&
            ./tools/ci.sh codegen build test sim cal format'
 
+      # Acceptance inventory runner (bead arlobot-ourl.6): the same entry
+      # point as `./tools/make.sh test-acceptance` (tools/make.sh select()).
+      # Runs every automated leg of the acceptance inventory and exits
+      # 0 PASS / 1 FAIL / 3 INCOMPLETE — any nonzero exit fails this step, so
+      # a missing or unrunnable mandatory scenario can never be reported as a
+      # passing acceptance result. The per-scenario verdicts are echoed to
+      # the log and written to build-tools/acceptance-summary.txt (uploaded
+      # below, even on failure). The ROS container legs (test-ros) and the
+      # F3/F4 hardware checks are NOT run here: they stay NOT VERIFIED in the
+      # summary until executed in their required environment.
+      - name: Run acceptance gate
+        run: >
+          ./tools/run.sh sh -c
+          'sh tools/bootstrap.sh && ./tools/ci.sh build &&
+           sh tools/test_select.sh acceptance'
+
       - name: Generate coverage reports
         run: ./tools/run.sh sh tools/coverage.sh
 
@@ -88,5 +106,18 @@ jobs:
         with:
           name: coverage-reports
           path: build-tools/coverage-html/
+          if-no-files-found: error
+          retention-days: 14
+
+      # Durable acceptance evidence (bead arlobot-ourl.6): always uploaded so
+      # failed runs still publish which scenarios passed/failed/NOT VERIFIED.
+      # if-no-files-found: error — a run that reached the acceptance step
+      # without producing the summary is itself a gate failure.
+      - name: Upload acceptance summary
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02  # v4
+        with:
+          name: acceptance-summary
+          path: build-tools/acceptance-summary.txt
           if-no-files-found: error
           retention-days: 14

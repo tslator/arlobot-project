@@ -178,6 +178,41 @@ status → PID → cmd_vel → estop → estop-clear, driven end-to-end through 
 `plt-scan` is opt-in (`make plt-scan`). "Green" means this gate is green —
 see [docs/getting-started.md](docs/getting-started.md).
 
+### Acceptance gate
+
+The acceptance axis (inventory:
+[arlo-acceptance-inventory.md](docs/architecture/arlo-acceptance-inventory.md)) answers a
+different question than `make ci`: not "is the tree green" but "which required acceptance
+scenarios actually ran". Two sanctioned runners, one exit-code contract
+(0 PASS / 1 FAIL / 3 INCOMPLETE — an incomplete run is never green):
+
+```bash
+./tools/make.sh test-acceptance  # automated inventory legs: ctest -L acceptance,
+                                 # pytest -m acceptance, cal-capture §10, sim smoke
+./tools/make.sh test-ros         # ROS container legs (B2 T1–T10 + B3 compose smoke)
+```
+
+| Gate | Environment | Cadence | Durable result |
+| --- | --- | --- | --- |
+| `test-acceptance` | tools container (any build host) | hosted CI runs it on every push/PR to `main`, plus locally on demand | `build-tools/acceptance-summary.txt`; CI artifact `acceptance-summary` (14 days) |
+| `test-ros` | designated Docker/Podman daemon host with the bridge image (`./tools/make.sh bridge`) | on demand / before ROS-touching merges — **cannot** run in the hosted gate | timestamped report + raw logs under `reports/ros-acceptance/` |
+| F3 Creator build, F4 hardware checks (§8.1/§8.2) | physical CY8CKIT-062S2-43012 + Windows/Creator | **manual only** ([ADR-0011](docs/adr/0011-acceptance-environment-no-hw.md)) | session reports attached to beads `arlobot-xp2` / `arlobot-19u` |
+
+Interpretation: `PASS` means every runnable leg passed; `FAIL` means a leg ran and
+failed; `INCOMPLETE` means a required leg could not run or skipped required cases
+(missing binaries, zero tests selected) — never a pass. Both runners always write a
+per-scenario `PASS` / `FAIL` / `NOT VERIFIED` summary (the acceptance runner to
+`build-tools/acceptance-summary.txt` and stdout; `test-ros` to its report). The
+hosted CI step fails on any nonzero exit, so missing mandatory evidence cannot be
+published as a passing acceptance result.
+
+Honesty boundary: simulation and skipped ROS cases **never** imply physical-hardware
+verification. The F3 Creator build and the F4 on-target hardware reports remain
+separate manual requirements (ADR-0011,
+[safety-v0.md §8.1/§8.2](docs/specs/safety-v0.md)); the acceptance summary lists
+them — and the ROS legs, until a daemon-host `test-ros` run exists — as
+`NOT VERIFIED`, and no CI run closes them.
+
 ### Coverage reports
 
 Hosted CI uploads a `coverage-reports` artifact for each successful run,
@@ -195,7 +230,7 @@ All commands (`tools/make.sh` prints the same list):
 
 ```
 ci  build  test  test-unit  test-integration  test-system  test-area  test-changed  quick  test-times coverage
-test-ctest  test-pytest  valgrind  plt-scan  sanitize  tsan  codegen  sim  sim-smoke  tui
+test-ctest  test-pytest  test-acceptance  test-ros  valgrind  plt-scan  sanitize  tsan  codegen  sim  sim-smoke  tui
 cal  validate  format  docs  build-clean  toolchain-manifest  image  bridge  shell
 ```
 

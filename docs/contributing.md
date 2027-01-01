@@ -33,6 +33,33 @@ PSoC sync drift, any CTest failure (gcc **and** clang), any pytest failure, sim 
 failure, cal-capture acceptance failure, or format violations. Never weaken a gate to
 get green — fix the code or amend the spec via [ADR-0016](adr/0016-spec-change-process.md).
 
+## Acceptance gate
+
+`make ci` answers "is the tree green"; the acceptance gate answers "which required
+acceptance scenarios actually ran" (inventory:
+[arlo-acceptance-inventory.md](architecture/arlo-acceptance-inventory.md)). It is a
+separate axis — never conflated with coverage percentages or the layer tests — with
+two sanctioned runners and one exit-code contract: `0 PASS / 1 FAIL / 3 INCOMPLETE`.
+An INCOMPLETE run (a required leg could not run or skipped required cases) is never
+reported as acceptance success.
+
+- `./tools/make.sh test-acceptance` — the automated inventory legs (ctest
+  `-L acceptance`, pytest `-m acceptance`, cal-capture §10, sim smoke). Runs in the
+  tools container on any build host, and hosted CI runs it on every push/PR; the
+  per-scenario verdict summary lands in `build-tools/acceptance-summary.txt` and is
+  uploaded as the CI `acceptance-summary` artifact (even on failed runs).
+- `./tools/make.sh test-ros` — the ROS container legs (B2 T1–T10, B3 compose
+  smoke). Runs **only on a designated Docker/Podman daemon host** with the bridge
+  image; the durable report and raw logs go under `reports/ros-acceptance/`.
+- **F3 (Creator build) and F4 (on-target hardware checks) stay manual** per
+  [ADR-0011](adr/0011-acceptance-environment-no-hw.md) and
+  [safety-v0.md §8.1/§8.2](specs/safety-v0.md). Simulation results and skipped ROS
+  cases never imply physical-hardware verification, and no CI run — hosted or local
+  — may claim an F3 or F4 result; the acceptance summary lists them `NOT VERIFIED`
+  until a human session report exists.
+
+Full command/cadence detail: [README.md](../README.md#acceptance-gate).
+
 ## Code conventions
 
 **C (`firmware/`)**

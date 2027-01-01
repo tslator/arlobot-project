@@ -9,6 +9,12 @@ Two groups:
    run — missing binaries, zero selected tests, skipped required cases —
    never prints as acceptance success.
 
+1b. Durable summary (``test_summary_*``, bead arlobot-ourl.6): the same stub
+    runs must always write ``$build_dir/acceptance-summary.txt`` with one
+    verdict line per inventoried scenario (PASS / FAIL / NOT VERIFIED) plus
+    the aggregate RESULT line, so CI can publish per-scenario evidence and a
+    run with unrunnable prerequisites can never be summarized as passing.
+
 2. Selection (``test_marker_*``): run the real pytest against a temp dir
    holding the real host/tests/conftest.py plus fixture files whose stems
    and function names already exist in the ACCEPTANCE_* maps, proving the
@@ -214,6 +220,69 @@ def test_verdict_fail_outranks_incomplete(tmp_path: Path) -> None:
     result = _run_acceptance(tmp_path, host_rc=1, with_bins=False)
     assert result.returncode == 1
     assert "RESULT: FAIL" in result.stdout
+
+
+# ---------------------------------------------------------------------------
+# Group 1b: durable per-scenario summary file (bead arlobot-ourl.6)
+# ---------------------------------------------------------------------------
+
+
+def _summary(tmp_path: Path) -> str:
+    """Read the durable summary the acceptance command must always write."""
+    path = tmp_path / "build-tools" / "acceptance-summary.txt"
+    assert path.exists(), f"summary file missing: {path}"
+    return path.read_text()
+
+
+def test_summary_all_pass_has_per_scenario_lines(tmp_path: Path) -> None:
+    result = _run_acceptance(tmp_path)
+    assert result.returncode == 0, result.stdout + result.stderr
+    summary = _summary(tmp_path)
+    # One PASS line per automated leg that ran...
+    assert "PASS" in summary and "ctest -L acceptance" in summary
+    assert "pytest host/ -m acceptance" in summary
+    assert "cal-capture" in summary
+    assert "simulator smoke" in summary
+    # ...and one NOT VERIFIED line per external-environment scenario that
+    # this runner can never execute (ROS B2, ROS B3 smoke, F3, F4, soak).
+    not_verified = [
+        line for line in summary.splitlines() if line.startswith("NOT VERIFIED")
+    ]
+    assert len(not_verified) >= 5, summary
+    assert any("B2" in line for line in not_verified)
+    assert any("B3" in line for line in not_verified)
+    assert any("F3" in line for line in not_verified)
+    assert any("F4" in line for line in not_verified)
+    assert any("USB-UART" in line for line in not_verified)
+    # The aggregate verdict is the last line, and it is echoed to stdout too.
+    assert summary.rstrip().endswith(
+        "RESULT: PASS — every runnable acceptance leg passed; the external-environment checks listed above remain NOT VERIFIED"
+    )
+    assert "acceptance summary — generated" in result.stdout
+    assert "acceptance-summary.txt" in result.stdout
+
+
+def test_summary_unavailable_prerequisite_is_never_pass(tmp_path: Path) -> None:
+    # Missing simulator binaries: the runner must exit 3 and the durable
+    # summary must say INCOMPLETE with the reason — never a passing result.
+    result = _run_acceptance(tmp_path, with_bins=False)
+    assert result.returncode == 3
+    summary = _summary(tmp_path)
+    assert "RESULT: INCOMPLETE" in summary
+    assert "RESULT: PASS" not in summary
+    assert "simulator binaries missing (build first)" in summary
+    assert "simulator binary missing (build first)" in summary
+
+
+def test_summary_failure_records_failed_scenario(tmp_path: Path) -> None:
+    result = _run_acceptance(tmp_path, ctest_rc=6)
+    assert result.returncode == 1
+    summary = _summary(tmp_path)
+    assert "RESULT: FAIL" in summary
+    assert any(
+        line.startswith("FAIL") and "ctest -L acceptance" in line
+        for line in summary.splitlines()
+    )
 
 
 # ---------------------------------------------------------------------------

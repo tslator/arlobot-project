@@ -16,7 +16,8 @@
 #   tools/test_select.sh system          # ctest -L system + pytest -m system
 #   tools/test_select.sh area <AREA>     # ctest -L <AREA> + pytest -m <AREA> (functional axis)
 #   tools/test_select.sh acceptance      # inventoried acceptance evidence across all runners
-#                                        # (exit 0 pass / 1 fail / 3 incomplete)
+#                                        # (exit 0 pass / 1 fail / 3 incomplete; writes a
+#                                        # per-scenario summary to $build_dir/acceptance-summary.txt)
 #   tools/test_select.sh changed         # git-diff-driven selection (selector table below)
 #   tools/test_select.sh quick           # unit subset + format leg
 #   tools/test_select.sh ctest [REGEX]   # ctest -R REGEX (default: all)
@@ -82,20 +83,49 @@ ctest_label() {
 # $3 captured output. A pytest exit 5 means zero tests were selected — a
 # broken selection, never a pass — and a "N skipped" summary means required
 # cases did not execute (missing binary or dependency). Sets acc_fail /
-# acc_incomplete in the caller (never in a subshell pipeline).
+# acc_incomplete in the caller (never in a subshell pipeline), and records the
+# leg's verdict in the durable per-scenario summary (bead arlobot-ourl.6).
 classify_acceptance_leg() {
   leg=$1 rc=$2 out=$3
+  case "$leg" in
+    host) leg_desc="pytest host/ -m acceptance (host acceptance scenarios)" ;;
+    cal)  leg_desc="cal-capture §10 headless acceptance" ;;
+    *)    leg_desc="$leg leg" ;;
+  esac
   if [ "$rc" -eq 5 ]; then
     printf 'acceptance: %s leg INCOMPLETE (zero tests selected)\n' "$leg"
     acc_incomplete=1
+    acc_note "NOT VERIFIED" "$leg_desc — zero tests selected (required scenarios did not run)"
   elif [ "$rc" -ne 0 ]; then
     printf 'acceptance: %s leg FAIL (exit %s)\n' "$leg" "$rc"
     acc_fail=1
+    acc_note "FAIL" "$leg_desc — exit $rc"
   elif printf '%s' "$out" | grep -qE '[0-9]+ skipped'; then
     printf 'acceptance: %s leg INCOMPLETE (required cases skipped; reasons above)\n' "$leg"
     acc_incomplete=1
+    acc_note "NOT VERIFIED" "$leg_desc — required cases skipped (see run output)"
   else
     printf 'acceptance: %s leg PASS\n' "$leg"
+    acc_note "PASS" "$leg_desc"
+  fi
+}
+
+# Durable per-scenario acceptance summary (bead arlobot-ourl.6): accumulate
+# one "<verdict>  <scenario>" line per inventoried scenario group so the
+# acceptance command can report which required scenarios ran, passed, failed,
+# or were NOT VERIFIED. $1 verdict keyword (PASS / FAIL / NOT VERIFIED),
+# $2 scenario description. Appends to the global $acc_summary in the caller's
+# shell (never call from a subshell pipeline). The summary is written to
+# $build_dir/acceptance-summary.txt and echoed to stdout at the end of the
+# acceptance command; the exit-code contract (0/1/3) is unchanged.
+acc_summary=""
+acc_note() {
+  line=$(printf '%-13s %s' "$1" "$2")
+  if [ -n "$acc_summary" ]; then
+    acc_summary="$acc_summary
+$line"
+  else
+    acc_summary="$line"
   fi
 }
 
@@ -160,12 +190,15 @@ case "$cmd" in
       --parallel "$test_jobs" --output-on-failure || rc=$?
     if [ "$rc" -eq 0 ]; then
       echo "acceptance: ctest leg PASS"
+      acc_note "PASS" "ctest -L acceptance (C acceptance evidence)"
     elif [ "$rc" -eq 8 ]; then
       echo "acceptance: ctest leg INCOMPLETE (no tests carry the acceptance label — reconfigure the build?)"
       acc_incomplete=1
+      acc_note "NOT VERIFIED" "ctest -L acceptance (C acceptance evidence) — no tests carry the label"
     else
       echo "acceptance: ctest leg FAIL (ctest exit $rc)"
       acc_fail=1
+      acc_note "FAIL" "ctest -L acceptance (C acceptance evidence) — ctest exit $rc"
     fi
 
     echo "--- acceptance leg 2/5: pytest host/ -m acceptance ---"
@@ -178,6 +211,7 @@ case "$cmd" in
     if [ ! -x "$sim_bin" ] || [ ! -x "$fi_sim_bin" ]; then
       echo "acceptance: cal leg INCOMPLETE (missing $sim_bin or $fi_sim_bin — build first)"
       acc_incomplete=1
+      acc_note "NOT VERIFIED" "cal-capture §10 headless acceptance — simulator binaries missing (build first)"
     else
       rc=0
       cal_out=$(ARLOBOT_SIM="$sim_bin" ARLO_FI_SIM_BIN="$fi_sim_bin" \
@@ -196,17 +230,21 @@ case "$cmd" in
     if [ ! -x "$sim_bin" ]; then
       echo "acceptance: sim-smoke leg INCOMPLETE (missing $sim_bin — build first)"
       acc_incomplete=1
+      acc_note "NOT VERIFIED" "simulator smoke (firmware/test/sim_smoke.py) — simulator binary missing (build first)"
     elif [ -z "$smoke_python" ]; then
       echo "acceptance: sim-smoke leg INCOMPLETE (no python interpreter available)"
       acc_incomplete=1
+      acc_note "NOT VERIFIED" "simulator smoke (firmware/test/sim_smoke.py) — no python interpreter available"
     else
       rc=0
       "$smoke_python" firmware/test/sim_smoke.py "$sim_bin" || rc=$?
       if [ "$rc" -eq 0 ]; then
         echo "acceptance: sim-smoke leg PASS"
+        acc_note "PASS" "simulator smoke (firmware/test/sim_smoke.py)"
       else
         echo "acceptance: sim-smoke leg FAIL (exit $rc)"
         acc_fail=1
+        acc_note "FAIL" "simulator smoke (firmware/test/sim_smoke.py) — exit $rc"
       fi
     fi
 
@@ -217,23 +255,50 @@ case "$cmd" in
       printf '%s\n' "$env_out"
       echo "acceptance: external-env listing INCOMPLETE (collection failed, exit $rc)"
       acc_incomplete=1
+      acc_note "NOT VERIFIED" "external-environment scenario listing — collection failed (exit $rc)"
     else
       printf '%s\n' "$env_out" | grep '::' || true
       echo "acceptance: NOT VERIFIED — ROS 2 Humble container: host/tests/test_bridge_ros_docker.py (B2, §7.1 T1-T10) and docker/smoke_compose.py (B3): run './tools/make.sh test-ros' on a designated daemon host (tools/ros_acceptance.sh)"
       echo "acceptance: NOT VERIFIED — PSoC Creator build (F3) and on-target hardware reports (F4, §8.1/§8.2): physical CY8CKIT-062S2-43012 required (inventory §7)"
       echo "acceptance: NOT VERIFIED — USB-UART bridge soak (H0, protocol §10.1): physical adapter required"
+      acc_note "NOT VERIFIED" "ROS 2 Humble container B2 contract cases T1-T10 (host/tests/test_bridge_ros_docker.py) — run ./tools/make.sh test-ros on a designated daemon host"
+      acc_note "NOT VERIFIED" "ROS 2 B3 cross-container Compose smoke (docker/smoke_compose.py) — run ./tools/make.sh test-ros on a designated daemon host"
+      acc_note "NOT VERIFIED" "PSoC Creator build (F3) — physical CY8CKIT-062S2-43012 required (ADR-0011, inventory §7)"
+      acc_note "NOT VERIFIED" "on-target hardware reports (F4, safety spec §8.1/§8.2) — physical hardware required (ADR-0011)"
+      acc_note "NOT VERIFIED" "USB-UART bridge soak (H0, protocol §10.1) — physical adapter required"
     fi
 
     echo "--- acceptance verdict ---"
     if [ "$acc_fail" -ne 0 ]; then
-      echo "RESULT: FAIL — at least one acceptance leg failed (see leg summaries above)"
-      exit 1
+      result_line="RESULT: FAIL — at least one acceptance leg failed (see leg summaries above)"
+      result_code=1
+    elif [ "$acc_incomplete" -ne 0 ]; then
+      result_line="RESULT: INCOMPLETE — legs that ran passed, but at least one required leg could not run or skipped required cases (see leg summaries above)"
+      result_code=3
+    else
+      result_line="RESULT: PASS — every runnable acceptance leg passed; the external-environment checks listed above remain NOT VERIFIED"
+      result_code=0
     fi
-    if [ "$acc_incomplete" -ne 0 ]; then
-      echo "RESULT: INCOMPLETE — legs that ran passed, but at least one required leg could not run or skipped required cases (see leg summaries above)"
-      exit 3
+    echo "$result_line"
+
+    # Durable per-scenario summary (bead arlobot-ourl.6): one
+    # "<verdict>  <scenario>" line per inventoried scenario group plus the
+    # aggregate RESULT line, echoed to stdout and written under the build
+    # dir so CI can upload it as an artifact (the hosted workflow fails the
+    # job on any nonzero exit, so a missing or failed scenario can never be
+    # published as a passing result). The exit-code contract (0/1/3) and the
+    # RESULT line above are unchanged.
+    summary_file="$build_dir/acceptance-summary.txt"
+    report="acceptance summary — generated $(date -u +%Y-%m-%dT%H:%M:%SZ)
+$acc_summary
+$result_line"
+    printf '%s\n' "$report"
+    if printf '%s\n' "$report" > "$summary_file" 2>/dev/null; then
+      echo "acceptance: summary written to $summary_file"
+    else
+      echo "acceptance: WARNING — could not write $summary_file (durable evidence missing)" >&2
     fi
-    echo "RESULT: PASS — every runnable acceptance leg passed; the external-environment checks listed above remain NOT VERIFIED"
+    exit "$result_code"
     ;;
   changed)
     # Diff-driven selection (bead arlobot-rz4.6): map every changed path
