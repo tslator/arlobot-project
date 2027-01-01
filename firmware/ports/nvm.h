@@ -5,10 +5,13 @@
  * algorithm) lives in the pure-C core (nvmcore, D epic) on top of exactly
  * these three data operations plus the watchdog feed at the bottom of this
  * header; adapters provide them per target:
- *   - PSoC 5LP: EEPROM component (planned, not yet implemented; the intended
- *     adapter file adapters/psoc5/adapters/nvm_eeprom.c does not exist yet)
+ *   - PSoC 5LP: emulated-EEPROM rows over the flash/SPC API
+ *     (adapters/psoc5/adapters/nvm_eeprom.c, part of the Creator build;
+ *     host-tested against mocked SPC APIs by test/test_nvm_eeprom.c)
  *   - Linux sim: 2048 B backing file (adapters/sim/nvm_file.c)
- * Identical format, identical tests on both.
+ *   - tests: the file backend behind an injected ops table (test_nvram.c
+ *     rig) plus per-adapter host suites
+ * Identical format, identical tests on both targets.
  *
  * Geometry (nvram §2, datasheet A1): total size 2048 B, organized as 128
  * rows of 16 B; the row is the write/erase granularity, and the erased
