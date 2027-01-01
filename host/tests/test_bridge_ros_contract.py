@@ -25,6 +25,7 @@ import ast
 import pathlib
 import sys
 from types import SimpleNamespace
+from unittest.mock import Mock
 
 import pytest
 from arlobot.bridge import contract
@@ -37,8 +38,15 @@ from arlobot.bridge.node import (
     wire_subscriptions,
 )
 from arlobot.gen import codec
-from arlobot.link import PortBusyError, TransportError, VersionMismatchError
-from bridge_fakes import FakeClock
+from arlobot.link import (
+    CommandResult,
+    LinkFaultError,
+    LinkLost,
+    PortBusyError,
+    TransportError,
+    VersionMismatchError,
+)
+from bridge_fakes import FakeClock, FakeTransport
 
 REPO_ROOT = pathlib.Path(__file__).resolve().parents[2]
 STATUS_MSG_PATH = REPO_ROOT / "ros" / "arlobot_msgs" / "msg" / "Status.msg"
@@ -154,6 +162,52 @@ class FakeSupervisor:
     def send_estop(self) -> bool:
         self.estop_sends += 1
         return True
+
+
+class TestRosBridgeEstop:
+    def test_disconnected_estop_is_dropped(self) -> None:
+        supervisor = node_mod.RosBridgeSupervisor(FakeTransport)
+
+        assert not supervisor.send_estop()
+        assert supervisor.is_stale
+        assert supervisor._pending_cmd is None
+
+    @pytest.mark.parametrize("nack", [None, int(codec.NackCode.BAD_PAYLOAD)])
+    def test_estop_ack_and_nack(
+        self, nack: int | None, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        transport = FakeTransport()
+        logs: list[str] = []
+        supervisor = node_mod.RosBridgeSupervisor(lambda: transport, log=logs.append)
+        supervisor.connect_once()
+        assert supervisor._client is not None
+        command = Mock(return_value=CommandResult(int(codec.MsgId.ESTOP), 1, nack))
+        with monkeypatch.context() as patch:
+            patch.setattr(supervisor._client, "command", command)
+            assert supervisor.send_estop() is (nack is None)
+            command.assert_called_once_with(
+                int(codec.MsgId.ESTOP), codec.estop_encode(codec.EstopFields())
+            )
+        assert not supervisor.is_stale
+        assert any("NACKed" in line for line in logs) is (nack is not None)
+        supervisor.shutdown()
+
+    @pytest.mark.parametrize("error", [LinkLost("lost"), LinkFaultError("timeout")])
+    def test_estop_link_failure_enters_stale(
+        self, error: Exception, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        transport = FakeTransport()
+        sink = Mock()
+        supervisor = node_mod.RosBridgeSupervisor(lambda: transport, sink=sink)
+        supervisor.connect_once()
+        assert supervisor._client is not None
+        monkeypatch.setattr(supervisor._client, "command", Mock(side_effect=error))
+
+        assert not supervisor.send_estop()
+        assert supervisor.is_stale
+        assert transport.closed
+        sink.zero_cmd_vel.assert_called_once_with()
+        sink.set_stale.assert_called_once_with(True)
 
 
 # -- T1 (static half): the frozen table ----------------------------------------

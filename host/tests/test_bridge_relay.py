@@ -8,8 +8,10 @@ deliberately invalid "garbage" bytes to prove session-blindness.
 
 from __future__ import annotations
 
+import errno
 import socket
 import time
+from unittest.mock import Mock
 
 import pytest
 from arlobot.bridge import relay as relay_module
@@ -53,6 +55,47 @@ def accept_until(relay: RelayServer, count: int, timeout: float = 1.0) -> bool:
             return True
         time.sleep(0.005)
     return relay.client_count == count
+
+
+class TestRelayClientErrors:
+    @pytest.mark.parametrize("error", [errno.EAGAIN, errno.EINTR])
+    def test_transient_send_preserves_buffer_for_retry(self, error: int) -> None:
+        sock = Mock(spec=socket.socket)
+        sock.send.side_effect = [OSError(error, "retry"), 2, 1]
+        client = relay_module._RelayClient(sock, "test")
+        client.queue(b"abc")
+
+        client.flush()
+        assert client.out == b"abc"
+        assert not client.dropped
+        client.flush()
+        assert client.out == b""
+        assert not client.dropped
+        assert sock.send.call_args_list[-1].args == (b"c",)
+
+    @pytest.mark.parametrize("failure", [OSError(errno.ECONNRESET, "reset"), 0])
+    def test_failed_or_zero_send_drops_client(self, failure: object) -> None:
+        sock = Mock(spec=socket.socket)
+        sock.send.side_effect = [failure]
+        client = relay_module._RelayClient(sock, "test")
+        client.queue(b"abc")
+
+        client.flush()
+        assert client.dropped
+        assert client.out == b"abc"
+
+    @pytest.mark.parametrize(
+        ("error", "dropped"), [(errno.EINTR, False), (errno.ECONNRESET, True)]
+    )
+    def test_receive_errors_distinguish_retry_and_disconnect(
+        self, error: int, dropped: bool
+    ) -> None:
+        sock = Mock(spec=socket.socket)
+        sock.recv.side_effect = OSError(error, "read failed")
+        client = relay_module._RelayClient(sock, "test")
+
+        assert client.recv() is None
+        assert client.dropped is dropped
 
 
 class TestSessionBlindPassThrough:

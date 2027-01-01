@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import socket
 from collections.abc import Iterator
+from unittest.mock import Mock
 
 import pytest
 from arlobot.gen import codec
@@ -109,6 +110,20 @@ def test_peer_close_is_link_lost(loopback_server) -> None:
     with pytest.raises(LinkLost):
         client.read(2.0)
     client.close()
+
+
+def test_socket_io_errors_are_link_lost() -> None:
+    sock = Mock(spec=socket.socket)
+    client = TcpTransport(sock)
+    sock.recv.side_effect = OSError("read failed")
+    sock.sendall.side_effect = OSError("write failed")
+
+    with pytest.raises(LinkLost, match="tcp read failed"):
+        client.read(1.0)
+    with pytest.raises(LinkLost, match="tcp write failed"):
+        client.write(b"command")
+    client.close()
+    sock.close.assert_called_once_with()
 
 
 def test_connect_refused_is_link_lost() -> None:

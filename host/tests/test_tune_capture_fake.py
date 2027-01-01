@@ -332,6 +332,63 @@ class TestApplyGates:
         assert not (run / artifacts.APPLY_NAME).exists()
         assert board.saves == 0
 
+    @pytest.mark.parametrize(
+        "failure", ["get_nack", "missing_snapshot", "mismatch", "save_nack"]
+    )
+    def test_apply_readback_and_save_failures(self, tmp_path, failure):
+        board, run = self._captured(tmp_path)
+        self._rewrite_proposal(run, ["left"], {"left": (80.0, 70.0, 60.0)})
+
+        class FailingClient:
+            def command(self, msg_id, body=b""):
+                if (failure == "get_nack" and msg_id == int(codec.MsgId.CFG_GET)) or (
+                    failure == "save_nack" and msg_id == int(codec.MsgId.CFG_SAVE)
+                ):
+                    return CommandResult(
+                        msg_id, 0, nack_code=int(codec.NackCode.BAD_PAYLOAD)
+                    )
+                return board.command(msg_id, body)
+
+            def poll(self, timeout=0.0):
+                frames = board.poll(timeout)
+                if failure == "missing_snapshot":
+                    return []
+                if failure == "mismatch":
+                    return [
+                        codec.Frame(
+                            frame.msg_id,
+                            frame.seq,
+                            codec.cfg_snapshot_encode(
+                                codec.CfgSnapshotFields(
+                                    key=codec.cfg_snapshot_decode(frame.body).key,
+                                    value=0.0,
+                                )
+                            ),
+                        )
+                        if frame.msg_id == int(codec.MsgId.CFG_SNAPSHOT)
+                        else frame
+                        for frame in frames
+                    ]
+                return frames
+
+        res = apply_proposal(FailingClient(), run, save=True, confirm=True)
+
+        assert res.exit_code == 4
+        assert not (run / artifacts.APPLY_NAME).exists()
+        assert board.saves == 0
+        assert board.cfg[int(codec.ConfigKeyId.PID_KP_L)] == pytest.approx(80.0)
+        if failure != "save_nack":
+            assert "partial apply" in res.message
+            assert "pid.kp_l=80.0" in res.message
+        if failure == "get_nack":
+            assert "CFG_GET" in res.message and "NACKed" in res.message
+        elif failure == "missing_snapshot":
+            assert "no snapshot" in res.message
+        elif failure == "mismatch":
+            assert "readback mismatch" in res.message
+        else:
+            assert "CFG_SAVE NACKed" in res.message
+
     def test_out_of_bounds_single_wheel_refused_before_link(self, tmp_path):
         board, run = self._captured(tmp_path)
         self._rewrite_proposal(run, ["left"], {"left": (500.0, 70.0, 60.0)})
