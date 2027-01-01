@@ -33,7 +33,7 @@ enum {
     MOCK_CYSPC_LOAD_ROW,     /* CySpcLoadRow(): value = buffer[0], aux = size */
     MOCK_CYSPC_WRITE_ROW,    /* CySpcWriteRow(): value = row address, aux = (t0<<8)|t1 */
     MOCK_CYSPC_ERASE_ROW,    /* CySpcEraseRow(): value = row address, aux = (t0<<8)|t1 */
-    MOCK_CYSPC_FEED          /* mock_cyspc_record_feed(): adapter feed hook fired */
+    MOCK_CYSPC_FEED          /* mock_cyspc_record_feed(): test-recorded feed */
 };
 
 /* Injectable call sites (mock_cyspc_inject). SETTEMP/LOCK: the injected

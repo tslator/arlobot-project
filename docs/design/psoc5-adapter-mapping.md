@@ -301,7 +301,7 @@ sequence and return values, never on timing.
 | Command selection | single-row write | row-buffer load + row-write per row; no program-only/multi-byte path; no `cy_em_eeprom` entry point (R1) |
 | Alignment/bounds | `off % 16 != 0`; `off + n_rows*16 > 2048`; `buf == NULL` | returns `false` with zero SPC calls |
 | Row iteration | multi-row write | one row-write per row, ascending; row address = `off/16 + i` |
-| WDT feeding | multi-row write | feed between rows, none inside a row busy-wait; every WDT gap ≤ 20 ms ≪ 200 ms (safety §2) |
+| WDT feeding (C3, arlobot-kalu.1) | multi-row write / erase | adapter emits **no** feeds at all (the core owns the row loop and the feed — ADR-0031 addendum); the composed one-feed-per-row schedule is proven by `test_nvm_feed_compose`; every WDT gap ≤ 20 ms ≪ 200 ms (safety §2) |
 | dieTemperature ordering | fresh adapter, first write | die-temperature init recorded before the first row-write |
 | Error propagation | SPC error at each call site (lock, load, write, erase) | returns `false`; SPC lock released; no subsequent row writes (no partial-success `true`) |
 | Durability | mock medium reflects data only after the row write completes | after `write_rows` returns true, read-back equals the intended image (A3 wording via `nvm.h`) |
@@ -321,11 +321,17 @@ Each item states the port/spec basis and what discharges it.
   touching the SPC; a rejected request returns `false` with zero SPC calls.
   Row address = `off / NVM_ROW_SIZE`. Basis: `nvm.h` bounds rules. Discharged
   by: L2 alignment/bounds test.
-- **C3 — Per-row iteration + WDT feeding.** Loop row-by-row; feed the WDT
-  **between** rows, never inside a row busy-wait (the in-row wait is fine:
-  ≤ 20 ms max ≪ 200 ms). Basis: safety §2 — the commit/erase loops are the only
-  feeders besides the gated superloop feed. Discharged by: L2 iteration +
-  feeding tests; the timing itself is L3.
+- **C3 — Per-row iteration + feed ownership.** Loop row-by-row; the adapter
+  performs **no watchdog feeding** (arlobot-kalu.1, ADR-0031 addendum): the
+  owner of the row loop owns the feed, and for every core-driven operation
+  that is `core/nvmcore.c` feeding after each completed row through the
+  composition's feed binding (default composition: `nvm_wdt_feed` →
+  `fault_wdt_feed`). The core only ever requests one row per call, so every
+  WDT gap stays ≤ 20 ms ≪ 200 ms (safety §2) without adapter-side feeding;
+  a direct multi-row `ports/nvm.h` call outside the core is unfed and the
+  caller's responsibility. Discharged by: L2 feed-absence test +
+  `test_nvm_feed_compose` (composed one-feed-per-row schedule); the timing
+  itself is L3.
 - **C4 — dieTemperature init before writes.** Die temperature must be
   initialized before the first row write (the legacy component did it in
   `EEPROM_Start`; a direct-`CySpc*` adapter must reproduce that dependency).
@@ -349,8 +355,8 @@ Each item states the port/spec basis and what discharges it.
   ≤ 20 ms). Real mid-row disturbance behavior is L3 (nvram T16, safety §8.2
   V2/V6).
 - **C8 — erase_rows mapping.** `nvm_erase_rows` maps to a row-granular SPC
-  erase leaving `0x00`, with the same bounds checks (C2), per-row iteration and
-  inter-row feeding (C3), error propagation (C5), and bool contract. Note: the
+  erase leaving `0x00`, with the same bounds checks (C2), per-row iteration
+  and feed discipline (C3), error propagation (C5), and bool contract. Note: the
   legacy component wrapper exposed only `EEPROM_EraseSector` (sector-granular)
   while the port is row-granular. **Resolved 2026-12-27:** the raw SPC exposes
   row-granular `CySpcEraseRow(array, address, tempPolarity, tempMagnitude)`
@@ -447,13 +453,16 @@ directly — either satisfies init as long as §9.5.3 ordering holds.
   **once per `write_rows`/`erase_rows` batch before the row loop**. This is
   always-conforming, removes any staleness policy from callers, and costs
   microseconds per batch.
-- **Watchdog feeding**: when driven through `core/nvmcore.c`, the core owns the
-  row loops and feeds via `arlo_nvm_ops_t.feed` after each completed row
-  (ADR-0031) — the adapter does not need its own feed for the commit path. The
-  adapter additionally accepts an optional feed callback invoked between rows
-  (belt-and-braces for direct `ports/nvm.h` global use; double-feeding is
-  harmless). Never feed inside a row busy-wait (C3); the in-row gap ≤ 20 ms
-  ≪ 200 ms.
+- **Watchdog feeding (C3, arlobot-kalu.1)**: the adapter never feeds. The
+  core owns the row loops and feeds via `arlo_nvm_ops_t.feed` after each
+  completed row (ADR-0031 and its addendum); with the default composition
+  (`ops == NULL`, what `psoc_main.c` uses) the core's binding routes
+  `nvm_wdt_feed` (defined here) straight to `fault_wdt_feed`. The former
+  optional adapter feed callback was removed: with the core's
+  one-row-per-call discipline it was unreachable from the core, and keeping
+  two feed paths made the "exactly one feed per row" invariant arguable
+  instead of structural. Never feed inside a row busy-wait; the in-row gap
+  ≤ 20 ms ≪ 200 ms.
 - **Compile-time geometry lock**: `_Static_assert(CYDEV_EE_SIZE == NVM_SIZE &&
   CYDEV_EEPROM_ROW_SIZE == NVM_ROW_SIZE)` — a device swap fails the build, not
   the robot.
@@ -463,11 +472,15 @@ directly — either satisfies init as long as §9.5.3 ordering holds.
 
 #### 9.5.5 Composition-root wiring (`psoc_main.c`)
 
-Mirror the sim (`adapters/sim/main.c:143-187`) exactly: a static
-`arlo_nvm_ops_t` binding `psoc_nvm_read/write_rows/erase_rows` plus
-`psoc_nvm_feed` → the WDT reload entry owned by the Q3 fault adapter, passed to
-`arlo_nvm_init`. The `ports/nvm.h` globals are implemented in `nvm_eeprom.c`
-delegating to the activated instance, same shape as `nvm_file.c:174-204`.
+As landed (beads arlobot-6tgc/arlobot-6s6k, corrected by arlobot-kalu.1):
+`psoc_main.c` uses the **default composition** — `arlo_nvm_init` with
+`nvm_ops == NULL`, binding the `ports/nvm.h` globals implemented in
+`nvm_eeprom.c` (same shape as `nvm_file.c:174-204`). No ops table and no
+feed hook are wired: the core's default-ops binding feeds through
+`nvm_wdt_feed` → `fault_wdt_feed` (ADR-0031 addendum). The sim
+(`adapters/sim/main.c`) instead injects an explicit `arlo_nvm_ops_t` to
+add fault-injection gates around the same globals; both compositions
+satisfy the same feed invariant (one feed per completed row).
 
 #### 9.5.6 Host-test landing (L2)
 

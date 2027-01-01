@@ -190,6 +190,19 @@ wire instead of silently resetting.
 > §8.2 V6's ISR-entry evidence requires the 437s fix before it can be
 > produced.
 
+> **Amendment (2027-01-01) — NVRAM inter-row feed ownership ([ADR-0031 addendum](../adr/0031-nvm-erase-wdt-feed-hook.md)).**
+> The two sanctioned inter-row feed sites above (NVRAM commit, `NVM_ERASE`
+> erase loop) are **core-driven loops**: `core/nvmcore.c` owns the row loop
+> and feeds after each successfully completed row through the composition's
+> feed binding (default composition: `nvm_wdt_feed` → `fault_wdt_feed`).
+> The storage adapter performs no feeding of its own — "feeding owner:
+> adapter" above means the adapter *exposes* the WDT reload, not that its
+> row loops feed; the adapter's optional inter-row feed hook was removed
+> (bead arlobot-kalu.1). The safety argument is unchanged: every WDT gap
+> between rows stays ≤ 20 ms ≪ the configured window, and the feed
+> invariant (one feed per completed row, none after a failed row) is now
+> structural — exactly one code path feeds.
+
 ## 3. Boot / power-on state table
 
 | Phase | Relay pin | PWM pins | Motors |

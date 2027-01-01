@@ -33,8 +33,9 @@
 #include "time.h" /* ports/time.h: time_ms() for the LED heartbeat deadline */
 #include "time_tick.h"
 
-/* ports/fault.h: declares fault_wdt_feed (defined in fault_wdt.c) so the
- * boot table can hand it to nvm_eeprom_set_feed below. */
+/* ports/fault.h: declares fault_reset_cause and fault_marker_take used by
+ * the boot-cause classification below (arlobot-kalu.1: the NVRAM adapter
+ * takes no feed hook — nvm_wdt_feed forwards to fault_wdt_feed directly). */
 #include "fault.h"
 
 /* arlobot-a4r: startup timing sweep of arlo_sincos (DWT cycle counter).
@@ -126,8 +127,9 @@ int main(void) {
      *
      * nvm_eeprom_init() (arlobot-6tgc) powers the emulated-EEPROM block
      * after the fault seam is up (safety §3: NVRAM rows sit after WDT
-     * enable), and nvm_eeprom_set_feed() hands the adapter the feed hook
-     * for its inter-row erase/commit loops (mapping §9.5.4).
+     * enable). The NVRAM adapter takes no feed hook (arlobot-kalu.1): the
+     * core owns the row loops and feeds through nvm_wdt_feed (ports/nvm.h),
+     * which forwards straight to fault_wdt_feed (mapping §9.5).
      * link_usbuart_boot() is LAST, after NVRAM
      * init, per mapping §11.3 — it only starts enumeration and never
      * blocks on the host. */
@@ -136,7 +138,6 @@ int main(void) {
     time_boot();
     fault_wdt_boot();
     nvm_eeprom_init();
-    nvm_eeprom_set_feed(&fault_wdt_feed);
     link_usbuart_boot();
 
     /* The app proper (bead arlobot-6s6k): arlo_app_init runs the whole

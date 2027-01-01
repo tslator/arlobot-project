@@ -448,10 +448,11 @@ add_test(NAME test_encoder_hw COMMAND test_encoder_hw)
 # host against the mocked SPC/Flash APIs in test/mocks/cyspc/ (L2 layer,
 # psoc5-adapter-mapping §9.2/§9.5.6). Discharges the §9.2 matrix / §9.3
 # checklist C1–C6, C8: command selection, alignment/bounds rejection with
-# zero SPC calls, row iteration + addressing, WDT-feed placement between
-# rows, dieTemperature ordering, per-call-site error propagation with SPC
-# unlock and fail-stop, and durability (read-back equals the image after
-# true; erase state 0x00).
+# zero SPC calls, row iteration + addressing, feed absence (the adapter
+# never feeds — arlobot-kalu.1) and the nvm_wdt_feed → fault_wdt_feed
+# forwarding seam, dieTemperature ordering, per-call-site error
+# propagation with SPC unlock and fail-stop, and durability (read-back
+# equals the image after true; erase state 0x00).
 add_executable(test_nvm_eeprom
     test/test_nvm_eeprom.c
     adapters/psoc5/adapters/nvm_eeprom.c
@@ -465,6 +466,29 @@ target_include_directories(test_nvm_eeprom PRIVATE
 target_link_libraries(test_nvm_eeprom PRIVATE unity)
 target_compile_options(test_nvm_eeprom PRIVATE -std=c11 -Wall -Wextra -Werror)
 add_test(NAME test_nvm_eeprom COMMAND test_nvm_eeprom)
+
+# test_nvm_feed_compose — composed-path watchdog-feed proof (bead
+# arlobot-kalu.1, ADR-0031 addendum): the blob core booted with ops == NULL
+# (the production default composition, as in psoc_main.c) over the real
+# PSoC adapter and the mocked SPC medium. Pins the end-to-end feed
+# invariant: exactly one fault-seam feed per successfully completed row of
+# a commit or erase-all, none after a failed row, none inside a row
+# (lock/unlock pair). The adapter-side absence of feeding is pinned by
+# test_nvm_eeprom; the mid-loop failed-row schedule by test_nvram.
+add_executable(test_nvm_feed_compose
+    test/test_nvm_feed_compose.c
+    adapters/psoc5/adapters/nvm_eeprom.c
+    test/mocks/cyspc/mock_cyspc.c
+    test/dbc_test_handler.c
+)
+target_include_directories(test_nvm_feed_compose PRIVATE
+    ${CMAKE_CURRENT_SOURCE_DIR}/ports
+    ${CMAKE_CURRENT_SOURCE_DIR}/adapters/psoc5/adapters
+    ${CMAKE_CURRENT_SOURCE_DIR}/test/mocks/cyspc
+)
+target_link_libraries(test_nvm_feed_compose PRIVATE arlobot_core unity)
+target_compile_options(test_nvm_feed_compose PRIVATE -std=c11 -Wall -Wextra -Werror)
+add_test(NAME test_nvm_feed_compose COMMAND test_nvm_feed_compose)
 
 # test_link_usbuart — Unity suite for the PSoC 5LP USB CDC link adapter
 # (bead arlobot-v1o.2.4.1): adapters/psoc5/adapters/link_usbuart.c compiled
@@ -533,7 +557,7 @@ set_tests_properties(
 # nvm: NVRAM blob core, file-backed adapter, boot classification, PSoC
 # EEPROM adapter host tests.
 set_tests_properties(
-    test_nvm_file test_nvram test_nvm_boot test_nvm_eeprom
+    test_nvm_file test_nvram test_nvm_boot test_nvm_eeprom test_nvm_feed_compose
     PROPERTIES LABELS "unit;nvm")
 # cal: calibration table validation and lookup.
 set_tests_properties(test_caltab PROPERTIES LABELS "unit;cal")

@@ -588,3 +588,23 @@ observation, deviations.
   **On-target verification is deferred** to the existing hardware epic:
   the reset act, peripheral reset, and USB re-enumeration after
   `CySoftwareReset` are verified on the host adapter seam only.
+- 2027-01-01, `arlobot-kalu.1` landed (NVRAM feed ownership unified,
+  ADR-0031 addendum): the adapter-side inter-row feed hook is **removed**
+  — `nvm_eeprom_set_feed`/`nvm_eeprom_feed_fn` are deleted from
+  `nvm_eeprom.h/.c`, the in-loop `s_feed()` calls in
+  `nvm_write_rows`/`nvm_erase_rows` are gone, and `nvm_wdt_feed` now
+  forwards straight to `fault_wdt_feed` (no bindable seam, no unbound
+  no-op state). `psoc_main.c` drops the `nvm_eeprom_set_feed(&fault_wdt_feed)`
+  boot row. Canonical invariant: *the owner of the row loop owns the
+  feed* — the core feeds after each successfully completed row of its
+  one-row-per-call loops, the adapter never feeds, and a direct multi-row
+  `ports/nvm.h` call outside the core is unfed by contract (none exists
+  in v0). No behavior change on any shipped composition (the hook was
+  unreachable from the core); the invariant is now structural. Tests:
+  `test_nvm_eeprom` feed-absence + forwarding cases replace the old
+  between-rows cases; new `test_nvm_feed_compose` proves the default
+  composition end-to-end (boot 0 feeds, config commit 6, second-slot
+  commit 6, `erase_all` 64, failed first row 0 — each feed strictly
+  between rows). Docs: mapping §9.2/§9.3 C3+C8/§9.5 updated, ADR-0031
+  addendum appended, safety-v0 §2 amendment note added, `ports/nvm.h`
+  header clarified (no signature changes — port stays frozen).

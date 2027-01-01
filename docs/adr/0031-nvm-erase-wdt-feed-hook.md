@@ -137,3 +137,38 @@ The `NVM_ERASE`/`RESET` handler bead (arlobot-5l1) lands this decision:
 
 Mid-commit `NVM_ERASE` BUSY semantics remain open under arlobot-7ir and are
 not changed by this decision.
+
+## Addendum (2027-01-01, arlobot-kalu.1): the core is the exclusive feeder
+
+Follow-up review found a second, redundant feed path: the PSoC adapter
+(`adapters/psoc5/adapters/nvm_eeprom.c`) accepted an optional inter-row
+feed callback (`nvm_eeprom_set_feed`) and fed between rows of multi-row
+batches. With the core's one-row-per-call discipline that path is
+unreachable from any core-driven operation, so no composition ever
+double-fed — but two feed paths made the "exactly one feed per row"
+invariant arguable instead of structural, and the bindable seam silently
+no-oped if a composition forgot to bind it.
+
+Decision (Option B2): **remove the adapter-side feed path entirely.**
+
+- `nvm_eeprom_set_feed` / `nvm_eeprom_feed_fn` are deleted; the adapter
+  performs no feeding for any call shape, including direct multi-row
+  batches.
+- `nvm_wdt_feed` (ports/nvm.h seam) forwards straight to
+  `fault_wdt_feed`; there is no unbound state.
+- The canonical invariant, stated once: *the owner of the row loop owns
+  the feed.* For every core-driven operation (commit, `erase_all`) the
+  core feeds after each successfully completed row — never inside a row
+  operation, never after a failed row. A direct multi-row `ports/nvm.h`
+  call outside the core is unfed and the caller's responsibility; the
+  port contract ("the caller must feed the watchdog around it") already
+  said so, and no v0 code makes such a call.
+- This resolves the Context section's quoted safety-v0 §2 wording
+  ("feeding owner: adapter") in favor of the Decision's "the core owns
+  the row loop": the adapter still *owns the feed function* (the WDT
+  reload it exposes), but the *loop* that invokes it is the core's. The
+  superloop's gated control-liveness feed is unchanged.
+- Evidence: `test_nvm_eeprom` feed-absence tests (adapter never feeds) +
+  new `test_nvm_feed_compose` (default composition end-to-end: exactly
+  one feed per row of commit/erase-all, none after a failed row, none
+  inside a row).

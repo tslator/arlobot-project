@@ -3,8 +3,9 @@
  * host against the mocked SPC/Flash APIs in test/mocks/cyspc/ (L2 layer,
  * docs/design/psoc5-adapter-mapping.md §9.2). Discharges the §9.2 test
  * matrix / §9.3 checklist C1–C6, C8: command selection, alignment/bounds
- * rejection with zero SPC calls, row iteration + addressing, WDT-feed
- * placement, dieTemperature ordering, error propagation at every call
+ * rejection with zero SPC calls, row iteration + addressing, feed absence
+ * (the adapter never feeds — arlobot-kalu.1), the nvm_wdt_feed forwarding
+ * seam, dieTemperature ordering, error propagation at every call
  * site, and durability (read-back equals the image after true; erase state
  * 0x00). Asserts on the recorded call sequence and medium contents only —
  * never on timing. This is L2 evidence only: it proves adapter logic
@@ -18,6 +19,7 @@
 #include <string.h>
 
 #include "CyFlash.h"
+#include "fault.h"
 #include "mock_cyspc.h"
 #include "nvm.h"
 #include "nvm_eeprom.h"
@@ -25,9 +27,17 @@
 
 #define DIE_TEMP_ARGS ((MOCK_CYSPC_DIE_TEMP0 << 8) | MOCK_CYSPC_DIE_TEMP1)
 
+/* ports/fault.h WDT reload stub: nvm_wdt_feed forwards straight here
+ * (arlobot-kalu.1). Counts calls so the forwarding test can pin the seam. */
+static unsigned g_fault_wdt_feed_calls;
+
+void fault_wdt_feed(void) {
+    g_fault_wdt_feed_calls++;
+}
+
 void setUp(void) {
     mock_cyspc_reset();
-    nvm_eeprom_set_feed(NULL);
+    g_fault_wdt_feed_calls = 0u;
 }
 
 void tearDown(void) {}
@@ -48,27 +58,6 @@ static void assert_log(const int (*expected)[3], unsigned n) {
         TEST_ASSERT_EQUAL_INT_MESSAGE(expected[i][1], mock_cyspc_log[i].value, "log value");
         TEST_ASSERT_EQUAL_INT_MESSAGE(expected[i][2], mock_cyspc_log[i].aux, "log aux");
     }
-}
-
-/* Count FEED events and prove none sits inside a lock/unlock pair — i.e.
- * every feed happened between rows, never inside a row busy-wait (C3). */
-static void assert_feeds_between_rows(unsigned expected_feeds) {
-    unsigned feeds = 0u;
-    int inside_row = 0;
-    for (unsigned i = 0; i < mock_cyspc_log_len; i++) {
-        const int event = mock_cyspc_log[i].event;
-        if (event == MOCK_CYSPC_LOCK) {
-            inside_row = 1;
-        }
-        if (event == MOCK_CYSPC_FEED) {
-            TEST_ASSERT_EQUAL_INT_MESSAGE(0, inside_row, "feed inside a row (C3 violation)");
-            feeds++;
-        }
-        if (event == MOCK_CYSPC_UNLOCK) {
-            inside_row = 0;
-        }
-    }
-    TEST_ASSERT_EQUAL_UINT(expected_feeds, feeds);
 }
 
 /* Count events of one kind. */
@@ -172,28 +161,37 @@ static void test_write_row_iteration_ascending_addresses(void) {
     assert_log(expected, 13);
 }
 
-/* --- WDT feeding (C3): between rows only ------------------------------------- */
+/* --- Feed absence (C3, arlobot-kalu.1): the adapter never feeds ----------
+ * The owner of the row loop owns the feed (ADR-0031 addendum): the core
+ * feeds after each completed row of its one-row-per-call loops, and the
+ * adapter performs no feeding at all — even for direct multi-row batches,
+ * which are unfed by contract (ports/nvm.h: caller feeds around them).
+ * These tests pin the absence; the composed one-feed-per-row schedule is
+ * proven end-to-end by test_nvm_feed_compose.c. */
 
-static void test_feed_between_rows_only(void) {
+static void test_write_rows_never_feeds(void) {
     uint8_t buf[3 * NVM_ROW_SIZE];
     fill_pattern(buf, sizeof(buf));
-    nvm_eeprom_set_feed(mock_cyspc_record_feed);
     TEST_ASSERT_TRUE(nvm_write_rows(0, buf, 3));
-    /* n_rows-1 = 2 feeds, each strictly outside a lock/unlock pair. */
-    assert_feeds_between_rows(2u);
+    TEST_ASSERT_EQUAL_UINT_MESSAGE(0u, count_event(MOCK_CYSPC_FEED), "adapter fed (C3)");
 }
 
-static void test_feed_none_without_hook(void) {
+static void test_erase_rows_never_feeds(void) {
+    TEST_ASSERT_TRUE(nvm_erase_rows(0, 3));
+    TEST_ASSERT_EQUAL_UINT_MESSAGE(0u, count_event(MOCK_CYSPC_FEED), "adapter fed (C3)");
+}
+
+/* The ports/nvm.h feed seam forwards straight to the fault-seam WDT
+ * reload (nvm_wdt_feed → fault_wdt_feed), once per call, and the row
+ * loops themselves never reach it. */
+static void test_wdt_feed_forwards_to_fault_seam(void) {
+    nvm_wdt_feed();
+    nvm_wdt_feed();
+    TEST_ASSERT_EQUAL_UINT(2u, g_fault_wdt_feed_calls);
     uint8_t buf[2 * NVM_ROW_SIZE];
     fill_pattern(buf, sizeof(buf));
     TEST_ASSERT_TRUE(nvm_write_rows(0, buf, 2));
-    assert_feeds_between_rows(0u);
-}
-
-static void test_erase_feed_between_rows_only(void) {
-    nvm_eeprom_set_feed(mock_cyspc_record_feed);
-    TEST_ASSERT_TRUE(nvm_erase_rows(0, 3));
-    assert_feeds_between_rows(2u);
+    TEST_ASSERT_EQUAL_UINT_MESSAGE(2u, g_fault_wdt_feed_calls, "row loop fed from adapter");
 }
 
 /* --- dieTemperature ordering (C4) --------------------------------------------- */
@@ -374,9 +372,9 @@ int main(void) {
     RUN_TEST(test_erase_rejects_bad_requests);
     RUN_TEST(test_zero_rows_is_noop_true);
     RUN_TEST(test_write_row_iteration_ascending_addresses);
-    RUN_TEST(test_feed_between_rows_only);
-    RUN_TEST(test_feed_none_without_hook);
-    RUN_TEST(test_erase_feed_between_rows_only);
+    RUN_TEST(test_write_rows_never_feeds);
+    RUN_TEST(test_erase_rows_never_feeds);
+    RUN_TEST(test_wdt_feed_forwards_to_fault_seam);
     RUN_TEST(test_settemp_once_per_batch_before_first_write);
     RUN_TEST(test_erase_settemp_once_per_batch);
     RUN_TEST(test_error_at_lock);

@@ -19,7 +19,10 @@
  * whole row — callers never need to erase before writing. Per-row cost
  * on PSoC 5LP is ~10 ms typical / 20 ms max, so long multi-row runs are
  * watchdog-relevant: a full 128-row erase takes roughly 0.6–2 s and the
- * caller must feed the watchdog around it.
+ * caller must feed the watchdog around it. Adapters never feed the
+ * watchdog internally (ADR-0031 addendum): a direct multi-row call is
+ * unfed unless the caller feeds between rows — the core's one-row-per-
+ * call loops (nvm_wdt_feed below) are the sanctioned pattern.
  *
  * Durability contract (nvram §9, amendment A3 / ADR-0035): a
  * write_rows/erase_rows that returns true is durable with respect to

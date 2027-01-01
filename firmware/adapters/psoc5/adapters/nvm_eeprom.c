@@ -28,6 +28,7 @@
 
 #include "CyFlash.h"
 #include "CySpc.h"
+#include "fault.h"
 #include "nvm.h"
 
 /* Compile-time geometry lock (mapping §9.5.4): the port geometry and the
@@ -45,21 +46,15 @@ _Static_assert(CYDEV_EEPROM_ROW_SIZE == NVM_ROW_SIZE,
  * EEPROM arrays; the EEPROM block is a single array. */
 #define NVM_EE_ARRAY_ID CY_SPC_FIRST_EE_ARRAYID
 
-static nvm_eeprom_feed_fn s_feed;
-
-void nvm_eeprom_set_feed(nvm_eeprom_feed_fn feed) {
-    s_feed = feed;
-}
-
-/* ports/nvm.h watchdog feed (arlobot-thlj.2): nvmcore's default-ops
- * binding calls this between rows when the app composes with ops == NULL
- * (psoc_main.c does), so the core's commit/erase loops reload the WDT
- * through the same s_feed seam the adapter's own inter-row hook uses.
- * No-op while s_feed is unbound — same fail-closed default as the hook. */
+/* ports/nvm.h watchdog feed (arlobot-thlj.2, arlobot-kalu.1): nvmcore's
+ * default-ops binding calls this after each completed row when the app
+ * composes with ops == NULL (psoc_main.c does), so the core's commit/erase
+ * loops reload the WDT through the fault seam. The adapter itself never
+ * feeds: the owner of the row loop owns the feed (ADR-0031 addendum), and
+ * the core only ever requests one row per call, so no adapter-internal
+ * feeding is possible or needed. */
 void nvm_wdt_feed(void) {
-    if (s_feed != NULL) {
-        s_feed();
-    }
+    fault_wdt_feed();
 }
 
 /* Boot-table entry (mapping §9.5.3): CySetTemp() fills the global
@@ -171,10 +166,14 @@ static bool nvm_erase_one_row(uint16_t row) {
 /* (b) NO-RESET-MID-ROW HAZARD (datasheet p.3, safety §2 / ADR-0024): during
  * a row write (~10 ms typ / 20 ms max) no reset source may fire — XRES,
  * software reset, or the WDT; the DLVI must interrupt, never reset (owned
- * by the Q3 fault adapter, checklist C7). This adapter's obligation: keep
- * every WDT gap between rows ≤ 20 ms ≪ 200 ms by feeding only BETWEEN rows
- * (never inside a row busy-wait, C3), and stop at the first failed row so a
- * broken medium cannot stretch the loop. */
+ * by the Q3 fault adapter, checklist C7). This adapter's obligation (C3,
+ * arlobot-kalu.1 wording): keep every inter-row gap ≤ 20 ms ≪ 200 ms by
+ * construction — the adapter performs no feeding and no reset itself, and
+ * stops at the first failed row so a broken medium cannot stretch the
+ * loop. The watchdog feed belongs to the owner of the row loop: the core
+ * feeds after each completed row of its one-row-per-call loops (ADR-0031);
+ * a direct multi-row call outside the core is unfed and the caller's
+ * responsibility (ports/nvm.h contract). */
 bool nvm_write_rows(uint16_t off, const uint8_t *buf, uint16_t n_rows) {
     if (buf == NULL || !row_request_valid(off, n_rows)) {
         return false; /* C2: rejected with zero SPC calls */
@@ -192,9 +191,6 @@ bool nvm_write_rows(uint16_t off, const uint8_t *buf, uint16_t n_rows) {
                                buf + (uint32_t)i * NVM_ROW_SIZE)) {
             return false; /* C5: fail-stop, no partial success */
         }
-        if (s_feed != NULL && i + 1u < n_rows) {
-            s_feed(); /* between rows only (C3) */
-        }
     }
     return true; /* C6: every row's erase+program completed */
 }
@@ -210,9 +206,6 @@ bool nvm_erase_rows(uint16_t off, uint16_t n_rows) {
     for (uint16_t i = 0u; i < n_rows; i++) {
         if (!nvm_erase_one_row((uint16_t)(off / NVM_ROW_SIZE + i))) {
             return false; /* C5 */
-        }
-        if (s_feed != NULL && i + 1u < n_rows) {
-            s_feed(); /* between rows only (C3) */
         }
     }
     return true;
