@@ -11,7 +11,9 @@ deterministically instead of raced:
 * reader thread: STATUS → store + event, 500 ms loss flag with
   recovery, clean shutdown (including parked mid-poll);
 * command paths: FIFO serialization (window-1), ESTOP priority-slot
-  preemption, CMD_VEL latest-value drop-intermediate;
+  preemption, CMD_VEL latest-value drop-intermediate, and the
+  ``submit_priority`` hand-off (stop jumps the queue, waiter gets the
+  ACK, purge settles pending handles);
 * session boundaries: shutdown and link death purge the FIFO and both
   slots so queued commands never replay into a reconnected session,
   and shutdown reports an unstoppable reader;
@@ -34,7 +36,7 @@ from arlobot.console import (
 )
 from arlobot.console.session import CMD_VEL_ACK_TIMEOUT_LIMIT
 from arlobot.gen import codec
-from arlobot.link import LinkLost, ReadTimeout, VersionMismatchError
+from arlobot.link import AckTimeoutError, LinkLost, ReadTimeout, VersionMismatchError
 from bridge_fakes import (
     FakeClock,
     FakeTransport,
@@ -356,6 +358,156 @@ class TestCommandPaths:
         gate.release.set()
         wait_until(lambda: session.store.last_pong_rtt_s is not None, what="PONG RTT")
         assert session.store.last_pong_rtt_s == pytest.approx(0.025)
+
+
+class TestPrioritySubmit:
+    """Priority hand-off (bead arlobot-pfzn): a UI thread hands a stop to
+    the reader through ``submit_priority`` instead of touching the
+    single-threaded client itself; the reader runs it ahead of queued
+    work and the waiter gets the ACK — or a bounded failure."""
+
+    def test_priority_stop_runs_first_when_reader_resumes(self) -> None:
+        """Quit-during-poll: park the reader mid-command, hand off the
+        stop while a FIFO command waits behind it; on resume the stop
+        executes first and its ACK completes."""
+        clock = FakeClock()
+        gate = GateTransport(int(codec.MsgId.ESTOP_CLEAR))
+        session, recorder = make_session(gate, clock)
+        session.connect()
+        session.submit(int(codec.MsgId.ESTOP_CLEAR))  # A: reader parks here
+        session.submit(int(codec.MsgId.CFG_SAVE))  # B: queued behind
+        assert gate.entered.wait(2.0)
+        handle = session.submit_priority(int(codec.MsgId.SET_MODE))  # the stop
+        gate.release.set()
+        assert handle.wait(5.0).ok
+        # The stop executed through the normal path: COMMAND_RESULT too.
+        recorder.wait_count(ConsoleEventKind.COMMAND_RESULT, 3)
+        sent = [mid for mid, _seq in sent_msgs(gate)]
+        assert (
+            sent.index(int(codec.MsgId.ESTOP_CLEAR))
+            < sent.index(int(codec.MsgId.SET_MODE))
+            < sent.index(int(codec.MsgId.CFG_SAVE))
+        )
+        results = [e.payload for e in recorder.of(ConsoleEventKind.COMMAND_RESULT)]
+        assert [r.msg_id for r in results] == [
+            int(codec.MsgId.ESTOP_CLEAR),
+            int(codec.MsgId.SET_MODE),
+            int(codec.MsgId.CFG_SAVE),
+        ]
+        session.shutdown()
+
+    def test_priority_jumps_ahead_of_queued_ordinary_work(self) -> None:
+        """A priority item submitted while ordinary commands are queued
+        (FIFO *and* the CMD_VEL slot) executes before all of them."""
+        clock = FakeClock()
+        gate = GateTransport(int(codec.MsgId.ESTOP_CLEAR))
+        session, _recorder = make_session(gate, clock)
+        session.connect()
+        session.submit(int(codec.MsgId.ESTOP_CLEAR))  # park the reader
+        assert gate.entered.wait(2.0)
+        session.submit(int(codec.MsgId.CFG_SAVE))
+        session.send_cmd_vel(0.5, 0.0)
+        session.submit(int(codec.MsgId.ODOM_CLEAR))
+        handle = session.submit_priority(int(codec.MsgId.SET_MODE))
+        gate.release.set()
+        assert handle.wait(5.0).ok
+        # Let the drained tail land too (5 results: park + stop + the
+        # three items the stop jumped) before comparing wire order.
+        _recorder.wait_count(ConsoleEventKind.COMMAND_RESULT, 5)
+        sent = [mid for mid, _seq in sent_msgs(gate)]
+        stop_at = sent.index(int(codec.MsgId.SET_MODE))
+        for msg_id in (codec.MsgId.CMD_VEL, codec.MsgId.CFG_SAVE, codec.MsgId.ODOM_CLEAR):
+            assert stop_at < sent.index(int(msg_id))
+        session.shutdown()
+
+    def test_priority_cmd_vel_uses_the_full_ack_budget(self) -> None:
+        """A priority CMD_VEL is a one-shot stop, not teleop state: it
+        gets the frozen retry budget, and a timeout surfaces to the
+        waiter (with the link's own message) without declaring link
+        death — the next stop still gets its own budget."""
+
+        class NoCmdVelAckTransport(FakeTransport):
+            def respond(self, frame: codec.Frame) -> None:
+                if frame.msg_id == int(codec.MsgId.CMD_VEL):
+                    return
+                super().respond(frame)
+
+        clock = FakeClock()
+        transport = NoCmdVelAckTransport()
+        session, recorder = make_session(transport, clock)
+        session.connect()
+        handle = session.submit_priority(
+            int(codec.MsgId.CMD_VEL),
+            codec.cmd_vel_encode(codec.CmdVelFields(v_m_s=0.0, w_rad_s=0.0)),
+        )
+        with pytest.raises(AckTimeoutError, match="no ACK after 3 retries"):
+            handle.wait(5.0)
+        assert session.connected
+        assert recorder.count(ConsoleEventKind.DISCONNECTED) == 0
+        follow_up = session.submit_priority(int(codec.MsgId.SET_MODE))
+        assert follow_up.wait(5.0).ok
+        session.shutdown()
+
+    def test_priority_requires_connection(self) -> None:
+        session, _recorder = make_session(FakeTransport(), FakeClock())
+        with pytest.raises(
+            ConsoleNotConnectedError, match="^ConsoleSession is not connected$"
+        ):
+            session.submit_priority(int(codec.MsgId.SET_MODE))
+
+    def test_shutdown_purges_a_pending_priority_item(self) -> None:
+        """Priority items are purged by shutdown like ordinary ones: a
+        handle still queued when shutdown runs settles with an error
+        instead of hanging its waiter."""
+        clock = FakeClock()
+        gate = GateTransport(int(codec.MsgId.ESTOP_CLEAR))
+        session = ConsoleSession(
+            lambda: gate, clock=clock, poll_timeout=0.0, join_timeout=0.05
+        )
+        session.connect()
+        session.submit(int(codec.MsgId.ESTOP_CLEAR))  # parks the reader
+        assert gate.entered.wait(2.0)
+        handle = session.submit_priority(int(codec.MsgId.SET_MODE))
+        assert session.shutdown() is False  # reader parked past join_timeout
+        with pytest.raises(ConsoleNotConnectedError, match="purged"):
+            handle.wait(5.0)
+        gate.release.set()
+        session.shutdown()  # idempotent once the parked reader exits
+
+    def test_link_death_settles_the_in_flight_priority_item(self) -> None:
+        """A priority command whose own ACK wait hits link death is
+        settled with the link's error (and the session dies), so a quit
+        racing a dead link fails fast, not at its await budget."""
+        clock = FakeClock()
+        gate = GateTransport(int(codec.MsgId.SET_MODE))
+        session, recorder = make_session(gate, clock)
+        session.connect()
+        handle = session.submit_priority(int(codec.MsgId.SET_MODE))
+        assert gate.entered.wait(2.0)  # reader is mid-stop, awaiting the ACK
+        gate.script.append(LinkLost("cable out"))  # the parked read dies
+        gate.release.set()
+        recorder.wait_count(ConsoleEventKind.DISCONNECTED, 1)
+        with pytest.raises(LinkLost, match="cable out"):
+            handle.wait(5.0)
+        session.shutdown()
+
+    def test_link_death_purges_a_queued_priority_item(self) -> None:
+        """A priority item still *queued* when the link dies is settled
+        by the purge (like shutdown), so its waiter learns the command
+        died rather than waiting out its own budget."""
+        clock = FakeClock()
+        gate = GateTransport(int(codec.MsgId.ESTOP_CLEAR))
+        session, recorder = make_session(gate, clock)
+        session.connect()
+        session.submit(int(codec.MsgId.ESTOP_CLEAR))  # parks the reader
+        assert gate.entered.wait(2.0)
+        handle = session.submit_priority(int(codec.MsgId.SET_MODE))  # queued
+        gate.script.append(LinkLost("cable out"))  # the parked read dies
+        gate.release.set()
+        recorder.wait_count(ConsoleEventKind.DISCONNECTED, 1)
+        with pytest.raises(ConsoleNotConnectedError, match="purged"):
+            handle.wait(5.0)
+        session.shutdown()
 
 
 class TestCmdVelAckTimeout:

@@ -333,6 +333,91 @@ def test_app_exit_shuts_down_session():
     asyncio.run(_app_exit_shuts_down_session())
 
 
+async def _quit_stops_motion_through_the_session_reader(capsys):
+    """The quit stop pair rides the session's priority path (bead
+    arlobot-pfzn): the reader thread — never the UI thread — puts the
+    zero/IDLE pair on the wire, it serializes behind the command the
+    reader is already executing, and both ACKs land before shutdown()."""
+    import threading
+
+    class SlowAckGateTransport(QuietTransport):
+        """QuietTransport that parks the read after a gated write for a
+        short real-time delay: the reader stays provably busy while the
+        quit path hands off the stop pair."""
+
+        def __init__(self, gate_msg_id: int) -> None:
+            super().__init__()
+            self.gate_msg_id = gate_msg_id
+            self.gate_armed = False
+            self.entered = threading.Event()
+
+        def write(self, data: bytes) -> None:
+            super().write(data)
+            try:
+                frame = codec.frame_decode(data)
+            except codec.CodecError:
+                return
+            if frame.msg_id == self.gate_msg_id:
+                self.gate_armed = True
+
+        def read(self, timeout: float) -> bytes:
+            if self.gate_armed:
+                self.gate_armed = False
+                self.entered.set()
+                time.sleep(0.15)  # slow ACK: the reader stays mid-command
+            return super().read(timeout)
+
+    clock = FakeClock()
+    transports: list[SlowAckGateTransport] = []
+
+    def factory() -> SlowAckGateTransport:
+        t = SlowAckGateTransport(int(codec.MsgId.ODOM_CLEAR))
+        transports.append(t)
+        return t
+
+    session = ConsoleSession(factory, clock=clock, poll_timeout=POLL_TIMEOUT_S)
+    app = ConsoleApp(session, endpoint="sim.test:9000", clock=clock)
+    async with app.run_test() as pilot:
+        await wait_for(lambda: session.connected, "connect")
+        app.armed = True
+        await pilot.press("escape")  # blur the REPL input: hotkeys are app-level
+        await pilot.press("d")
+        await wait_for(lambda: app.drive_active, "DRIVE on")
+        transports[0].script.append(status_frame(mode=int(codec.Mode.PID)))
+        await wait_for(lambda: app._drive_pid_seen, "PID confirmed")
+        # Busy the reader: it parks inside this FIFO command's ACK wait,
+        # so the quit stops queue for the reader instead of racing it.
+        session.submit(int(codec.MsgId.ODOM_CLEAR))
+        assert transports[0].entered.wait(10.0), "reader never parked"
+        await pilot.press("q")
+    # Textual runs the app's unmount during run_test teardown: the quit
+    # stop pair must have reached the wire there, before shutdown() and
+    # the transport close.
+    await wait_for(lambda: not session.connected, "quit shutdown")
+    transport = transports[0]
+    assert transport.closed
+    # Wire truth: the full stop pair reached the link, in DRIVE-exit
+    # order, after the command the reader was already executing. The
+    # IDLE write is identified by its body — drive-on sent SET_MODE(PID)
+    # under the same msg id earlier.
+    odom_at = first_written_index(transport, int(codec.MsgId.ODOM_CLEAR))
+    zero_at = first_written_index(transport, int(codec.MsgId.CMD_VEL))
+    idle_at = next(
+        i
+        for i, raw in enumerate(transport.written)
+        if codec.frame_decode(raw).msg_id == int(codec.MsgId.SET_MODE)
+        and codec.set_mode_decode(codec.frame_decode(raw).body).mode
+        == int(codec.Mode.IDLE)
+    )
+    assert odom_at < zero_at < idle_at
+    # Both stops were ACKed before shutdown(): no failure lines on stderr.
+    assert "DRIVE stop on quit" not in capsys.readouterr().err
+
+
+def test_quit_stops_motion_through_the_session_reader(capsys):
+    asyncio.run(_quit_stops_motion_through_the_session_reader(capsys))
+
+
 @pytest.mark.parametrize("event_type", ["command_result", "link_failed"])
 def test_late_events_during_screen_teardown(event_type):
     async def run():

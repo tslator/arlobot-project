@@ -13,7 +13,10 @@ and presents the three things a console UI needs:
   single priority slot checked *before* the FIFO every iteration, so it
   preemns queued work; ``CMD_VEL`` uses a single latest-value slot
   overwritten in place — teleop is state, not a stream of events, so
-  intermediates are dropped rather than replayed;
+  intermediates are dropped rather than replayed; ``submit_priority``
+  adds a bounded ACKed-command path drained ahead of the FIFO, so a
+  caller (the TUI quit stop pair) can hand a command to the reader and
+  await its ACK without touching the client from its own thread;
 * **a ConsoleEvent stream** via callbacks (see
   :mod:`arlobot.console.events`): connected / disconnected / link-lost /
   status-updated / command-result.
@@ -23,7 +26,9 @@ testability rule); tests drive a fake clock and the fake transport's
 scripted-peer replies with no sleeps. ``connect()`` runs the HELLO
 gate before the reader starts; ``shutdown()`` sets the stop event,
 purges every pending session-bound command (FIFO, priority slot,
-CMD_VEL slot), joins the thread, and closes the transport cleanly
+priority queue, CMD_VEL slot — a pending ``submit_priority`` handle
+settles with an error like any other queued work), joins the thread,
+and closes the transport cleanly
 even if the reader is parked inside a ``poll`` (the poll timeout
 bounds the wait, and the reader's teardown closes the transport on
 every exit path). The same purge runs at link-death detection, so a
@@ -36,6 +41,7 @@ from __future__ import annotations
 import queue
 import threading
 import time
+from collections import deque
 from collections.abc import Callable
 from dataclasses import dataclass
 
@@ -77,6 +83,50 @@ class _Command:
     msg_id: int
     body: bytes
     is_ping: bool = False
+    ack: "PriorityAck | None" = None
+
+
+class PriorityAck:
+    """Awaitable outcome of one :meth:`ConsoleSession.submit_priority` command.
+
+    The reader thread settles the handle through the normal ``_execute``
+    path — success publishes the ordinary COMMAND_RESULT *and* resolves
+    the handle; an ACK timeout settles the handle with the link's own
+    exception without declaring link death (the submitter decides what a
+    missed stop means); a genuine link fault or a purge settles it with
+    that error. :meth:`wait` bounds the caller's wall-clock wait so a
+    dead link can never hang a quit path.
+    """
+
+    def __init__(self) -> None:
+        self._done = threading.Event()
+        self._result: CommandResult | None = None
+        self._error: BaseException | None = None
+
+    def wait(self, timeout: float) -> CommandResult:
+        """Block until the reader reports the outcome (wall-clock bound).
+
+        Returns the :class:`~arlobot.link.CommandResult` (a NACK is a
+        result, not an exception, mirroring ``LinkClient.command``).
+        Raises whatever the link raised, a
+        :class:`ConsoleNotConnectedError` when the command was purged
+        before it could run, or :class:`AckTimeoutError` when ``timeout``
+        elapsed first — the command may still land after that.
+        """
+        if not self._done.wait(timeout):
+            raise AckTimeoutError(f"no ACK within {timeout:.3f}s")
+        if self._error is not None:
+            raise self._error
+        assert self._result is not None
+        return self._result
+
+    def _set_result(self, result: CommandResult) -> None:
+        self._result = result
+        self._done.set()
+
+    def _set_error(self, error: BaseException) -> None:
+        self._error = error
+        self._done.set()
 
 
 class ConsoleSession:
@@ -112,6 +162,9 @@ class ConsoleSession:
         self._fifo: queue.Queue[_Command] = queue.Queue()
         self._slot_lock = threading.Lock()
         self._priority: _Command | None = None  # ESTOP: one slot, latest wins
+        # submit_priority queue: drained FIFO, ahead of the CMD_VEL slot
+        # and the ordinary FIFO, so a handed-off stop preempts queued work.
+        self._priority_q: deque[_Command] = deque()
         self._cmd_vel: _Command | None = None  # teleop: latest value only
         self._cmd_vel_drops = 0  # intermediates overwritten before send
         self._cmd_vel_ack_timeouts = 0  # consecutive CMD_VEL sends with no ACK
@@ -179,6 +232,28 @@ class ConsoleSession:
         self._require_client()
         self._fifo.put(_Command(int(msg_id), bytes(body)))
 
+    def submit_priority(self, msg_id: int, body: bytes = b"") -> PriorityAck:
+        """Queue an ACKed command ahead of the ordinary FIFO and await-ably
+        execute it on the reader thread; returns the ACK handle.
+
+        This is the thread-safe way for a UI thread to hand a command to
+        the link without touching the (single-threaded) ``LinkClient``
+        itself: the reader runs it through the normal ``_execute`` path
+        with the frozen ACK budget, and the returned
+        :class:`PriorityAck` resolves with the result (or the link's
+        error). Drain order: ESTOP slot → priority queue → CMD_VEL slot
+        → FIFO, so a stop pair submitted here preempts queued work but
+        never outranks an ESTOP. Like every pending command, an item
+        still queued when ``shutdown()`` or a link death purges the
+        session settles its handle with an error rather than hanging
+        the waiter.
+        """
+        self._require_client()
+        ack = PriorityAck()
+        with self._slot_lock:
+            self._priority_q.append(_Command(int(msg_id), bytes(body), ack=ack))
+        return ack
+
     def send_estop(self) -> None:
         """Put ESTOP in the priority slot (checked before the FIFO).
 
@@ -227,7 +302,10 @@ class ConsoleSession:
         the closed transport bounds whatever the parked reader does
         when it finally wakes. Pending commands are purged *before*
         the join so even an unstoppable reader cannot execute them
-        after this call.
+        after this call: the FIFO, both slots, and the priority queue
+        (a submit_priority handle still queued settles with an error),
+        so a caller that wants its priority commands delivered must
+        await its handles *before* calling this.
         """
         self._stop.set()
         self._purge_pending()
@@ -283,9 +361,11 @@ class ConsoleSession:
             self._close_transport()
 
     def _take_command(self) -> _Command | None:
-        """Priority slot → CMD_VEL slot → FIFO (never more than one)."""
+        """Priority slot → priority queue → CMD_VEL slot → FIFO (never more than one)."""
         with self._slot_lock:
             command, self._priority = self._priority, None
+            if command is None and self._priority_q:
+                command = self._priority_q.popleft()
             if command is None:
                 command, self._cmd_vel = self._cmd_vel, None
         if command is not None:
@@ -309,7 +389,7 @@ class ConsoleSession:
                     command.msg_id, codec.ping_encode(codec.PingFields(t_ms=t_ms))
                 )
                 return True
-            if command.msg_id == int(codec.MsgId.CMD_VEL):
+            if command.ack is None and command.msg_id == int(codec.MsgId.CMD_VEL):
                 # Teleop is state, not a stream: a slow ACK must never
                 # burn the full retry budget here, because a held key
                 # refills the slot faster than a stalled link drains it
@@ -318,6 +398,10 @@ class ConsoleSession:
                 # timeout is just another drop, and only sustained
                 # silence — CMD_VEL_ACK_TIMEOUT_LIMIT in a row — is a
                 # fault. The MCU's own CMD_VEL timeout covers the robot.
+                # A *priority* CMD_VEL (a quit-path stop) is a one-shot
+                # event, not teleop state: it takes the full-budget
+                # branch below so its ACK contract matches the other
+                # stop command's.
                 try:
                     result = client.command(command.msg_id, command.body, retries=0)
                 except AckTimeoutError:
@@ -333,11 +417,26 @@ class ConsoleSession:
                     return True
             else:
                 result = client.command(command.msg_id, command.body)
+        except AckTimeoutError as exc:
+            if command.ack is not None:
+                # A priority stop that earns no ACK is reported to its
+                # waiter, not declared link death: the quit path hands
+                # off the zero/IDLE pair one at a time and each command
+                # gets its own frozen budget, exactly as when the UI
+                # thread called ``client.command`` directly.
+                command.ack._set_error(exc)
+                return True
+            self._die(f"link fault during command 0x{command.msg_id:02x}: {exc}")
+            return False
         except (LinkLost, LinkFaultError, TransportError) as exc:
+            if command.ack is not None:
+                command.ack._set_error(exc)
             self._die(f"link fault during command 0x{command.msg_id:02x}: {exc}")
             return False
         self._cmd_vel_ack_timeouts = 0
         self.events.publish(ConsoleEvent(ConsoleEventKind.COMMAND_RESULT, result))
+        if command.ack is not None:
+            command.ack._set_result(result)
         return True
 
     def _ingest(self, frame: Frame, now: float) -> None:
@@ -372,9 +471,11 @@ class ConsoleSession:
         """Discard every pending session-bound command so nothing queued
         in this session can execute after a reconnect (bead
         arlobot-47w9.1): drain the FIFO, clear the ESTOP priority and
-        CMD_VEL latest-value slots, and reset the per-session counters
-        that a stale command could corrupt (the CMD_VEL ACK streak and
-        the in-flight PING stamp). ``cmd_vel_drops`` is deliberately
+        CMD_VEL latest-value slots, settle every queued priority handle
+        with an error (its waiter must learn the command died, not wait
+        out its own budget), and reset the per-session counters that a
+        stale command could corrupt (the CMD_VEL ACK streak and the
+        in-flight PING stamp). ``cmd_vel_drops`` is deliberately
         *not* reset: it is a cumulative diagnostic for the TUI, not
         pending state."""
         while True:
@@ -385,6 +486,15 @@ class ConsoleSession:
         with self._slot_lock:
             self._priority = None
             self._cmd_vel = None
+            purged = list(self._priority_q)
+            self._priority_q.clear()
+        for command in purged:
+            if command.ack is not None:
+                command.ack._set_error(
+                    ConsoleNotConnectedError(
+                        "priority command purged before it could run"
+                    )
+                )
         self._cmd_vel_ack_timeouts = 0
         self._ping_sent_at = None
 
