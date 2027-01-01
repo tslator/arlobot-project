@@ -1,7 +1,7 @@
 # Generate via the tools container from the repository root: make docs
 # (wraps ./tools/make.sh docs -> tools/run.sh doxygen docs/Doxyfile;
 # ADR-0027/0028 — no host doxygen/dot needed). Output: build/doxygen.
-PROJECT_NAME          = ArloBot
+PROJECT_NAME          = Arlobot
 OUTPUT_DIRECTORY      = build/doxygen
 INPUT                 = firmware
 FILE_PATTERNS         = *.c *.h

@@ -865,7 +865,7 @@ def build_parser() -> argparse.ArgumentParser:
     """Standalone parser mirroring the ``arlo`` connection flags."""
     parser = argparse.ArgumentParser(
         prog="arlo-tui",
-        description="ArloBot operator console (Textual skeleton)",
+        description="Arlobot operator console (Textual skeleton)",
     )
     conn = parser.add_argument_group("connection")
     conn.add_argument("--tcp", metavar="HOST:PORT", help="connect to HOST:PORT")

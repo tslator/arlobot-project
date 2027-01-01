@@ -283,7 +283,7 @@ class TestResolveById:
         device.write_bytes(b"")
         by_id = tmp_path / "by-id"
         by_id.mkdir()
-        link = by_id / "usb-ArloBot_CDC_0001-if00"
+        link = by_id / "usb-Arlobot_CDC_0001-if00"
         link.symlink_to(device)
         monkeypatch.setattr(T, "BY_ID_DIR", str(by_id))
         assert T.resolve_by_id_path(str(device)) == str(link)

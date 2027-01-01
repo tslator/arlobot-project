@@ -10,7 +10,7 @@ build-backend = "hatchling.build"
 [project]
 name = "arlobot"
 version = "0.0.0"
-description = "ArloBot Core host-side package (bridge, calibration, link, CLI)"
+description = "Arlobot Core host-side package (bridge, calibration, link, CLI)"
 requires-python = ">=3.10"
 # First runtime dependency, added when H0 landed (ADR-0026 decision 1):
 # pyserial for the CDC serial transport. Pure Python, zero transitive

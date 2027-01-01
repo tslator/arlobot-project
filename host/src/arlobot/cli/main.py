@@ -72,7 +72,7 @@ def build_parser() -> argparse.ArgumentParser:
         help="connect to 127.0.0.1:N (sim loopback shorthand)",
     )
 
-    parser = _Parser(prog="arlo", description="ArloBot operator console (v1)")
+    parser = _Parser(prog="arlo", description="Arlobot operator console (v1)")
     sub = parser.add_subparsers(dest="verb", required=True)
 
     sub.add_parser("hello", parents=[common], help="HELLO handshake; print board id")

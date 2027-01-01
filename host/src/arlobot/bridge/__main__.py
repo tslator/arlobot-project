@@ -55,7 +55,7 @@ def _split_host_port(spec: str) -> tuple[str, int]:
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         prog="arlo-bridge",
-        description="ArloBot link bridge: owns the port (flock), relays "
+        description="Arlobot link bridge: owns the port (flock), relays "
         "raw COBS frames to console clients, and enforces the link-loss "
         "fail-safe.",
     )

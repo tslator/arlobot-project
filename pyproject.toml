@@ -1,4 +1,4 @@
-# Root dev-tool environment for the ArloBot Core repo (bead workspace-6zf.1.1).
+# Root dev-tool environment for the Arlobot Core repo (bead workspace-6zf.1.1).
 #
 # This is NOT a distributable package. The `arlobot` distribution lives in
 # host/pyproject.toml (repo-plan-v0 §5); protocol/codegen has its own project.
@@ -10,7 +10,7 @@
 [project]
 name = "arlobot-dev-tools"
 version = "0.0.0"
-description = "Pinned dev toolchain for ArloBot Core (sandbox has no apt/gcc/cmake)"
+description = "Pinned dev toolchain for Arlobot Core (sandbox has no apt/gcc/cmake)"
 requires-python = ">=3.11"
 dependencies = []
 

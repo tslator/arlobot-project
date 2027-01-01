@@ -307,7 +307,7 @@ def connect_or_exit(
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         prog="arlo-bridge-node",
-        description="ArloBot ROS 2 bridge node: owns the link via the "
+        description="Arlobot ROS 2 bridge node: owns the link via the "
         "supervisor core and serves the frozen §7.1 topic contract.",
     )
     target = parser.add_mutually_exclusive_group(required=True)
