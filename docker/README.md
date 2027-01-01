@@ -36,6 +36,10 @@ preserving the "relay never leaves the host" rule.
 
 ## B3 acceptance smoke (compose smoke)
 
+Primary path: the daemon-host ROS acceptance gate runs this leg together with
+the T1–T10 contract tests and writes a per-run report (see "ROS acceptance
+gate" below). To run the smoke on its own:
+
 ```bash
 docker compose -f docker/compose.dev.yaml run --rm smoke
 ```
@@ -185,9 +189,43 @@ the compose file sets no domain id, so the stack runs on Humble's default
 `0`. This is documented guidance only; domain-id pinning for out-of-compose
 runs is not built into the compose file.
 
+## ROS acceptance gate (`./tools/make.sh test-ros`)
+
+`tools/ros_acceptance.sh` is the reproducible, designated **daemon-host** gate
+for the two ROS acceptance legs the hosted tools-container gate cannot run
+(inventory gap G4, bead [arlobot-ourl.4]):
+
+- **Leg A** — the live T1–T10 contract cases below, inside `arlobot-bridge:dev`
+  with a fresh pip install of the working-tree host dist (the copy baked into
+  the image is stale).
+- **Leg B** — the B3 compose deployment smoke above.
+
+```bash
+./tools/make.sh bridge        # prerequisite: the ros:humble image
+./tools/make.sh test-ros      # prereq checks + both legs + report
+```
+
+Exit codes match the acceptance axis (inventory §9): `0` PASS (every case
+executed and passed), `1` FAIL, `3` INCOMPLETE (missing prerequisite, a leg
+that did not run, or any required case skipped — never a false pass). Each run
+writes a timestamped Markdown report (verdict, executed/failed/skipped case
+lists, environment block, diagnostics) plus raw per-leg logs under
+`reports/ros-acceptance/` (generated evidence, not committed; the durable
+record lives in the acceptance inventory). One automatic retry of a failed leg
+covers the known T1 DDS-discovery flake (bead [arlobot-13ip]); the report
+notes it. Knobs: `ARLBOT_ROS_IMAGE`, `ARLBOT_ROS_HOST_REPO` (set when the
+daemon runs outside this checkout's mount namespace), `ARLBOT_ROS_REPORT_DIR`.
+
+This gate is **not** part of the hosted CI subset (`.github/workflows/ci.yml`):
+it needs a reachable Docker/Podman daemon and the bridge image, so it runs on
+an explicitly designated daemon host, triggered manually or by a self-hosted
+runner.
+
 ## Live bridge contract tests (T1–T10) in-image
 
-The B2 live tests (bead [arlobot-47e]) run in the same image. The tests
+The B2 live tests (bead [arlobot-47e]) run in the same image; the gate above
+is the primary path. The manual recipe below is the fallback (e.g. for
+debugging a single case). The tests
 expect the sim at `<repo>/build/arlobot_sim`, so point that path at the
 image's build tree before running. Two environment notes: `-U` is needed
 because Humble's apt `python3-pytest` (6.2.x) predates APIs the suite's
@@ -195,24 +233,27 @@ because Humble's apt `python3-pytest` (6.2.x) predates APIs the suite's
 Humble's `launch_testing` pytest entry points are incompatible with modern
 pytest (they abort collection with a `PluginValidationError`); the suite's
 `--random-order` addopt then has to be enabled explicitly with
-`-p random_order`:
+`-p random_order`. Bind-mount the **current** checkout and install its host
+dist fresh — the `arlobot` copy baked into the image is stale:
 
 ```bash
-docker run --rm arlobot-bridge:dev bash -lc '
+docker run --rm --pids-limit -1 -v "$PWD":/opt/arlobot/repo arlobot-bridge:dev bash -lc '
   mkdir -p /opt/arlobot/repo/build
   ln -sf /opt/arlobot/firmware-build/arlobot_sim /opt/arlobot/repo/build/arlobot_sim
   . $ARLBOT_SETUP
-  python3 -m pip --no-cache-dir install -U pytest pytest-random-order
+  python3 -m pip --no-cache-dir -q install -U pytest pytest-random-order ./repo/host
   export PYTEST_DISABLE_PLUGIN_AUTOLOAD=1
-  pytest /opt/arlobot/repo/host/tests/test_bridge_ros_docker.py -p random_order'
+  python3 -m pytest repo/host/tests/test_bridge_ros_docker.py -p random_order'
 ```
 
 ## CI
 
 `tools/ci.sh` step 8 builds the image when a Docker daemon is reachable and
 prints an explicit `SKIPPED: docker` otherwise (the pilot sandbox has the
-CLI only, D11). The compose smoke is the manual/daemon-host acceptance run
-above; it is not a `ci.sh` step.
+CLI only, D11). The hosted gate does **not** execute the ROS legs: those run
+on a designated daemon host via `./tools/make.sh test-ros` (see the ROS
+acceptance gate above), with results under `reports/ros-acceptance/` and the
+durable record in the acceptance inventory.
 
 ## Pinned references and how to update them
 

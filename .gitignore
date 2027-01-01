@@ -44,3 +44,6 @@ ros/**/log/
 
 # Test artifacts
 cal-capture*
+# Generated gate evidence (ros-acceptance reports etc.); durable record
+# lives inline in docs/architecture/arlo-acceptance-inventory.md
+reports/

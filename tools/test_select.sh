@@ -219,7 +219,7 @@ case "$cmd" in
       acc_incomplete=1
     else
       printf '%s\n' "$env_out" | grep '::' || true
-      echo "acceptance: NOT VERIFIED — ROS 2 Humble container: host/tests/test_bridge_ros_docker.py (B2, §7.1 T1-T10) and docker/smoke_compose.py (B3): run the ros:humble recipe in docker/README.md"
+      echo "acceptance: NOT VERIFIED — ROS 2 Humble container: host/tests/test_bridge_ros_docker.py (B2, §7.1 T1-T10) and docker/smoke_compose.py (B3): run './tools/make.sh test-ros' on a designated daemon host (tools/ros_acceptance.sh)"
       echo "acceptance: NOT VERIFIED — PSoC Creator build (F3) and on-target hardware reports (F4, §8.1/§8.2): physical CY8CKIT-062S2-43012 required (inventory §7)"
       echo "acceptance: NOT VERIFIED — USB-UART bridge soak (H0, protocol §10.1): physical adapter required"
     fi

@@ -5,7 +5,7 @@
 #
 # NOTE: recipe lines below must be indented with TABs, not spaces.
 
-.PHONY: ci container-ci build test test-ctest test-pytest test-unit test-integration test-system test-area test-acceptance test-changed quick test-times coverage valgrind plt-scan sanitize tsan codegen sim sim-smoke tui cal validate hw format docs build-clean toolchain-manifest image bridge shell help
+.PHONY: ci container-ci build test test-ctest test-pytest test-unit test-integration test-system test-area test-acceptance test-ros test-changed quick test-times coverage valgrind plt-scan sanitize tsan codegen sim sim-smoke tui cal validate hw format docs build-clean toolchain-manifest image bridge shell help
 .DEFAULT_GOAL := ci
 
 # `make hw <platform> <device>` (bead arlobot-vi1x): the goals after `hw`
@@ -70,6 +70,12 @@ test-area:
 ## incomplete run, never a false pass — see docs/architecture/arlo-acceptance-inventory.md §9)
 test-acceptance:
 	./tools/make.sh test-acceptance
+
+## test-ros: daemon-host ROS acceptance gate (live T1-T10 in the bridge image +
+## compose smoke; needs a reachable docker daemon and `make bridge`; exit 0 pass
+## / 1 fail / 3 incomplete — report under reports/ros-acceptance/, see docker/README.md)
+test-ros:
+	./tools/make.sh test-ros
 
 ## test-changed: build + tests mapped from the git diff (tracked edits vs HEAD
 ## + untracked files) via the selector table in tools/test_select.sh; unmapped

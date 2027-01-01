@@ -29,6 +29,12 @@
 #                       runners (ctest -L acceptance, pytest -m acceptance,
 #                       cal + sim-smoke legs; exit 3 = incomplete, never a
 #                       false pass — see docs/architecture/arlo-acceptance-inventory.md §9)
+#   test-ros            daemon-host ROS acceptance gate (bead arlobot-ourl.4):
+#                       runs tools/ros_acceptance.sh on the HOST (not in the
+#                       tools container) — live T1–T10 in the bridge image +
+#                       the compose smoke. Needs a reachable docker daemon and
+#                       `bridge` built; exit 0 pass / 1 fail / 3 incomplete.
+#                       Distinct from the hosted CI subset; see docker/README.md.
 #   test-changed        build + tests mapped from the git diff (tracked edits
 #                       vs HEAD + untracked files) via the selector table in
 #                       tools/test_select.sh; unmapped paths fall back to the
@@ -94,7 +100,7 @@ if [ -z "$cli" ]; then
 fi
 
 usage() {
-  printf 'usage: tools/make.sh [ci|build|test|test-ctest|test-pytest|test-unit|test-integration|test-system|test-area <AREA>|test-acceptance|test-changed|quick|test-times|coverage|valgrind|plt-scan|sanitize|tsan|codegen|sim|sim-smoke|cal|validate|hw <platform> <device>|format|docs|build-clean|toolchain-manifest|image|bridge|shell|tui]\n'
+  printf 'usage: tools/make.sh [ci|build|test|test-ctest|test-pytest|test-unit|test-integration|test-system|test-area <AREA>|test-acceptance|test-ros|test-changed|quick|test-times|coverage|valgrind|plt-scan|sanitize|tsan|codegen|sim|sim-smoke|cal|validate|hw <platform> <device>|format|docs|build-clean|toolchain-manifest|image|bridge|shell|tui]\n'
   printf 'All gate commands run inside the tools container via tools/run.sh.\n'
   printf 'ci takes no step arguments (it runs every step). For a step subset, including the\n'
   printf 'docker and beads-lint steps which have no alias here:\n'
@@ -198,6 +204,10 @@ case "$cmd" in
   test-system)         select system ;;
   test-area)           select area "$@" ;;
   test-acceptance)     select acceptance ;;
+  test-ros)
+    # Host-side gate (bead arlobot-ourl.4): needs the docker daemon, which the
+    # tools container does not get; the script talks to the daemon directly.
+    exec sh tools/ros_acceptance.sh "$@" ;;
   test-changed)        select changed ;;
   quick)               select quick ;;
   test-times)          select times ;;
