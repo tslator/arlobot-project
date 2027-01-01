@@ -44,7 +44,8 @@
 #                         value is always passed as exactly ONE argument.
 #   ARLOBOT_DEVICE         (default unset) passes --device <path>:<path> so a
 #                         bench device node (e.g. /dev/ttyACM1) reaches the
-#                         container for `make hw` runs (bead arlobot-vi1x).
+#                         container for `make bench psoc5` runs (bead
+#                         arlobot-vi1x).
 #
 # ARLOBOT_BUILD_DIR, ARLOBOT_TOOL_PREFERENCE, ARLOBOT_BUILD_JOBS,
 # ARLOBOT_TEST_JOBS, and ARLOBOT_PYTEST_JOBS (tools/ci.sh switches) are
@@ -147,7 +148,7 @@ fi
 
 # ARLOBOT_DEVICE (bead arlobot-vi1x): pass one host device node (e.g.
 # /dev/ttyACM1) into the container for hardware-in-the-loop bench runs
-# (`make hw psoc5 <device>`). Unset default → no --device flag: every
+# (`make bench psoc5 <device>`). Unset default → no --device flag: every
 # other run, CI included, is byte-identical. The host node must already
 # be readable/writable by the invoking user (rootless podman maps
 # container root back to it), so grant access host-side first (udev rule

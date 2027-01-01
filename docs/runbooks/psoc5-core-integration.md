@@ -610,20 +610,38 @@ observation, deviations.
   header clarified (no signature changes — port stays frozen).
 - 2027-01-01, `arlobot-vi1x` landed (bench suite on `make`): the three
   automatable checks above are one command —
-  `make hw psoc5 /dev/ttyACM1` (or `./tools/make.sh hw psoc5 <dev>`).
-  `tools/hw_psoc5.sh` runs inside the tools container: `psoc_probe gate`
+  `make bench psoc5 /dev/ttyACM1` (or `./tools/make.sh bench psoc5 <dev>`;
+  the verb was `hw` when this entry landed, renamed by `arlobot-ofpj`
+  below). `tools/bench_psoc5.sh` runs inside the tools container:
+  `psoc_probe gate`
   → 12 s closed-port window → `psoc_probe faultcheck` (new verb: same
   wire sequence as `fault`, but exits non-zero unless active=0
   latched=0) → `scripts/link_rx_timing.py` continuity+eviction phases
   with JSON evidence under `build/`. The device node reaches the
   container via the new `ARLOBOT_DEVICE` knob in `tools/run.sh` (unset
-  default → no `--device` flag, CI byte-identical); the `hw` verb is
-  generic — a new board port adds a `tools/hw_<platform>.sh` runner and
+  default → no `--device` flag, CI byte-identical); the bench verb is
+  generic — a new board port adds a `tools/bench_<platform>.sh` runner and
   a case arm in `tools/make.sh`, not a new make target. Bench run on
   this board: gate ALL PASS, faultcheck PASS (no LOOP_OVERRUN latch
   after 12 s closed), link RX timing ALL PASS (continuity 0 drops /
   150 STATUS; eviction 12/1500 = 0.80% ≤ 1%, 0 unanswered PINGs, no
   latched faults), evidence `build/link_rx_timing-hw-20270101.json`.
-  Gate tests: `host/tests/test_make_hw_targets.py` (source-grep contract
+  Gate tests: `host/tests/test_make_bench_targets.py` (source-grep contract
   over make.sh/run.sh/Makefile/runner, same pattern as
   `test_make_sh_operator_targets.py`).
+- 2027-01-01, `arlobot-ofpj` landed (bench verb rename + sim parity):
+  `hw` → `bench` as a clean break (no alias) — `make bench psoc5 <dev>`
+  and the new `make bench sim`. The sim runner
+  (`tools/bench_sim.sh`) starts `arlobot_sim` itself on a free loopback
+  port with a fresh NVM twin (uncalibrated boot, same starting signature
+  as a fresh board), runs the shared link RX timing step over `--tcp`,
+  and prints explicit `SKIP (psoc5-only: …)` lines for the probe gate
+  and port-close re-query so the parity delta is auditable. Evidence is
+  sim-prefixed (`build/link_rx_timing-sim-*.json`) so a sim PASS can
+  never masquerade as board evidence: the sim link has no TX ring and
+  cannot backpressure, so this runner proves the host bench tool and
+  the shared core app, not the PSoC5 USB path. Gate test renamed to
+  `host/tests/test_make_bench_targets.py`; it pins the bench dispatch
+  contract, both runner contracts, and guards that no `hw` verb
+  remnants survive.
+

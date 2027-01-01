@@ -67,14 +67,19 @@
 #   tui                 arlo-tui against `make sim` (separate terminal)
 #   validate            one-command sim validation (bootstraps + builds its
 #                       container, runs `arlo validate run [PROFILE]`)
-#   hw <platform> <dev> hardware-in-the-loop bench suite against a live
-#                       board (not a gate step; the device node is passed
+#   bench <platform> [dev]
+#                       bench suite against a platform (not a gate step;
+#                       for serial platforms the device node is passed
 #                       into the container via ARLOBOT_DEVICE, see
 #                       tools/run.sh). Platforms:
 #                         psoc5 <dev>  PSoC 5LP bench: probe gate, port-
 #                                      close fault re-query, link RX
 #                                      timing (JSON evidence under build/)
-#                       e.g. make hw psoc5 /dev/ttyACM1
+#                         sim          same series against arlobot_sim over
+#                                      TCP (runner starts/stops the sim;
+#                                      proves host tool + core app, not
+#                                      the USB path)
+#                       e.g. make bench psoc5 /dev/ttyACM1; make bench sim
 #
 # Environment: ARLOBOT_BUILD_DIR (default build-tools — the container's CMake
 # tree, separate from any host tree per ADR-0027 decision 2), plus the
@@ -100,7 +105,7 @@ if [ -z "$cli" ]; then
 fi
 
 usage() {
-  printf 'usage: tools/make.sh [ci|build|test|test-ctest|test-pytest|test-unit|test-integration|test-system|test-area <AREA>|test-acceptance|test-ros|test-changed|quick|test-times|coverage|valgrind|plt-scan|sanitize|tsan|codegen|sim|sim-smoke|cal|validate|hw <platform> <device>|format|docs|build-clean|toolchain-manifest|image|bridge|shell|tui]\n'
+  printf 'usage: tools/make.sh [ci|build|test|test-ctest|test-pytest|test-unit|test-integration|test-system|test-area <AREA>|test-acceptance|test-ros|test-changed|quick|test-times|coverage|valgrind|plt-scan|sanitize|tsan|codegen|sim|sim-smoke|cal|validate|bench <platform> <device>|format|docs|build-clean|toolchain-manifest|image|bridge|shell|tui]\n'
   printf 'All gate commands run inside the tools container via tools/run.sh.\n'
   printf 'ci takes no step arguments (it runs every step). For a step subset, including the\n'
   printf 'docker and beads-lint steps which have no alias here:\n'
@@ -255,25 +260,30 @@ case "$cmd" in
   sim)
     exec env ARLOBOT_NETWORK=host ./tools/run.sh \
       build-tools/arlobot_sim --tcp 127.0.0.1:5760 --nvm-file /tmp/arlo-nvm.bin ;;
-  # Hardware-in-the-loop bench runs (bead arlobot-vi1x): operator flow, not
-  # a gate step — they need a physical board attached. `hw <platform>
-  # <device>` dispatches to a per-board runner script; ARLOBOT_DEVICE makes
-  # tools/run.sh pass the device node into the container (see its header).
-  # Porting to new hardware means adding a tools/hw_<platform>.sh runner and
-  # a case here — the verb itself stays generic.
-  hw)
+  # Bench suite runs (bead arlobot-vi1x, renamed to `bench` by bead
+  # arlobot-ofpj): operator flow, not a gate step. `bench <platform>
+  # [device]` dispatches to a per-platform runner script; for serial
+  # platforms ARLOBOT_DEVICE makes tools/run.sh pass the device node into
+  # the container (see its header). Porting to new hardware means adding a
+  # tools/bench_<platform>.sh runner and a case here — the verb itself
+  # stays generic.
+  bench)
     platform="${1:-}"
     device="${2:-}"
     case "$platform" in
       psoc5)
         [ -n "$device" ] || {
-          echo "ERROR: hw psoc5 needs a device node (e.g. hw psoc5 /dev/ttyACM1)" >&2
+          echo "ERROR: bench psoc5 needs a device node (e.g. bench psoc5 /dev/ttyACM1)" >&2
           exit 2
         }
         exec env ARLOBOT_DEVICE="$device" ./tools/run.sh \
-          sh tools/hw_psoc5.sh "$device" ;;
+          sh tools/bench_psoc5.sh "$device" ;;
+      sim)
+        # No device: the runner starts arlobot_sim itself on loopback
+        # inside the container, so no ARLOBOT_DEVICE or host networking.
+        exec ./tools/run.sh sh tools/bench_sim.sh ;;
       *)
-        echo "ERROR: unknown hw platform '$platform' (known: psoc5)" >&2
+        echo "ERROR: unknown bench platform '$platform' (known: psoc5, sim)" >&2
         usage >&2
         exit 2 ;;
     esac ;;

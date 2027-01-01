@@ -5,18 +5,18 @@
 #
 # NOTE: recipe lines below must be indented with TABs, not spaces.
 
-.PHONY: ci container-ci build test test-ctest test-pytest test-unit test-integration test-system test-area test-acceptance test-ros test-changed quick test-times coverage valgrind plt-scan sanitize tsan codegen sim sim-smoke tui cal validate hw format docs build-clean toolchain-manifest image bridge shell help
+.PHONY: ci container-ci build test test-ctest test-pytest test-unit test-integration test-system test-area test-acceptance test-ros test-changed quick test-times coverage valgrind plt-scan sanitize tsan codegen sim sim-smoke tui cal validate bench format docs build-clean toolchain-manifest image bridge shell help
 .DEFAULT_GOAL := ci
 
-# `make hw <platform> <device>` (bead arlobot-vi1x): the goals after `hw`
-# are arguments to the hw command, not targets, so register them as no-op
-# goals instead of letting make fail with "No rule to make target". Scoped
-# to hw-first invocations: every other command keeps make's normal
-# unknown-target error.
-ifeq ($(firstword $(MAKECMDGOALS)),hw)
-HW_ARGS := $(wordlist 2,$(words $(MAKECMDGOALS)),$(MAKECMDGOALS))
-ifneq ($(HW_ARGS),)
-$(eval $(HW_ARGS):;@:)
+# `make bench <platform> [device]` (bead arlobot-vi1x, renamed by bead
+# arlobot-ofpj): the goals after `bench` are arguments to the bench
+# command, not targets, so register them as no-op goals instead of letting
+# make fail with "No rule to make target". Scoped to bench-first
+# invocations: every other command keeps make's normal unknown-target error.
+ifeq ($(firstword $(MAKECMDGOALS)),bench)
+BENCH_ARGS := $(wordlist 2,$(words $(MAKECMDGOALS)),$(MAKECMDGOALS))
+ifneq ($(BENCH_ARGS),)
+$(eval $(BENCH_ARGS):;@:)
 endif
 endif
 
@@ -132,9 +132,9 @@ tui:
 validate:
 	./tools/make.sh validate $(PROFILE)
 
-## hw: hardware-in-the-loop bench suite against a live board: make hw psoc5 /dev/ttyACM1 (extra goals are hw args: <platform> <device>)
-hw:
-	./tools/make.sh hw $(HW_ARGS)
+## bench: bench suite against a platform: make bench psoc5 /dev/ttyACM1 or make bench sim (extra goals are bench args: <platform> [device])
+bench:
+	./tools/make.sh bench $(BENCH_ARGS)
 
 ## cal: cal-capture headless acceptance in the tools container
 cal:
