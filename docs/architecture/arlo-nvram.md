@@ -80,7 +80,8 @@ Timing is why the two save commands are special:
 | Worst-case commit stall of the superloop | config ≈ 120 ms, cal ≈ 200 ms | [E73], `nvram §4` |
 | Host ACK timeout for these two commands only | 500 ms | [E23] |
 | Retry arriving mid-commit | `NACK(BUSY)` | `nvram §4` |
-| Reset during a row write | prohibited — WDT feeds between rows, LVD interrupts instead of resetting (C18: frozen DLVI config, safety §2) | [E80], [E140], `nvram §4`, `safety §2` |
+| Reset during a row write | prohibited — the core feeds the WDT between rows, LVD interrupts instead of resetting (C18: frozen DLVI config, safety §2) | [E80], [E140], [E144], `nvram §4`, `safety §2` |
+| Feed ownership during commit / `NVM_ERASE` | the core is the exclusive feeder — one feed after each successfully completed row of its one-row-per-call loops, never inside a row, never after a failed row; adapters never feed, and a direct multi-row `ports/nvm.h` call outside the core is unfed (caller's responsibility) | [E144], [ADR-0031 addendum](../adr/0031-nvm-erase-wdt-feed-hook.md) |
 
 Power loss anywhere in the write leaves at most one torn slot, which reads
 INVALID; the previous commit (or FACTORY) survives [E81], [E77]. The
