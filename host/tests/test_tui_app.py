@@ -641,6 +641,45 @@ def test_estop_clear_verb_shares_the_confirm_gate():
     asyncio.run(_estop_clear_verb_shares_the_confirm_gate())
 
 
+async def _estop_refused_while_disconnected():
+    """Ctrl-E with no link logs a refusal instead of crashing the app
+    (arlobot-gqmf): an exception in a Textual action tears down the app
+    exactly when the operator reaches for the panic key. The optimistic
+    latch must not claim a stop the MCU never received either."""
+    setup = Setup(auto_connect=False)
+    async with setup.app.run_test() as pilot:
+        await pilot.pause()
+        assert not setup.session.connected
+        await pilot.press("ctrl+e")
+        await pilot.pause()
+        assert setup.app.is_running
+        assert not setup.app._estop_optimistic
+        assert not setup.app._estop_latched
+        banner = setup.app.query_one("#estop-banner", Static)
+        assert "latched" not in banner.classes
+        assert any("ESTOP refused" in line for line in transcript(setup.app))
+
+
+def test_estop_refused_while_disconnected():
+    asyncio.run(_estop_refused_while_disconnected())
+
+
+async def _estop_clear_refused_while_disconnected():
+    """Ctrl+Shift+E with no link routes through the REPL's catch and
+    logs "not connected" rather than raising (AC: ESTOP_CLEAR gap)."""
+    setup = Setup(auto_connect=False)
+    async with setup.app.run_test() as pilot:
+        await pilot.pause()
+        await pilot.press("ctrl+shift+e")
+        await pilot.pause()
+        assert setup.app.is_running
+        assert any("not connected" in line for line in transcript(setup.app))
+
+
+def test_estop_clear_refused_while_disconnected():
+    asyncio.run(_estop_clear_refused_while_disconnected())
+
+
 async def _motion_verbs_require_arm():
     setup = Setup()
     async with setup.app.run_test() as pilot:
