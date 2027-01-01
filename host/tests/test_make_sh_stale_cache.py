@@ -110,3 +110,14 @@ def test_sanitize_guards_its_own_tree(tmp_path: Path) -> None:
     assert result.returncode != 0
     assert GUARD_MARKER in result.stderr
     assert "build-sanitize" in result.stderr
+
+
+def test_coverage_guards_its_own_tree(tmp_path: Path) -> None:
+    _write_cache(tmp_path / "build", "/work/firmware")
+    coverage_dir = tmp_path / "build-coverage"
+    _write_cache(coverage_dir, "/workspace/firmware")
+
+    result = _run_make("coverage", tmp_path / "build")
+    assert result.returncode != 0
+    assert GUARD_MARKER in result.stderr
+    assert "build-coverage" in result.stderr

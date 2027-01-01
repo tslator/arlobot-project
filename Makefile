@@ -5,7 +5,7 @@
 #
 # NOTE: recipe lines below must be indented with TABs, not spaces.
 
-.PHONY: ci container-ci build test test-ctest test-pytest test-unit test-integration test-system test-area test-changed quick test-times valgrind plt-scan sanitize tsan codegen sim sim-smoke tui cal validate format docs build-clean toolchain-manifest image bridge shell help
+.PHONY: ci container-ci build test test-ctest test-pytest test-unit test-integration test-system test-area test-changed quick test-times coverage valgrind plt-scan sanitize tsan codegen sim sim-smoke tui cal validate format docs build-clean toolchain-manifest image bridge shell help
 .DEFAULT_GOAL := ci
 
 ## ci: full §3.3 gate in the tools container — every step, no step-selection args
@@ -66,6 +66,10 @@ quick:
 ## test-times: full ctest + pytest --durations=20 (timing baseline)
 test-times:
 	./tools/make.sh test-times
+
+## coverage: generate C and Python HTML reports in the tools container
+coverage:
+	./tools/make.sh coverage
 
 ## valgrind: build + memcheck leg over the Unity test binaries
 valgrind:

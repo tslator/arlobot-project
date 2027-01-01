@@ -178,10 +178,23 @@ status → PID → cmd_vel → estop → estop-clear, driven end-to-end through 
 `plt-scan` is opt-in (`make plt-scan`). "Green" means this gate is green —
 see [docs/getting-started.md](docs/getting-started.md).
 
+### Coverage reports
+
+Hosted CI uploads a `coverage-reports` artifact for each successful run,
+retained for 14 days. Download and extract it from the Actions run, then open
+`c/index.html` or `python/index.html`; linked source pages are included. The
+artifact is not a browsable GitHub Pages site.
+
+Run `./tools/make.sh coverage` (or `make coverage`) locally to generate the
+same reports under `build-tools/coverage-html/`. C coverage uses a separate
+instrumented build and the CTest unit layer, reporting lines and branches for
+maintained core and adapter code; generated code, vendor code, and tests are
+excluded. Python coverage comes from the existing host test suite.
+
 All commands (`tools/make.sh` prints the same list):
 
 ```
-ci  build  test  test-unit  test-integration  test-system  test-area  test-changed  quick  test-times
+ci  build  test  test-unit  test-integration  test-system  test-area  test-changed  quick  test-times coverage
 test-ctest  test-pytest  valgrind  plt-scan  sanitize  tsan  codegen  sim  sim-smoke  tui
 cal  validate  format  docs  build-clean  toolchain-manifest  image  bridge  shell
 ```

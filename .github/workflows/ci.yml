@@ -16,7 +16,7 @@
 #
 # Enforced here (fast PR gate): codegen (spec audit + regen-diff), build,
 # test (ctest + pytest + vector-corpus self-check), sim smoke, cal-capture
-# acceptance, format (ruff + black + clang-format).
+# acceptance, format (ruff + black + clang-format), and coverage reports.
 # Local/full-gate only (see §3.3 amendment): valgrind, sanitize, plt-scan,
 # docker (bridge image), beads-lint — run `make ci` for those.
 
@@ -42,7 +42,9 @@ jobs:
     # old pinned images, and following the label is the security-update
     # path (documented residual; see docker/README.md).
     runs-on: ubuntu-latest
-    timeout-minutes: 30
+    timeout-minutes: 60
+    env:
+      ARLBOT_BUILD_DIR: build-tools
     steps:
       # Actions pinned to the HEAD commit SHA of their v-tag (immutable),
       # version kept as a trailing comment; Dependabot bumps these
@@ -77,3 +79,14 @@ jobs:
           ./tools/run.sh sh -c
           'sh tools/bootstrap.sh &&
            ./tools/ci.sh codegen build test sim cal format'
+
+      - name: Generate coverage reports
+        run: ./tools/run.sh sh tools/coverage.sh
+
+      - name: Upload coverage reports
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02  # v4
+        with:
+          name: coverage-reports
+          path: build-tools/coverage-html/
+          if-no-files-found: error
+          retention-days: 14

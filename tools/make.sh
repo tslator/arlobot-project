@@ -31,6 +31,7 @@
 #                       unit layer
 #   quick               build + unit layer + format (subagent inner loop)
 #   test-times          full ctest + pytest --durations (timing baseline)
+#   coverage            build + test + C and Python HTML coverage reports
 #   valgrind            build + memcheck leg over the Unity test binaries
 #   plt-scan            build + PLT over-read scan (T15 pattern) over the tests
 #   sanitize            ASan+UBSan tree configure/build + ctest
@@ -81,7 +82,7 @@ if [ -z "$cli" ]; then
 fi
 
 usage() {
-  printf 'usage: tools/make.sh [ci|build|test|test-ctest|test-pytest|test-unit|test-integration|test-system|test-area <AREA>|test-changed|quick|test-times|valgrind|plt-scan|sanitize|tsan|codegen|sim|sim-smoke|cal|validate|format|docs|build-clean|toolchain-manifest|image|bridge|shell|tui]\n'
+  printf 'usage: tools/make.sh [ci|build|test|test-ctest|test-pytest|test-unit|test-integration|test-system|test-area <AREA>|test-changed|quick|test-times|coverage|valgrind|plt-scan|sanitize|tsan|codegen|sim|sim-smoke|cal|validate|format|docs|build-clean|toolchain-manifest|image|bridge|shell|tui]\n'
   printf 'All gate commands run inside the tools container via tools/run.sh.\n'
   printf 'ci takes no step arguments (it runs every step). For a step subset, including the\n'
   printf 'docker and beads-lint steps which have no alias here:\n'
@@ -162,13 +163,17 @@ cmd=${1:-ci}
 # does not forward ARLBOT_SANITIZE_BUILD_DIR / ARLBOT_TSAN_BUILD_DIR into the
 # container).
 case "$cmd" in
-  ci|container-ci|build|test|valgrind|plt-scan|sim-smoke|cal|validate|test-ctest|test-pytest|test-unit|test-integration|test-system|test-area|test-changed|quick|test-times)
+  ci|container-ci|build|test|coverage|valgrind|plt-scan|sim-smoke|cal|validate|test-ctest|test-pytest|test-unit|test-integration|test-system|test-area|test-changed|quick|test-times)
     guard_stale_cache "$ARLBOT_BUILD_DIR" ;;
   sanitize)
     guard_stale_cache "${ARLBOT_BUILD_DIR}-sanitize" ;;
   tsan)
     guard_stale_cache "${ARLBOT_BUILD_DIR}-tsan" ;;
 esac
+
+if [ "$cmd" = coverage ]; then
+  guard_stale_cache "${ARLBOT_BUILD_DIR}-coverage"
+fi
 
 case "$cmd" in
   ci|container-ci)     gate ;;
@@ -183,6 +188,8 @@ case "$cmd" in
   test-changed)        select changed ;;
   quick)               select quick ;;
   test-times)          select times ;;
+  coverage)
+    ./tools/run.sh sh -c 'sh tools/bootstrap.sh && ./tools/ci.sh build test && sh tools/coverage.sh' ;;
   valgrind)            gate build valgrind ;;
   plt-scan)            gate build plt-scan ;;
   sanitize)            gate sanitize ;;
