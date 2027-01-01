@@ -12,17 +12,26 @@ from pathlib import Path
 
 from arlobot.cal.assembly import build_write_fields
 from arlobot.cal.ladder import LADDER_US, Timing
-from arlobot.cal.run import CaptureConfig, run_capture
+from arlobot.cal.run import CaptureConfig, CaptureResult, run_capture
 from arlobot.gen import codec
 from cal_fakes import FakeBoard, VClock
 
 
-def run(board: FakeBoard, tmp_path: Path, *, wheels="both", dwell_ms=None, answer="y"):
+def run(
+    board: FakeBoard,
+    tmp_path: Path,
+    *,
+    wheels="both",
+    dwell_ms=None,
+    answer="y",
+    pack_state=None,
+):
     cfg = CaptureConfig(
         wheels=wheels,
         timing=Timing() if dwell_ms is None else Timing().scaled(dwell_ms),
         out_path=tmp_path / "artifact.jsonl",
         assume_yes=False,
+        pack_state=pack_state,
     )
     return run_capture(
         board,
@@ -147,6 +156,59 @@ def test_mid_curve_plateau_collapsed_by_pava(tmp_path):
     left = [(tbl.pwm_l_us[i], tbl.cps_l[i]) for i in range(tbl.n_left)]
     assert (1700, 1350) in left  # pooled value kept at the higher pwm
     assert 1650 not in [p for p, _ in left]
+
+
+# -- §6/§9 pack-state run-header record (ADR-0049) ---------------------------
+
+
+def run_header(path: Path) -> dict:
+    with path.open() as fh:
+        for line in fh:
+            rec = json.loads(line)
+            if rec["kind"] == "run_start":
+                return rec
+    raise AssertionError("no run_start record in artifact")
+
+
+def test_pack_state_recorded_in_run_header(tmp_path):
+    board = FakeBoard(VClock())
+    res = run(board, tmp_path, pack_state="freshly charged")
+    assert res.exit_code == 0
+    assert run_header(res.artifact)["pack_state"] == "freshly charged"
+
+
+def test_pack_state_absent_records_not_stated(tmp_path):
+    board = FakeBoard(VClock())
+    res = run(board, tmp_path)
+    assert res.exit_code == 0
+    assert run_header(res.artifact)["pack_state"] == "not stated"
+
+
+def test_cli_pack_state_flag_parses_and_threads(monkeypatch):
+    """--pack-state parses on `cal capture` and threads through the CLI
+    glue into CaptureConfig; absent flag → None (→ "not stated" in the
+    run-header record, covered by the driver tests above)."""
+    from arlobot.cli import cal as cli_cal
+    from arlobot.cli.main import build_parser
+
+    args = build_parser().parse_args(
+        ["cal", "capture", "--port", "1", "--pack-state", "partial"]
+    )
+    assert args.pack_state == "partial"
+    assert (
+        build_parser().parse_args(["cal", "capture", "--port", "1"]).pack_state is None
+    )
+
+    seen: dict = {}
+
+    def fake_run_capture(client, config, **_kw):
+        seen["config"] = config
+        return CaptureResult(0, "ok")
+
+    monkeypatch.setattr(cli_cal, "run_capture", fake_run_capture)
+    code = cli_cal.capture(None, "both", None, False, True, None, "freshly charged")
+    assert code == 0
+    assert seen["config"].pack_state == "freshly charged"
 
 
 # -- exit 5: preconditions ------------------------------------------------------

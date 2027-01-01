@@ -20,6 +20,7 @@ def capture(
     dry_run: bool,
     assume_yes: bool,
     dwell_ms: int | None,
+    pack_state: str | None = None,
 ) -> int:
     """Run one capture session; returns the frozen §9 exit code (0–5)."""
     timing = Timing()
@@ -31,6 +32,7 @@ def capture(
         out_path=Path(out) if out else None,
         dry_run=dry_run,
         assume_yes=assume_yes,
+        pack_state=pack_state,
     )
     result = run_capture(client, config)
     return result.exit_code

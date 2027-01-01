@@ -62,7 +62,8 @@ _DRAIN_S = 0.001
 CHECKLIST = """\
 cal capture pre-flight checklist (cal-capture-v0 §6):
   [ ] wheels secured off the ground / stand engaged, clear of obstructions
-  [ ] battery known healthy (protocol v0 has no battery telemetry)
+  [ ] battery known healthy — state the pack condition via --pack-state
+      (e.g. freshly charged / partial / unknown; absent -> "not stated")
   [ ] clear floor area for the post-write validation spin
 """
 
@@ -88,6 +89,8 @@ class CaptureConfig:
     out_path: Path | None = None
     dry_run: bool = False
     assume_yes: bool = False
+    # §6 operator-stated pack condition (§9 run header); None → "not stated".
+    pack_state: str | None = None
 
 
 @dataclass
@@ -521,6 +524,7 @@ class _Runner:
                 "extension_ms": self.timing.extension_ms,
                 "retries": self.timing.retries,
             },
+            pack_state=self.cfg.pack_state or "not stated",
         )
         exit_code, message = EXIT_OK, "capture complete"
         spin_warn = False

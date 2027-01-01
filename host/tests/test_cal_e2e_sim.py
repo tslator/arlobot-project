@@ -78,6 +78,8 @@ def run_capture_cli(
             "300",
             "--out",
             str(out),
+            "--pack-state",
+            "freshly charged",
             *extra,
         ],
         capture_output=True,
@@ -151,6 +153,13 @@ def test_artifact_records_full_run(both_capture):
         "run_end",
     ):
         assert kind in kinds, kind
+    # ADR-0049: the run-header record carries the --pack-state string.
+    header = next(
+        json.loads(line)
+        for line in both_capture["out"].read_text().splitlines()
+        if line.strip() and json.loads(line)["kind"] == "run_start"
+    )
+    assert header["pack_state"] == "freshly charged"
     end = json.loads(
         [
             line

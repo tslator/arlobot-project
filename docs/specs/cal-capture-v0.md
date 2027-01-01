@@ -166,12 +166,33 @@ telemetry-config commands around the ladder.
 requires one explicit confirmation before energizing:
 
 - wheels secured off ground / stand engaged, clear of obstructions;
-- battery known healthy (prompt-only — protocol v0 has **no battery
-  telemetry**);
+- battery known healthy **and pack condition stated** (prompt-only —
+  protocol v0 has **no battery telemetry**): the operator states the pack
+  condition (e.g. "freshly charged / partial / unknown") alongside the
+  single typed confirmation, supplied via `--pack-state`; the stated string
+  is recorded in the run-header artifact record (§9). When the flag is
+  omitted (e.g. headless `--yes` CI), the artifact records `"not stated"`;
 - clear floor area even for the post-write validation spin.
 
 `--yes` skips the typed confirmation and is allowed on hardware as well as
 sim (for scripted runs), but the checklist is always printed first.
+
+> **Amendment (2027-01-01, ADR-0049 / bead arlobot-tfc4.6):** the battery
+> item read "battery known healthy (prompt-only — protocol v0 has no
+> battery telemetry)" and the operator's answer was printed-and-discarded.
+> The operator must now **state** the pack condition, supplied via the new
+> `--pack-state` flag (added to the §8 CLI surface) and recorded verbatim
+> in the §9 run-header record. Measured-voltage recording remains
+> out of scope (§11) until battery telemetry exists.
+
+> **Curve-drift risk (ADR-0049):** the PWM→CPS curve shifts with battery
+> voltage — a sagging pack lowers achieved cps at the same PWM — and drifts
+> **low** as the pack ages. Symptom: the PID quietly saturates at
+> previously-working commands while every capture gate still passes; the
+> |cps| ≤ 8000 plausibility check (§5 rule 5) will **not** catch a
+> uniformly drifted-low curve. Remedy: **recapture** the tables. The
+> recorded pack-state string (§9) is the only audit handle until battery
+> telemetry exists (§11).
 
 **Abort-fast.** Any of the following immediately ends the run:
 
@@ -206,6 +227,7 @@ No pause-and-resume in v0.
 
 ```
 arlo cal capture [--wheels left|right|both] [--out FILE] [--dry-run] [--yes] [--dwell-ms N]
+                 [--pack-state TEXT]
 ```
 
 - `--wheels` (default `both`): which motor(s) to capture; single-wheel merges
@@ -216,6 +238,9 @@ arlo cal capture [--wheels left|right|both] [--out FILE] [--dry-run] [--yes] [--
 - `--yes`: skip the start confirmation (checklist still printed).
 - `--dwell-ms N`: scale the per-point window (discard stays proportional);
   everything else fixed.
+- `--pack-state TEXT`: operator-stated battery pack condition (e.g.
+  "freshly charged", "partial", "unknown"), recorded verbatim in the §9
+  run-header record; absent → `"not stated"` (ADR-0049).
 - **Heartbeat transport (B2, 2026-12-20):** the 20 Hz `RAW_MOTOR` heartbeat is
   fire-and-forget — `RAW_MOTOR` is never ACKed (protocol §3.4 amendment), so it
   never blocks on the window-1 command window. **Sim-smoke requirement:** a
@@ -234,6 +259,9 @@ spin/setup.
 One **JSONL** file per run, default
 `./cal-capture-<board_id>-<UTC-timestamp>.jsonl`, containing:
 
+- a **run-header** record: board id, wheels, ladder, timing, and the
+  operator-stated pack-state string (§6) — `"not stated"` when the flag was
+  omitted;
 - every received `SAMPLE` frame (audit trail);
 - per-point records: pwm, median, stddev, n, settle verdicts, retries;
 - gate verdicts (deadband collapse, PAVA merges, full-scale gate);
@@ -242,6 +270,13 @@ One **JSONL** file per run, default
 
 `--out` overrides the path. No separate report format; stdout gets a human
 summary at the end. No local history manifest in v0.
+
+> **Amendment (2027-01-01, ADR-0049 / bead arlobot-tfc4.6):** the run-header
+> record now carries the operator-stated pack-state string from the §6
+> start gate (previously the checklist answer was printed-and-discarded);
+> an omitted `--pack-state` records `"not stated"`, so headless `--yes` CI
+> runs are unchanged. Measured-voltage recording is deferred until battery
+> telemetry exists (§11).
 
 **Exit codes (distinct):**
 
@@ -274,7 +309,10 @@ lag + quantization plant). CI runs the full CLI **headless** (`--yes`):
 
 - Reverse-direction independent calibration (mirrored convention instead).
 - Free-drive / on-floor capture.
-- Battery-state-aware capture (no telemetry exists).
+- Battery-state-aware capture (no telemetry exists). The §6/§9 amendment
+  (ADR-0049) records only the operator-**stated** pack condition; recording
+  a **measured** battery voltage is deferred until protocol telemetry
+  exists, at which point the run-header record should carry it.
 - Auto-rollback of a failed validation spin.
 - Custom ladders, settle-knob flags, capture profiles, MCU-run profiles.
 - PID tuning workflows and motion-validation profiles (deferred console scope).

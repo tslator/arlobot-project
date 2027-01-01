@@ -135,6 +135,14 @@ def build_parser() -> argparse.ArgumentParser:
         metavar="N",
         help="scale the per-point sample window (discard stays proportional)",
     )
+    p_capture.add_argument(
+        "--pack-state",
+        metavar="TEXT",
+        help=(
+            "operator-stated battery pack condition (e.g. 'freshly charged'); "
+            "recorded in the run artifact (cal §6/§9); absent -> 'not stated'"
+        ),
+    )
 
     p_tune = sub.add_parser("tune", help="PID tuning capture (X1)")
     tune_sub = p_tune.add_subparsers(dest="tune_command", required=True)
@@ -260,6 +268,7 @@ def dispatch(args: argparse.Namespace, client: LinkClient) -> int:
                 args.dry_run,
                 args.yes,
                 args.dwell_ms,
+                args.pack_state,
             )
         raise UsageError(f"unknown cal command {args.cal_command!r}")
     if args.verb == "tune":
