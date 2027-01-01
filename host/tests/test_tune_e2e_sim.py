@@ -34,6 +34,7 @@ import sys
 import time
 
 import pytest
+from arlobot.cal import assembly
 from arlobot.cli.main import main
 from arlobot.gen import codec
 from arlobot.link import LinkClient, TcpTransport
@@ -158,6 +159,54 @@ def _set_gains(port: int, kp: float, ki: float) -> None:
         time.sleep(INTER_SESSION_S * SCALE)
 
 
+# A deliberately wrong §6 table: (1500 µs, 0 cps) -> (2000 µs, 500 cps)
+# both sides. The table top (500 cps) sits far below the capture step's
+# setpoint (~821 cps at 0.2 m/s), so the table-as-feedforward lookup
+# clamps at the table top — full +500 µs, ~4500 cps of plant — for any
+# sum above 500 cps, and the ±1000 cps PID trim (arlobot-tfc4.10) cannot
+# subtract enough to pull the command back except at large negative
+# errors: the loop chatters bang-bang and never tracks.
+_BAD_TABLE_POINTS = [(1500, 0), (2000, 500)]
+
+
+def _cal_write_bad_table(port: int) -> None:
+    """CAL_WRITE_TABLE the low-top wrong table (committed, §6)."""
+    pwm, cps = assembly.arrays_from_points(_BAD_TABLE_POINTS)
+    fields = codec.CalWriteTableFields(
+        n_left=len(_BAD_TABLE_POINTS),
+        n_right=len(_BAD_TABLE_POINTS),
+        reserved=(0, 0),
+        pwm_l_us=tuple(pwm),
+        cps_l=tuple(cps),
+        pwm_r_us=tuple(pwm),
+        cps_r=tuple(cps),
+        table_crc=assembly.table_crc(pwm, cps, pwm, cps),
+    )
+    client = _session(port)
+    try:
+        result = client.command(
+            int(codec.MsgId.CAL_WRITE_TABLE), codec.cal_write_table_encode(fields)
+        )
+        assert result.ok, f"CAL_WRITE_TABLE: err {result.nack_code}"
+    finally:
+        client.close()
+        time.sleep(INTER_SESSION_S * SCALE)
+
+
+def _cal_clear(port: int) -> None:
+    """CAL_CLEAR the stored table: identity fallback for the next boot/tick."""
+    client = _session(port)
+    try:
+        result = client.command(
+            int(codec.MsgId.CAL_CLEAR),
+            codec.cal_clear_encode(codec.CalClearFields(magic=codec.CAL_CLEAR_MAGIC)),
+        )
+        assert result.ok, f"CAL_CLEAR: err {result.nack_code}"
+    finally:
+        client.close()
+        time.sleep(INTER_SESSION_S * SCALE)
+
+
 def _main_linked(argv: list[str]) -> int:
     """Run the CLI ``main`` after the sim's release window.
 
@@ -269,27 +318,32 @@ class TestTuneE2ESim:
     ) -> None:
         _require_sample_stream(sim_port)
 
-        # --- baseline: deliberately over-driven gains, written through the
-        # store so the live PID and the config snapshot agree (the sim boots
-        # the store at ROM defaults but runs its compiled plant-tuned gains
-        # until the first CFG_SET). The baseline must oscillate rather than
-        # track, and which gains do that depends on the identity-fallback
-        # slope: since ADR-0046 maps full-scale cps (~4100) onto the ±500 µs
-        # band, the uncalibrated plant is ~8x cooler than the old 1 µs/cps
-        # mapping, so the ROM 2.95/2.8 now sit well inside the stable region.
-        # 20/20 is far enough above the limit to lose tracking again.
-        _set_gains(sim_port, 20.0, 20.0)
+        # --- baseline: a deliberately wrong cal table at plant-appropriate
+        # gains. Since arlobot-tfc4.10 the calibration table is the
+        # feedforward and the PID output is applied only as a trim clamped
+        # to +-1000 cps, so over-driven gains can no longer lose tracking
+        # (the trim clamp bounds the command regardless of kp/ki — that is
+        # the improvement itself). The bad baseline is therefore table-
+        # shaped: the low-top table below makes the feedforward itself
+        # drive bang-bang at any gains, while the tuned capture below runs
+        # on the identity fallback (which matches the sim plant). Gains
+        # are written through the store so the live PID and the config
+        # snapshot agree (the sim boots the store at ROM defaults but runs
+        # its compiled plant-tuned gains until the first CFG_SET).
+        _set_gains(sim_port, 2.95, 2.8)
+        _cal_write_bad_table(sim_port)
         run_f = tmp_path / "baseline"
         proc_f = _run_capture(sim_port, run_f)
         assert proc_f.returncode in (0, 5), proc_f.stderr  # baseline may not fit
         header_f = artifacts.load_capture_header(run_f)
-        assert header_f["config_snapshot"]["pid.kp_l"] == pytest.approx(20.0)
+        assert header_f["config_snapshot"]["pid.kp_l"] == pytest.approx(2.95)
         iae_baseline = _iae_left_from_record(run_f)
         assert iae_baseline > 0.9 * 0.2 * header_f["record_s"] * 0.5  # ≈ no tracking
 
-        # --- tuned capture at the ROM factory gains (2.95/2.8), which under
-        # the ADR-0046 fallback slope are the plant-appropriate gains for the
-        # uncalibrated sim: stable, with the per-tick loop gain below 1.
+        # --- tuned capture at the ROM factory gains (2.95/2.8) with the
+        # wrong table cleared (identity fallback = the sim plant's
+        # inverse): stable, with the per-tick loop gain below 1.
+        _cal_clear(sim_port)
         _set_gains(sim_port, 2.95, 2.8)
         run_g = tmp_path / "tuned"
         proc_g = _run_capture(sim_port, run_g)

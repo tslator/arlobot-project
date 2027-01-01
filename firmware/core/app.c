@@ -34,6 +34,49 @@ DBC_MODULE_NAME("app") // note: no trailing semicolon
  * and the odometer use the same 2*pi/cpr mapping). */
 #define APP_TWO_PI 6.283185307179586f
 
+/* Feedforward trim band, cps (arlobot-tfc4.10): in PID mode the applied
+ * PWM is the calibration-table lookup at (wheel setpoint + clamped PID
+ * trim), so the table — not the integral — carries the operating-point
+ * PWM (including the deadband knee, §6 v0.11 creep semantics) and the
+ * PID only supplies the correction. The trim clamp bounds how far the
+ * correction can push the lookup off the setpoint point, and
+ * caltabs_reload caps each wheel's PID saturation bound at this value
+ * so i_term can never wind beyond what the trim can apply.
+ * 1000 cps ≈ 24 % of the ~4100 cps full scale (cal-capture §3): wide
+ * enough to cover the plant's accel-lag error at the ROM-bounded ramp
+ * (lim.accel 20 m/s^2 at the sim kinematics is ~910 cps of first-order
+ * lag per 0.1 s time constant) plus the table-vs-plant mismatch, narrow
+ * enough that a fully wound trim unwinds in a few ticks and bounds any
+ * transient overshoot to roughly one trim band above the setpoint. */
+#define ARLO_PID_TRIM_BAND_CPS 1000.0f
+
+/* PID-mode final stage (arlobot-tfc4.10): the calibration table is the
+ * feedforward and the PID output is a trim added in cps space BEFORE the
+ * lookup: pwm = f(setpoint + clamp(out_cps, +-trim band)). The table (or
+ * the identity fallback) carries the operating-point PWM — including the
+ * deadband knee, §6 v0.11 creep semantics — and the PID only supplies the
+ * correction, so a setpoint change no longer waits on the integral to
+ * rebuild the knee from error. Applying the trim in cps space keeps the
+ * lookup's units, knee anchor and monotonicity guarantees intact. The
+ * sum is clamped to the +-ARLO_PID_CMD_CPS_MAX table domain before the
+ * i16 cast, so the cast cannot truncate; the lookup returns absolute
+ * PWM us and the motor port takes center offsets. */
+static int pid_feedforward_pwm(const arlo_caltab_t *cal, float setpoint_cps, float out_cps) {
+    float trim = out_cps;
+    if (trim > ARLO_PID_TRIM_BAND_CPS) {
+        trim = ARLO_PID_TRIM_BAND_CPS;
+    } else if (trim < -ARLO_PID_TRIM_BAND_CPS) {
+        trim = -ARLO_PID_TRIM_BAND_CPS;
+    }
+    float sum = setpoint_cps + trim;
+    if (sum > ARLO_PID_CMD_CPS_MAX) {
+        sum = ARLO_PID_CMD_CPS_MAX;
+    } else if (sum < -ARLO_PID_CMD_CPS_MAX) {
+        sum = -ARLO_PID_CMD_CPS_MAX;
+    }
+    return (int)arlo_caltab_pwm_for_cps(cal, (int16_t)sum) - MOTOR_PWM_CENTER_US;
+}
+
 /* Link drain buffer: each link_read hands this to the framing reader,
  * which accepts any chunk size. */
 #define APP_RX_MAX 512U
@@ -170,8 +213,8 @@ void arlo_app_push_fault(arlo_app_t *app) {
  * CAL_WRITE_TABLE commit, and after CAL_CLEAR. */
 static void caltabs_reload(arlo_app_t *app) {
     arlo_cal_write_table_fields_t f;
-    float bound_l = ARLO_PID_CMD_CPS_MAX;
-    float bound_r = ARLO_PID_CMD_CPS_MAX;
+    float bound_l = ARLO_PID_TRIM_BAND_CPS;
+    float bound_r = ARLO_PID_TRIM_BAND_CPS;
     if (arlo_cal_write_table_decode(app->cal_body, sizeof app->cal_body, &f) == ARLO_OK) {
         arlo_caltab_load(&app->cal_l, f.n_left, f.pwm_l_us, f.cps_l);
         arlo_caltab_load(&app->cal_r, f.n_right, f.pwm_r_us, f.cps_r);
@@ -179,20 +222,24 @@ static void caltabs_reload(arlo_app_t *app) {
         memset(&app->cal_l, 0, sizeof app->cal_l);
         memset(&app->cal_r, 0, sizeof app->cal_r);
     }
-    /* Per-wheel PID anti-windup bound (pid.h contract, cal-capture §3):
-     * each side's table top cps is the fastest that wheel measurably
-     * delivers, so it is the saturation bound for that side's integral
-     * and output — clamping at the 8000 table-domain cap instead would
-     * store nearly 2x what the motor can produce and double the
-     * post-saturation unwind. With no table (n = 0 identity fallback) no
-     * tighter bound is known and the ARLO_PID_CMD_CPS_MAX default stays.
-     * This covers every reload path: boot, CAL_WRITE_TABLE commit and
-     * CAL_CLEAR. */
+    /* Per-wheel PID anti-windup bound (pid.h contract, cal-capture §3,
+     * arlobot-tfc4.10): with the table as feedforward the PID only
+     * supplies a trim clamped to +-ARLO_PID_TRIM_BAND_CPS, so the
+     * integral can never usefully wind beyond the trim band — the bound
+     * is min(table top cps, trim band). The table top still matters when
+     * it sits *below* the band: a slow wheel's integral must not wind
+     * past what that motor can measurably deliver. With no table (n = 0
+     * identity fallback) no tighter bound is known and the trim band
+     * alone bounds the integral. The outer +-ARLO_PID_CMD_CPS_MAX DBC
+     * postcondition in pid.c is unchanged. This covers every reload
+     * path: boot, CAL_WRITE_TABLE commit and CAL_CLEAR. */
     if (app->cal_l.n > 0U) {
-        bound_l = (float)app->cal_l.cps[app->cal_l.n - 1U];
+        float top = (float)app->cal_l.cps[app->cal_l.n - 1U];
+        bound_l = top < ARLO_PID_TRIM_BAND_CPS ? top : ARLO_PID_TRIM_BAND_CPS;
     }
     if (app->cal_r.n > 0U) {
-        bound_r = (float)app->cal_r.cps[app->cal_r.n - 1U];
+        float top = (float)app->cal_r.cps[app->cal_r.n - 1U];
+        bound_r = top < ARLO_PID_TRIM_BAND_CPS ? top : ARLO_PID_TRIM_BAND_CPS;
     }
     arlo_pid_set_saturation_bound(&app->pid, bound_l, bound_r);
 }
@@ -927,6 +974,10 @@ static void emit_sample(arlo_app_t *app, int pwm_l_us, int pwm_r_us) {
     f.cps_l = i16_clamp(app->meas_cps_l);
     f.cps_r = i16_clamp(app->meas_cps_r);
     if (app->modectl.relay_on && app->modectl.mode == ARLO_MODE_PID) {
+        /* tgt_cps keeps reporting the wheel setpoint (the accel-ramped
+         * target), not the feedforward sum setpoint+trim: the table-as-
+         * feedforward stage (arlobot-tfc4.10) sits after the PID and does
+         * not change what tgt_cps means (§4 0x23). */
         f.tgt_cps_l = i16_clamp(cps_round(app->pid.left.setpoint));
         f.tgt_cps_r = i16_clamp(cps_round(app->pid.right.setpoint));
     } else {
@@ -1008,16 +1059,12 @@ void arlo_app_control_tick(arlo_app_t *app) {
     arlo_pid_update(&app->pid, (float)app->meas_cps_l, (float)app->meas_cps_r);
     if (app->modectl.relay_on && !app->modectl.settle_hold) {
         if (app->modectl.mode == ARLO_MODE_PID) {
-            /* Final commanded-cps -> PWM stage (cal-capture §1): the
-             * calibration table maps the PID output through the stored
-             * inverse curve (identity fallback when no table is loaded).
-             * out_cps is clamped to +-8000 by the PID, so the i16 cast
-             * cannot truncate; the lookup returns absolute PWM us and the
-             * motor port takes center offsets. */
-            pwm_l = (int)arlo_caltab_pwm_for_cps(&app->cal_l, (int16_t)app->pid.left.out_cps) -
-                    MOTOR_PWM_CENTER_US;
-            pwm_r = (int)arlo_caltab_pwm_for_cps(&app->cal_r, (int16_t)app->pid.right.out_cps) -
-                    MOTOR_PWM_CENTER_US;
+            /* Final commanded-cps -> PWM stage (cal-capture §1):
+             * table-as-feedforward with a clamped PID trim — see
+             * pid_feedforward_pwm and ARLO_PID_TRIM_BAND_CPS above. */
+            pwm_l = pid_feedforward_pwm(&app->cal_l, app->pid.left.setpoint, app->pid.left.out_cps);
+            pwm_r =
+                pid_feedforward_pwm(&app->cal_r, app->pid.right.setpoint, app->pid.right.out_cps);
         } else if (app->modectl.mode == ARLO_MODE_RAW) {
             pwm_l = (int)app->modectl.pwm_l_us;
             pwm_r = (int)app->modectl.pwm_r_us;

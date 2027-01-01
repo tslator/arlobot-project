@@ -16,7 +16,9 @@
  * commanded-cps -> PWM stage is the calibration table (caltab.h
  * arlo_caltab_pwm_for_cps), applied by the integrator in app.c after
  * this module returns — the table is the integrator's calibration stage,
- * not part of this module.
+ * not part of this module. The integrator uses the table as a
+ * feedforward: pwm = f(setpoint + clamp(out_cps, +-trim band)), see
+ * ARLO_PID_TRIM_BAND_CPS in app.c (arlobot-tfc4.10).
  *
  * Fixed dt (B10): every rate limit, integral step and derivative step is
  * exactly one ARLO_PID_DT_MS = 20 ms sample. The module never reads a
@@ -79,10 +81,14 @@
  * (cal-capture §3). Clamping at the domain cap would let the integral
  * store nearly 2x what the motor can deliver and double the recovery
  * after a saturation event (accel limiting makes saturation common), so
- * the integrator (app.c) sets each wheel's bound to its loaded cal
- * table's top cps point (cps[n-1]) on every table load/reload via
- * arlo_pid_set_saturation_bound. With no table loaded (n = 0 identity
- * fallback) no tighter bound is known, so the bound stays 8000. A wheel
+ * the integrator (app.c) sets each wheel's bound to
+ * min(table top cps, ARLO_PID_TRIM_BAND_CPS) on every table load/reload
+ * via arlo_pid_set_saturation_bound: with the table as feedforward (see
+ * the output-domain note below) the PID output is applied only as a
+ * trim clamped to +-ARLO_PID_TRIM_BAND_CPS (defined in app.c), so
+ * winding i_term beyond the trim band could never be applied anyway.
+ * With no table loaded (n = 0 identity fallback) no tighter bound is
+ * known, so the bound is the trim band itself. A wheel
  * whose bound was never set (zero-initialized state) and any out-of-band
  * setter argument (<= 0, non-finite, or above the cap) also use 8000.
  * arlo_pid_reset keeps the bounds: they are calibration-derived
@@ -90,11 +96,14 @@
  * the module's output postcondition (DBC) keeps checking the outer
  * +-ARLO_PID_CMD_CPS_MAX domain cap as the final safety net.
  *
- * Output domain: signed commanded wheel cps. The integrator casts each
- * out_cps to int16_t and maps it through the calibration table
- * (caltab.h arlo_caltab_pwm_for_cps, identity fallback when no table is
+ * Output domain: signed commanded wheel cps. The integrator applies
+ * each out_cps as a feedforward trim: it clamps out_cps to
+ * +-ARLO_PID_TRIM_BAND_CPS, adds it to the wheel setpoint in cps space,
+ * and maps the sum through the calibration table (caltab.h
+ * arlo_caltab_pwm_for_cps, identity fallback when no table is
  * loaded) into absolute PWM us, then mirrors the resulting center
- * offsets into the modectl outputs. While modectl reports settle_hold
+ * offsets into the modectl outputs (arlobot-tfc4.10: the table carries
+ * the operating-point PWM, the PID supplies only the correction). While modectl reports settle_hold
  * the PID output must be gated to center by the integrator (safety-v0
  * §3) — the same boundary modectl.h documents for the PID path.
  *
@@ -218,9 +227,10 @@ void arlo_pid_set_limits(arlo_pid_t *p, const arlo_pid_limits_t *limits);
 
 /* Set the per-wheel saturation bounds used for the i_term anti-windup
  * clamp and the out_cps saturation (see the anti-windup contract at the
- * top of this header). The integrator calls this with each side's loaded
- * cal table top cps (cps[n-1]) whenever tables are loaded or reloaded;
- * with no table it passes ARLO_PID_CMD_CPS_MAX. A bound that is <= 0,
+ * top of this header). The integrator calls this with
+ * min(table top cps, ARLO_PID_TRIM_BAND_CPS) for each side whenever
+ * tables are loaded or reloaded (the trim band is an app.c constant;
+ * with no table it passes the trim band). A bound that is <= 0,
  * non-finite, or above ARLO_PID_CMD_CPS_MAX falls back to
  * ARLO_PID_CMD_CPS_MAX. Takes effect on the next arlo_pid_update;
  * integrator state is NOT reset. NULL p is a no-op. */

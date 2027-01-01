@@ -397,9 +397,12 @@ void setUp(void) {
 
     /* kp-only cps-domain seed: with the harness kinematics (r=0.035,
      * cpr=1000 -> k ~ 4547 cps per m/s) a 0.3 m/s command yields a
-     * ~1364 cps setpoint and a ~2728 cps output; the identity cal
-     * fallback (§6 v0.10: 4100 cps -> +500 us) maps that to ~+333 us.
-     * Small commands (0.05 m/s -> ~454 cps out) map to ~+55 us. */
+     * ~1364 cps setpoint and a ~2728 cps output; the table-as-
+     * feedforward stage (arlobot-tfc4.10) looks the identity fallback
+     * (§6 v0.10: 4100 cps -> +500 us) up at setpoint + clamp(out,
+     * +-1000) = ~2364 cps -> ~+288 us. Small commands (0.05 m/s ->
+     * 227 cps setpoint, out 454 cps inside the trim band) map to
+     * ~+83 us. */
     static const arlo_pid_params_t pid_params = {
         2.0f, 0.0f, 0.0f, 2.0f, 0.0f, 0.0f, 0.16f, 0.035f, 1000.0f,
     };
@@ -2163,7 +2166,9 @@ static void test_caltab_table_changes_pid_pwm(void) {
     step();
 
     /* Table A: 0..8000 cps spans the full +-500 us range. The steady
-     * output is kp * 0.3 * k = 2728 cps -> 1500 + 500*2728/8000 = 1671. */
+     * output is kp * 0.3 * k = 2728 cps, the trim clamps to +1000, and
+     * the lookup runs at setpoint + trim = 1364 + 1000 = 2364 cps ->
+     * 1500 + 500*2364/8000 = 1648 (offset ~148). */
     make_cal_body(body, 2000);
     send_cal_write(body);
     step();
@@ -2171,7 +2176,7 @@ static void test_caltab_table_changes_pid_pwm(void) {
     const int pwm_a = g_pwm_l;
     TEST_ASSERT_TRUE_MESSAGE(pwm_a > 100, "table A drives a large offset");
 
-    /* Table B: the same cps range spans only +-100 us -> ~34. */
+    /* Table B: the same cps range spans only +-100 us -> ~30. */
     make_cal_body(body, 1600);
     send_cal_write(body);
     step();
@@ -2215,19 +2220,26 @@ static void test_caltab_identity_fallback_drives(void) {
     send_hello();
     step();
     drive_pid_still(0.05f, 40);
-    /* out_cps = kp * 0.05 * k = 454 cps -> identity maps to
-     * round(454·500/4100) = +55 us. Within 1 to absorb the float->int
-     * truncation path. */
-    const int expect = (int)(2.0f * (0.05f * TEST_K_CPS_PER_MPS) * 500.0f / 4100.0f + 0.5f);
+    /* setpoint = 0.05 * k = 227 cps, out_cps = kp * 227 = 454 cps (inside
+     * the trim band), so the lookup runs at setpoint + out = 682 cps ->
+     * identity maps to round(682·500/4100) = +83 us. Within 1 to absorb
+     * the float->int truncation path. */
+    const int expect = (int)(3.0f * (0.05f * TEST_K_CPS_PER_MPS) * 500.0f / 4100.0f + 0.5f);
     const int diff = g_pwm_l - expect;
     TEST_ASSERT_TRUE_MESSAGE(g_pwm_l != 0, "identity fallback drives the motor");
     TEST_ASSERT_TRUE_MESSAGE(diff <= 1 && diff >= -1, "identity pwm = 1500 + 500·cps/4100");
-    /* A command beyond fallback full scale (0.46 m/s -> ~4183 cps >
-     * 4100) saturates at the +500 us band end (offset +500), not at the
-     * raw cps number: the lookup — not the PID clamp — is what bounds
-     * the actuator here. */
+    /* A command near v_max (0.46 m/s -> ~2092 cps setpoint) plus the
+     * fully wound +1000 cps trim lands at f(3092) = +377 us: with the
+     * table as feedforward the lookup input is the setpoint plus a
+     * bounded trim, so the raw PID output (4183 cps, past the 4100
+     * fallback full scale) no longer drives the lookup to the +500 us
+     * band end — the trim band bounds how far off the setpoint point the
+     * actuator can be pushed. */
     drive_pid_still(0.46f, 40);
-    TEST_ASSERT_EQUAL_INT_MESSAGE(500, g_pwm_l, "identity clamps to the +500 us end");
+    const int expect_hi = (int)((0.46f * TEST_K_CPS_PER_MPS + 1000.0f) * 500.0f / 4100.0f + 0.5f);
+    const int diff_hi = g_pwm_l - expect_hi;
+    TEST_ASSERT_TRUE_MESSAGE(diff_hi <= 1 && diff_hi >= -1, "identity maps setpoint + trim");
+    TEST_ASSERT_TRUE_MESSAGE(g_pwm_l < 500, "bounded trim stays inside the identity band");
 }
 
 /* Acceptance (d): CAL_WRITE_TABLE applies on the running boot, CAL_CLEAR
@@ -2242,7 +2254,7 @@ static void test_caltab_write_clear_and_reboot_reload(void) {
     send_hello();
     step();
 
-    /* No table yet: identity fallback (~55 us at 0.05 m/s). */
+    /* No table yet: identity fallback (~83 us at 0.05 m/s). */
     drive_pid_still(0.05f, 40);
     const int identity = g_pwm_l;
     TEST_ASSERT_TRUE_MESSAGE(identity > 50, "identity fallback before any table");
@@ -2273,11 +2285,13 @@ static void test_caltab_write_clear_and_reboot_reload(void) {
     TEST_ASSERT_TRUE_MESSAGE(g_pwm_l > 0 && g_pwm_l < 100, "persisted table reloads at boot");
 }
 
-/* A loaded table's top cps point is the per-wheel PID anti-windup
- * saturation bound (pid.h contract): with a stuck encoder the integral
- * and output clamp at each side's table top — not the 8000 table-domain
- * cap — and CAL_CLEAR (identity fallback, no tighter bound known)
- * restores the 8000 default. */
+/* With the table as feedforward the per-wheel PID anti-windup bound is
+ * min(table top cps, ARLO_PID_TRIM_BAND_CPS) (pid.h contract): the PID
+ * output is applied only as a trim clamped to the trim band, so winding
+ * i_term beyond it could never be applied. A table top above the band
+ * (4100/5200 > 1000) therefore clamps at the band, CAL_CLEAR (identity
+ * fallback) keeps the band bound — no longer the 8000 domain cap — and a
+ * table top *below* the band clamps tighter at the table top. */
 static void test_caltab_top_bounds_pid_anti_windup(void) {
     uint8_t body[ARLO_CAL_WRITE_TABLE_BODY_BYTES];
 
@@ -2289,31 +2303,240 @@ static void test_caltab_top_bounds_pid_anti_windup(void) {
     send_cfg_set(ARLO_CFG_PID_KI_R, 2.0f);
     step();
 
-    /* Table with per-side tops: left 4100, right 5200 cps. */
+    /* Table with per-side tops, both above the trim band: left 4100,
+     * right 5200 cps. */
     make_cal_body_cps(body, 2000, 4100, 5200);
     send_cal_write(body);
     step();
 
     /* Stuck encoders (measured 0) at full v_max (0.5 m/s harness limit):
-     * the error stays ~2273 cps, so the integral saturates at each
-     * side's table top and the output clamps there too. */
+     * the error stays ~2273 cps, so both integrals saturate at the trim
+     * band (min(table top, 1000) = 1000 on each side) and the outputs
+     * clamp there too. */
     drive_pid_still(0.5f, 150);
-    TEST_ASSERT_EQUAL_FLOAT_MESSAGE(4100.0f, app.pid.left.i_term, "left i_term at table top");
-    TEST_ASSERT_EQUAL_FLOAT_MESSAGE(4100.0f, app.pid.left.out_cps, "left out at table top");
-    TEST_ASSERT_EQUAL_FLOAT_MESSAGE(5200.0f, app.pid.right.i_term, "right i_term at table top");
-    TEST_ASSERT_EQUAL_FLOAT_MESSAGE(5200.0f, app.pid.right.out_cps, "right out at table top");
+    TEST_ASSERT_EQUAL_FLOAT_MESSAGE(1000.0f, app.pid.left.i_term, "left i_term at the trim band");
+    TEST_ASSERT_EQUAL_FLOAT_MESSAGE(1000.0f, app.pid.left.out_cps, "left out at the trim band");
+    TEST_ASSERT_EQUAL_FLOAT_MESSAGE(1000.0f, app.pid.right.i_term, "right i_term at the trim band");
+    TEST_ASSERT_EQUAL_FLOAT_MESSAGE(1000.0f, app.pid.right.out_cps, "right out at the trim band");
 
-    /* CAL_CLEAR: identity fallback for this boot, so no tighter bound is
-     * known and the integral may climb past the old table top up to the
-     * 8000 domain cap (pid.h documents why the default stays). */
+    /* CAL_CLEAR: identity fallback for this boot. No table top is known,
+     * but the trim band still bounds the integral — it may NOT climb
+     * past the band toward the 8000 domain cap, because a trim beyond
+     * the band is never applied. */
     send_cal_clear();
     step();
     drive_pid_still(0.5f, 150);
-    TEST_ASSERT_TRUE_MESSAGE(app.pid.left.i_term > 4100.0f, "identity bound above the table top");
-    TEST_ASSERT_EQUAL_FLOAT_MESSAGE(ARLO_PID_CMD_CPS_MAX, app.pid.left.i_term,
-                                    "left back at the 8000 default");
-    TEST_ASSERT_EQUAL_FLOAT_MESSAGE(ARLO_PID_CMD_CPS_MAX, app.pid.right.i_term,
-                                    "right back at the 8000 default");
+    TEST_ASSERT_EQUAL_FLOAT_MESSAGE(1000.0f, app.pid.left.i_term,
+                                    "identity bound stays at the band");
+    TEST_ASSERT_EQUAL_FLOAT_MESSAGE(1000.0f, app.pid.right.i_term,
+                                    "identity bound stays at the band");
+
+    /* A slow wheel whose table top sits *below* the band clamps tighter
+     * at the table top: left 600, right 700 cps. */
+    make_cal_body_cps(body, 2000, 600, 700);
+    send_cal_write(body);
+    step();
+    drive_pid_still(0.5f, 40);
+    TEST_ASSERT_EQUAL_FLOAT_MESSAGE(600.0f, app.pid.left.i_term,
+                                    "left i_term at the low table top");
+    TEST_ASSERT_EQUAL_FLOAT_MESSAGE(600.0f, app.pid.left.out_cps, "left out at the low table top");
+    TEST_ASSERT_EQUAL_FLOAT_MESSAGE(700.0f, app.pid.right.i_term,
+                                    "right i_term at the low table top");
+    TEST_ASSERT_EQUAL_FLOAT_MESSAGE(700.0f, app.pid.right.out_cps,
+                                    "right out at the low table top");
+}
+
+/* A §6 cal body with an explicit low anchor: (pwm_lo, 0) -> (pwm_hi,
+ * cps_top) per side. pwm_lo > 1500 models the measured deadband knee
+ * (creep-at-knee anchor, §6 v0.11). */
+static void make_cal_body_knee(uint8_t *body, int pwm_lo, int pwm_hi, int cps_top) {
+    arlo_cal_write_table_fields_t f;
+    uint8_t arrays[128];
+    size_t len = 0;
+    size_t off = 0;
+    unsigned i;
+    memset(&f, 0, sizeof f);
+    f.n_left = 2;
+    f.n_right = 2;
+    for (i = 0; i < ARLO_CALTAB_MAX_POINTS; i++) {
+        f.pwm_l_us[i] = (int16_t)pwm_lo;
+        f.pwm_r_us[i] = (int16_t)pwm_lo;
+    }
+    f.pwm_l_us[1] = (int16_t)pwm_hi;
+    f.pwm_r_us[1] = (int16_t)pwm_hi;
+    f.cps_l[1] = (int16_t)cps_top;
+    f.cps_r[1] = (int16_t)cps_top;
+    for (i = 0; i < ARLO_CALTAB_MAX_POINTS; i++) {
+        put_u16_le(arrays + off, (uint16_t)f.pwm_l_us[i]);
+        off += 2;
+    }
+    for (i = 0; i < ARLO_CALTAB_MAX_POINTS; i++) {
+        put_u16_le(arrays + off, (uint16_t)f.cps_l[i]);
+        off += 2;
+    }
+    for (i = 0; i < ARLO_CALTAB_MAX_POINTS; i++) {
+        put_u16_le(arrays + off, (uint16_t)f.pwm_r_us[i]);
+        off += 2;
+    }
+    for (i = 0; i < ARLO_CALTAB_MAX_POINTS; i++) {
+        put_u16_le(arrays + off, (uint16_t)f.cps_r[i]);
+        off += 2;
+    }
+    f.table_crc = arlo_crc16_ccitt_false(arrays, off);
+    TEST_ASSERT_EQUAL_INT_MESSAGE(ARLO_OK, arlo_cal_write_table_encode(&f, body, 134, &len),
+                                  "cal encode");
+    TEST_ASSERT_EQUAL_INT_MESSAGE(134, (int)len, "cal body len");
+}
+
+/* tfc4.2 creep-at-knee through the feedforward path: a zero setpoint
+ * (and a zero trim) looks the table up at 0 cps, which returns the
+ * stored knee anchor pwm_z — not the forced neutral — so the control
+ * path lands the motor at the measured deadband knee. This is what the
+ * CMD_VEL timeout ramp-to-zero settles on too (pid.h ramp contract). */
+static void test_ff_zero_setpoint_lands_at_knee(void) {
+    uint8_t body[ARLO_CAL_WRITE_TABLE_BODY_BYTES];
+
+    send_hello();
+    step();
+    make_cal_body_knee(body, 1520, 2000, 4500);
+    send_cal_write(body);
+    step();
+    drive_pid_still(0.0f, 40);
+    TEST_ASSERT_EQUAL_INT_MESSAGE(20, g_pwm_l, "zero command lands at the knee anchor");
+}
+
+/* ---- table-as-feedforward vs pure feedback on a plant replica ----------
+ * (arlobot-tfc4.10 acceptance: reduced overshoot, less integral windup,
+ * tracking tolerance kept).
+ *
+ * The app drives its own plant replica through the encoder fake, using
+ * the sim plant model (adapters/sim/plant.h): first-order lag toward
+ * cps_ss = 9 cps/us * pwm offset, backward Euler at the 20 ms tick with
+ * tau = 100 ms. A shadow arlo_pid_t + the same table run the OLD pure-
+ * feedback law (pwm = f(out_cps), bound = table top) against a second
+ * replica, so both laws share identical PID math, gains, table and
+ * plant — only the pwm mapping and the anti-windup bound differ. */
+#define FF_CPS_PER_US 9.0f
+#define FF_LAG (0.02f / (0.02f + 0.1f))
+
+static void test_ff_reduces_overshoot_and_windup(void) {
+    uint8_t body[ARLO_CAL_WRITE_TABLE_BODY_BYTES];
+    arlo_set_mode_fields_t mode = {ARLO_MODE_PID};
+    arlo_cmd_vel_fields_t cmd = {0.4f, 0.0f};
+    uint8_t mbody[ARLO_SET_MODE_BODY_BYTES], cbody[ARLO_CMD_VEL_BODY_BYTES];
+    size_t n = 0;
+    static const arlo_pid_params_t old_params = {0.5f, 15.0f, 0.0f,   0.5f,   15.0f,
+                                                 0.0f, 0.16f, 0.035f, 1000.0f};
+    static const arlo_pid_limits_t old_limits = {0.5f, 2.0f, 20.0f, 4.0f};
+    int16_t cal_pwm[ARLO_CALTAB_MAX_POINTS];
+    int16_t cal_cps[ARLO_CALTAB_MAX_POINTS];
+    arlo_caltab_t old_cal;
+    arlo_pid_t old_pid;
+
+    send_hello();
+    step();
+    /* Aggressive integral + near-instant accel limit: the regime where
+     * the pure-feedback law must charge the integral to the whole
+     * operating point, winds up, and rings on the step. */
+    send_cfg_set(ARLO_CFG_PID_KP_L, 0.5f);
+    send_cfg_set(ARLO_CFG_PID_KI_L, 15.0f);
+    send_cfg_set(ARLO_CFG_PID_KP_R, 0.5f);
+    send_cfg_set(ARLO_CFG_PID_KI_R, 15.0f);
+    send_cfg_set(ARLO_CFG_LIM_ACCEL, 20.0f);
+    step();
+
+    /* Table = exact plant inverse: +500 us offset -> 4500 cps. */
+    make_cal_body_cps(body, 2000, 4500, 4500);
+    send_cal_write(body);
+    step();
+
+    /* Shadow old-law instance: same table, bound = table top (the
+     * pre-tfc4.10 semantics). */
+    for (unsigned i = 0; i < ARLO_CALTAB_MAX_POINTS; i++) {
+        cal_pwm[i] = 1500;
+        cal_cps[i] = 0;
+    }
+    cal_pwm[1] = 2000;
+    cal_cps[1] = 4500;
+    arlo_caltab_load(&old_cal, 2, cal_pwm, cal_cps);
+    arlo_pid_init(&old_pid, &old_params, &old_limits);
+    arlo_pid_set_saturation_bound(&old_pid, 4500.0f, 4500.0f);
+    arlo_pid_set_target(&old_pid, 0.4f, 0.0f);
+
+    /* Enter PID mode. */
+    TEST_ASSERT_EQUAL_INT(ARLO_OK, arlo_set_mode_encode(&mode, mbody, sizeof mbody, &n));
+    send_msg(ARLO_MSG_SET_MODE, mbody, n);
+    step();
+
+    const float sp = 0.4f * TEST_K_CPS_PER_MPS; /* ~1819 cps */
+    float cps_new = 0.0f, cps_old = 0.0f;
+    float enc_frac = 0.0f;
+    float peak_new = 0.0f, peak_old = 0.0f;
+    float max_i_new = 0.0f, max_i_old = 0.0f;
+    float tail_sum = 0.0f;
+
+    for (int i = 0; i < 150; i++) { /* 3 s at the fixed 20 ms tick */
+        n = 0;
+        TEST_ASSERT_EQUAL_INT(ARLO_OK, arlo_cmd_vel_encode(&cmd, cbody, sizeof cbody, &n));
+        send_msg(ARLO_MSG_CMD_VEL, cbody, n);
+        g_now += 20U;
+        g_out_len = 0;
+        step();
+        /* New law: the app wrote g_pwm_l; step the replica and feed the
+         * encoder fake for the next tick (counts = cps * dt * cpr/60s,
+         * i.e. cps * dt with cpr = 1000 per... cps is counts/s). */
+        cps_new += (FF_CPS_PER_US * (float)g_pwm_l - cps_new) * FF_LAG;
+        enc_frac += cps_new * 0.02f;
+        g_enc_l = (int32_t)enc_frac;
+        /* Old law: shadow PID -> f(out_cps) -> second replica. Gate the
+         * replica input to center while the app's settle hold is open so
+         * both plants start moving on the same tick. */
+        arlo_pid_update(&old_pid, cps_old, cps_old);
+        const int pwm_old =
+            app.modectl.settle_hold
+                ? 0
+                : (int)arlo_caltab_pwm_for_cps(&old_cal, (int16_t)old_pid.left.out_cps) -
+                      MOTOR_PWM_CENTER_US;
+        cps_old += (FF_CPS_PER_US * (float)pwm_old - cps_old) * FF_LAG;
+
+        if (cps_new > peak_new) {
+            peak_new = cps_new;
+        }
+        if (cps_old > peak_old) {
+            peak_old = cps_old;
+        }
+        const float ai_new = fabsf(app.pid.left.i_term);
+        const float ai_old = fabsf(old_pid.left.i_term);
+        if (ai_new > max_i_new) {
+            max_i_new = ai_new;
+        }
+        if (ai_old > max_i_old) {
+            max_i_old = ai_old;
+        }
+        if (i >= 125) { /* settle tail: last 0.5 s mean for tracking */
+            tail_sum += cps_new;
+        }
+    }
+    const float tail_mean = tail_sum / 25.0f;
+
+    /* (a) Overshoot on the step-up: the pure-feedback law rings past the
+     * setpoint; the trim clamp bounds the feedforward peak. */
+    TEST_ASSERT_TRUE_MESSAGE(peak_old > sp, "old law overshoots the step");
+    TEST_ASSERT_TRUE_MESSAGE(peak_new < peak_old, "feedforward reduces overshoot");
+
+    /* (b) Windup: the old law must charge i_term to the whole operating
+     * point (~sp) to hold speed; the new law settles near zero (trim ~0
+     * at the table's operating point) and never winds past the band. */
+    TEST_ASSERT_TRUE_MESSAGE(max_i_old > 0.8f * sp, "old law winds i_term to the operating point");
+    TEST_ASSERT_TRUE_MESSAGE(max_i_new <= 1000.0f + 1.0f, "new i_term bounded by the trim band");
+    TEST_ASSERT_TRUE_MESSAGE(fabsf(app.pid.left.i_term) < 0.2f * sp,
+                             "new law settles i_term near 0");
+    TEST_ASSERT_TRUE_MESSAGE(fabsf(old_pid.left.i_term) > 0.8f * sp, "old law holds i_term at ~sp");
+
+    /* (c) Tracking: the feedforward loop still lands on the setpoint
+     * within the cal-capture §10 recovery tolerance max(2 %, 50 cps). */
+    const float tol = 0.02f * sp > 50.0f ? 0.02f * sp : 50.0f;
+    TEST_ASSERT_TRUE_MESSAGE(fabsf(tail_mean - sp) <= tol, "feedforward loop tracks the setpoint");
 }
 
 /* ---- telemetry scheduling + STATUS diagnostics (arlobot-thlj.12) -------- */
@@ -2816,6 +3039,8 @@ int main(void) {
     RUN_TEST(test_caltab_identity_fallback_drives);
     RUN_TEST(test_caltab_write_clear_and_reboot_reload);
     RUN_TEST(test_caltab_top_bounds_pid_anti_windup);
+    RUN_TEST(test_ff_zero_setpoint_lands_at_knee);
+    RUN_TEST(test_ff_reduces_overshoot_and_windup);
     RUN_TEST(test_telem_nondivisor_rate_average);
     RUN_TEST(test_telem_zero_rate_off);
     RUN_TEST(test_telem_rom_default_rates);
