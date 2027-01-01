@@ -46,7 +46,10 @@ build-tools/arlobot_sim --tcp "127.0.0.1:$port" --nvm-file "$nvm" \
   >/tmp/arlobot-bench-sim.log 2>&1 &
 sim=$!
 cleanup() {
+  # kill only signals; wait reaps the child so it never lingers as a zombie
+  # under a parent that does not reap (the socket-mode docker shim).
   kill "$sim" 2>/dev/null || true
+  wait "$sim" 2>/dev/null || true
   rm -f "$nvm"
 }
 trap 'cleanup' EXIT INT TERM

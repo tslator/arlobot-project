@@ -57,7 +57,9 @@ needs_cal=0
 port=$(python3 -c 'import socket; s = socket.socket(); s.bind(("127.0.0.1", 0)); print(s.getsockname()[1])')
 "$sim_bin" --tcp "127.0.0.1:$port" --nvm-file "$nvm" &
 sim_pid=$!
-trap 'kill "$sim_pid" 2>/dev/null || true' EXIT INT TERM
+# wait reaps the sim after kill so it cannot linger as a zombie under a
+# parent that does not reap (the socket-mode docker shim).
+trap 'kill "$sim_pid" 2>/dev/null || true; wait "$sim_pid" 2>/dev/null || true' EXIT INT TERM
 
 python3 - "$port" <<'EOF'
 import socket
