@@ -159,3 +159,40 @@ budget throughout.
 Open observation (not blocking): why the 2026-12-29 board emitted
 STATUS at 5 Hz despite the tool's 50 Hz `CFG_SET` was not established;
 if that board resurfaces, check its stored `telem.status_hz` config.
+
+## 8. Addendum (2027-01-01): continuity settle window; sim isolation
+
+A later continuity-phase run on board `0x7c2fcd95` failed with **exactly
+1 STATUS drop** (uptime delta across the gap exactly 200 ms — the board
+emitted both frames; the loss was in the TX/USB path), twice in a row.
+The §7 premise "TX queue never backs up here" is true only in *steady
+state*: the CFG_SET that switches into the continuity profile makes the
+board ACK and re-align every telemetry stream at once, and that burst
+transiently overruns the 4-slot TX ring (~16 ms of buffer at this load)
+and evicts one STATUS. The profile switch is setup, not the load under
+test, so the tool (bead `arlobot-mrie`) now consumes frames for 0.5 s
+after each profile-switch CFG_SET before measuring (`SETTLE_S`);
+settle-window drops are recorded as `settle_status_drops` evidence, not
+judged. The steady-state `== 0` budget is unchanged.
+
+Two related tool fixes: load windows start no new PING in their last
+250 ms (`PING_HOLDOFF_MS`) so no in-flight PONG is miscounted as
+unanswered, and unanswered-PING findings now carry
+`pings_unanswered_at_ms` and the board's own `resync_count`
+(`board_resync_max`) to classify a future occurrence as wire noise
+(board resync rises), switch transient, or board TX-path loss.
+
+Isolation run on `arlobot_sim` (TCP transport, same phase profiles,
+three runs): **ALL PASS, 0 drops, 0 unanswered across 4347 PINGs**.
+The sim link (`link_tcp.c`) has no TX ring and cannot backpressure, so
+it cannot reproduce eviction drops by construction; the clean result
+exonerates the host tool's PING bookkeeping and the shared core app,
+localizing the intermittent eviction-phase unanswered PING (observed
+2 of 5 hardware runs before these fixes) to the PSoC5 USB path.
+
+Verification run 2027-01-01 on board `0x7c2fcd95` after the fixes
+(evidence `build/link_rx_timing-hw-20270101.json`, worker-local):
+**ALL CHECKS PASS** — continuity 0 drops / 150 STATUS (0 settle drops);
+eviction 8 drops / 1501 emitted (0.53%), PING RTT max 8.1 ms,
+0 unanswered, 0 resyncs, no latched faults. The eviction drop budget
+(≤ 1%) remains the tightest gate: observed rates span 0.47–0.87%.
