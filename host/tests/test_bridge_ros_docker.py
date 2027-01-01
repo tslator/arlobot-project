@@ -321,6 +321,81 @@ def test_T2_estop_rising_edge_latches_and_clears(probe, sim, bridge):
 
 # -- T3: kill sim mid-session → zero + stale + odom stop --------------------------
 
+# §7.1 T3 frozen threshold: ``cmd_vel`` zeroed within 500 ms of the loss.
+# The value is read from the same frozen codec constant the supervisor's
+# loss detector enforces, so the test asserts the contract itself and
+# cannot silently drift from it. This is the bound the MEASURED latency
+# must fit inside — never a relaxed poll timeout (gap G1, arlobot-ourl.3).
+SAFE_STOP_DEADLINE_S = codec.TIMING_HOST_LINK_LOSS_MS / 1000.0
+
+# Polling may continue briefly past the deadline so a late zero is still
+# recorded for the failure diagnostics; the assertion below always
+# measures the raw elapsed time against SAFE_STOP_DEADLINE_S, never
+# against this collection window.
+OBSERVATION_TAIL_S = 0.5
+
+
+def first_zero_cmd_vel_after(probe: Probe, start: float) -> float | None:
+    """End observation event: monotonic timestamp of the first zero-valued
+    ``cmd_vel`` the probe received at or after ``start`` (None if none)."""
+    return next(
+        (
+            t
+            for t, m in probe.records["/cmd_vel"]
+            if t >= start and m.linear.x == 0.0 and m.angular.z == 0.0
+        ),
+        None,
+    )
+
+
+def assert_zero_within_safe_stop(
+    t_start: float,
+    t_zero: float | None,
+    *,
+    deadline: float = SAFE_STOP_DEADLINE_S,
+) -> float:
+    """Assert the measured kill→zero latency fits the frozen §7.1 T3 bound.
+
+    Pure timing arithmetic (so the threshold is itself testable — see the
+    negative control): a missing observation, or any elapsed time over the
+    deadline, raises AssertionError. Exactly the deadline passes ("within
+    500 ms" is inclusive)."""
+    if t_zero is None:
+        raise AssertionError(
+            f"§7.1 T3 violated: no zero cmd_vel observed at all "
+            f"(bound {deadline * 1000:.0f} ms after the start event)"
+        )
+    elapsed = t_zero - t_start
+    if elapsed > deadline:
+        raise AssertionError(
+            f"§7.1 T3 violated: cmd_vel zeroed {elapsed * 1000:.0f} ms after "
+            f"the start event — over the frozen {deadline * 1000:.0f} ms bound"
+        )
+    return elapsed
+
+
+def t3_diagnostics(probe: Probe, killed: float, t_zero: float | None) -> str:
+    """Failure timeline for a T3 threshold miss: every ``cmd_vel``/``status``
+    the probe saw around the kill, relative to the start event, so a late
+    or missing zero is diagnosable from the report alone."""
+    lines = [f"T3 timeline (t=0 at sim kill {killed:.6f}):"]
+    for t, m in probe.records["/cmd_vel"]:
+        if t >= killed - 0.001:
+            lines.append(
+                f"  cmd_vel +{(t - killed) * 1000:7.1f} ms  "
+                f"v={m.linear.x:.3f} w={m.angular.z:.3f}"
+            )
+    for t, m in probe.records["/status"]:
+        if t >= killed - 0.001:
+            lines.append(f"  status  +{(t - killed) * 1000:7.1f} ms  stale={m.stale}")
+    last_odom = max((t for t, _m in probe.records["/odom"]), default=None)
+    lines.append(
+        "  last odom "
+        + (f"+{(last_odom - killed) * 1000:.1f} ms" if last_odom else "never")
+    )
+    lines.append(f"  first zero cmd_vel: {t_zero if t_zero is not None else 'never'}")
+    return "\n".join(lines)
+
 
 def test_T3_kill_sim_zeroes_cmd_vel_and_goes_stale(probe, sim, bridge):
     _proc, _relay = bridge(sim.port)
@@ -329,19 +404,37 @@ def test_T3_kill_sim_zeroes_cmd_vel_and_goes_stale(probe, sim, bridge):
         lambda: probe.seen("/odom"), 5.0, "odom flowing before kill", poll=probe.spin
     )
 
+    # Observation events (§7.1 T3): start = monotonic timestamp of the sim
+    # kill; end = monotonic timestamp of the first zero cmd_vel received on
+    # the ROS topic (the probe stamps every message at callback time, one
+    # monotonic clock with the kill event).
     killed = time.monotonic()
     sim.proc.kill()
     sim.proc.wait(timeout=5)
 
-    def zeroed() -> bool:
+    # Poll only to collect the end event; the bound is asserted on the
+    # measured elapsed time below, not on this window.
+    while time.monotonic() < killed + SAFE_STOP_DEADLINE_S + OBSERVATION_TAIL_S:
         probe.spin()
-        return any(
-            t >= killed and m.linear.x == 0.0 and m.angular.z == 0.0
-            for t, m in probe.records["/cmd_vel"]
-        )
+        if first_zero_cmd_vel_after(probe, killed) is not None:
+            break
 
-    # protocol §3.2: zero within the 500 ms loss window (+ loop slack).
-    wait_until(zeroed, 0.8, "zero cmd_vel after kill")
+    t_zero = first_zero_cmd_vel_after(probe, killed)
+    try:
+        elapsed = assert_zero_within_safe_stop(killed, t_zero)
+    except AssertionError as exc:
+        pytest.fail(f"{exc}\n{t3_diagnostics(probe, killed, t_zero)}")
+    print(f"T3: cmd_vel zeroed {elapsed * 1000:.0f} ms after sim kill")
+
+    # Negative control: the same assertion must reject a deliberately
+    # delayed observation — the real end event shifted a full deadline
+    # past the start, proving the bound is enforced, not tautological.
+    with pytest.raises(AssertionError):
+        assert_zero_within_safe_stop(killed, t_zero + SAFE_STOP_DEADLINE_S)
+
+    # Separately bounded checks — neither is part of the 500 ms cmd_vel
+    # bound: staleness lands via the fail-safe path (stale STATUS keeps
+    # flowing ≥ 1 Hz, §7.1) and odom stops.
     wait_until(
         lambda: bool(probe.seen("/status")) and probe.last("/status").stale,
         2.0,
@@ -354,6 +447,20 @@ def test_T3_kill_sim_zeroes_cmd_vel_and_goes_stale(probe, sim, bridge):
     time.sleep(1.0)
     probe.spin()
     assert not probe.fresh("/odom", last_odom + 0.001), "odom must stop while stale"
+
+
+def test_T3_negative_control_threshold_rejects_delayed_observation():
+    """The T3 threshold check must be a real bound, not a tautology: the
+    pure timing assertion accepts an observation exactly at the bound and
+    rejects every controlled over-threshold one (and a missing one)."""
+    assert assert_zero_within_safe_stop(0.0, SAFE_STOP_DEADLINE_S) == pytest.approx(
+        SAFE_STOP_DEADLINE_S
+    )
+    for late in (SAFE_STOP_DEADLINE_S + 0.001, 0.650, 5.0):
+        with pytest.raises(AssertionError):
+            assert_zero_within_safe_stop(0.0, late)
+    with pytest.raises(AssertionError):
+        assert_zero_within_safe_stop(0.0, None)
 
 
 # -- T4: B6 floor via live CFG_SET, never CFG_SAVE, restore on teardown -----------

@@ -189,15 +189,22 @@ runs is not built into the compose file.
 
 The B2 live tests (bead [arlobot-47e]) run in the same image. The tests
 expect the sim at `<repo>/build/arlobot_sim`, so point that path at the
-image's build tree before running:
+image's build tree before running. Two environment notes: `-U` is needed
+because Humble's apt `python3-pytest` (6.2.x) predates APIs the suite's
+`conftest.py` uses, and `PYTEST_DISABLE_PLUGIN_AUTOLOAD` is needed because
+Humble's `launch_testing` pytest entry points are incompatible with modern
+pytest (they abort collection with a `PluginValidationError`); the suite's
+`--random-order` addopt then has to be enabled explicitly with
+`-p random_order`:
 
 ```bash
 docker run --rm arlobot-bridge:dev bash -lc '
   mkdir -p /opt/arlobot/repo/build
   ln -sf /opt/arlobot/firmware-build/arlobot_sim /opt/arlobot/repo/build/arlobot_sim
   . $ARLBOT_SETUP
-  python3 -m pip --no-cache-dir install pytest
-  pytest /opt/arlobot/repo/host/tests/test_bridge_ros_docker.py'
+  python3 -m pip --no-cache-dir install -U pytest pytest-random-order
+  export PYTEST_DISABLE_PLUGIN_AUTOLOAD=1
+  pytest /opt/arlobot/repo/host/tests/test_bridge_ros_docker.py -p random_order'
 ```
 
 ## CI
