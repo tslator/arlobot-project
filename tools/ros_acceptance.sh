@@ -20,22 +20,22 @@
 #   - docker (or podman-docker) CLI with a reachable daemon
 #   - the bridge image:  ./tools/make.sh bridge
 #   - `docker compose` (Leg B)
-#   - this checkout visible to the daemon (see ARLBOT_ROS_HOST_REPO below)
+#   - this checkout visible to the daemon (see ARLOBOT_ROS_HOST_REPO below)
 #
 # Environment knobs:
-#   ARLBOT_ROS_IMAGE       bridge image tag (default arlobot-bridge:dev)
-#   ARLBOT_ROS_HOST_REPO   path of THIS checkout as the docker daemon sees it.
+#   ARLOBOT_ROS_IMAGE       bridge image tag (default arlobot-bridge:dev)
+#   ARLOBOT_ROS_HOST_REPO   path of THIS checkout as the docker daemon sees it.
 #                          Default: the repo root. Set it when the daemon runs
 #                          outside this container/mount namespace and the repo
 #                          is bind-mounted at a different host path.
-#   ARLBOT_ROS_REPORT_DIR  report directory (default reports/ros-acceptance)
+#   ARLOBOT_ROS_REPORT_DIR  report directory (default reports/ros-acceptance)
 #   DOCKER_HOST            standard docker variable; if unset and
 #                          /run/docker.sock exists, that socket is used (the
 #                          documented daemon path on the project bench host).
 #
 # Output: a timestamped Markdown report (verdict, per-case executed/failed/
 # skipped lists, environment block, diagnostics) plus raw per-leg logs under
-# $ARLBOT_ROS_REPORT_DIR, and a console summary.
+# $ARLOBOT_ROS_REPORT_DIR, and a console summary.
 #
 # Exit codes (same verdict semantics as the acceptance axis, inventory §9):
 #   0  PASS       — every case executed and passed, both legs ran
@@ -53,9 +53,9 @@ set -eu
 repo_root=$(cd "$(dirname "$0")/.." && pwd)
 cd "$repo_root"
 
-image=${ARLBOT_ROS_IMAGE:-arlobot-bridge:dev}
-host_repo=${ARLBOT_ROS_HOST_REPO:-$repo_root}
-report_dir=${ARLBOT_ROS_REPORT_DIR:-reports/ros-acceptance}
+image=${ARLOBOT_ROS_IMAGE:-arlobot-bridge:dev}
+host_repo=${ARLOBOT_ROS_HOST_REPO:-$repo_root}
+report_dir=${ARLOBOT_ROS_REPORT_DIR:-reports/ros-acceptance}
 test_file="host/tests/test_bridge_ros_docker.py"
 ts=$(date -u +%Y%m%dT%H%M%SZ)
 mkdir -p "$report_dir"
@@ -116,7 +116,7 @@ else
       test -f "/arlo-probe/$test_file" >/dev/null 2>&1; then
       note "ok    daemon sees the checkout at $host_repo"
     else
-      note "FAIL  docker daemon cannot see this checkout at $host_repo ($test_file not found inside the probe container). If the daemon runs outside this mount namespace, set ARLBOT_ROS_HOST_REPO to the host path of the same tree."
+      note "FAIL  docker daemon cannot see this checkout at $host_repo ($test_file not found inside the probe container). If the daemon runs outside this mount namespace, set ARLOBOT_ROS_HOST_REPO to the host path of the same tree."
       prereq_fail=1
     fi
   fi
@@ -133,7 +133,7 @@ run_leg_a() { # $1 = log file; sets leg_a_rc
     set -e
     mkdir -p /opt/arlobot/repo/build
     ln -sf /opt/arlobot/firmware-build/arlobot_sim /opt/arlobot/repo/build/arlobot_sim
-    . "$ARLBOT_SETUP"
+    . "$ARLOBOT_SETUP"
     python3 -m pip --no-cache-dir -q install -U pytest pytest-random-order ./repo/host
     export PYTEST_DISABLE_PLUGIN_AUTOLOAD=1
     python3 -m pytest repo/host/tests/test_bridge_ros_docker.py \

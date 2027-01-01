@@ -19,20 +19,20 @@
 #   * Named volume over /work/.venv isolates the container's uv venv from
 #     the host .venv (different Python/glibc would clobber it).
 #   * Named volumes for ccache + uv cache keep repeat runs warm.
-#   * ARLBOT_MOUNT_LABEL (default ":z") covers podman+SELinux hosts; docker
+#   * ARLOBOT_MOUNT_LABEL (default ":z") covers podman+SELinux hosts; docker
 #     on non-SELinux hosts accepts and ignores it. Set it empty to disable.
-#   * ARLBOT_PTRACE=1 adds SYS_PTRACE (needed by gdb/strace on docker).
+#   * ARLOBOT_PTRACE=1 adds SYS_PTRACE (needed by gdb/strace on docker).
 #   * If a volume was seeded with the wrong uid/mode (pre-1777 image),
 #     recreate it: docker volume rm arlobot-tools-{venv,ccache,uv}.
 #     Fresh volumes inherit the image's 1777 cache dirs, so any host uid
 #     (e.g. the GitHub runner's 1001) can write them.
 #
 # Environment overrides:
-#   ARLBOT_TOOLS_IMAGE    image tag          (default arlobot-tools:dev)
-#   ARLBOT_CONTAINER_CLI  docker|podman      (default: first found)
-#   ARLBOT_MOUNT_LABEL    bind-mount label   (default ":z")
-#   ARLBOT_PTRACE         1 → --cap-add SYS_PTRACE
-#   ARLBOT_NETWORK        (default unset) passes --network <value>; use
+#   ARLOBOT_TOOLS_IMAGE    image tag          (default arlobot-tools:dev)
+#   ARLOBOT_CONTAINER_CLI  docker|podman      (default: first found)
+#   ARLOBOT_MOUNT_LABEL    bind-mount label   (default ":z")
+#   ARLOBOT_PTRACE         1 → --cap-add SYS_PTRACE
+#   ARLOBOT_NETWORK        (default unset) passes --network <value>; use
 #                         `host` for the two-terminal sim/tui operator flow
 #                         (make sim + make tui share the host loopback).
 #                         A non-empty value is validated before the CLI runs:
@@ -42,12 +42,12 @@
 #                         hex network ids pass). Invalid values fail with an
 #                         ERROR instead of reaching the CLI, and a valid
 #                         value is always passed as exactly ONE argument.
-#   ARLBOT_DEVICE         (default unset) passes --device <path>:<path> so a
+#   ARLOBOT_DEVICE         (default unset) passes --device <path>:<path> so a
 #                         bench device node (e.g. /dev/ttyACM1) reaches the
 #                         container for `make hw` runs (bead arlobot-vi1x).
 #
-# ARLBOT_BUILD_DIR, ARLBOT_TOOL_PREFERENCE, ARLBOT_BUILD_JOBS,
-# ARLBOT_TEST_JOBS, and ARLBOT_PYTEST_JOBS (tools/ci.sh switches) are
+# ARLOBOT_BUILD_DIR, ARLOBOT_TOOL_PREFERENCE, ARLOBOT_BUILD_JOBS,
+# ARLOBOT_TEST_JOBS, and ARLOBOT_PYTEST_JOBS (tools/ci.sh switches) are
 # forwarded into the container when set in the environment.
 #
 # Known limitation (bead arlobot-n2x): under the opencode-container socket
@@ -66,17 +66,17 @@ set -eu
 
 repo_root=$(cd "$(dirname "$0")/.." && pwd)
 
-image=${ARLBOT_TOOLS_IMAGE:-arlobot-tools:dev}
-label=${ARLBOT_MOUNT_LABEL-:z}
+image=${ARLOBOT_TOOLS_IMAGE:-arlobot-tools:dev}
+label=${ARLOBOT_MOUNT_LABEL-:z}
 
 # ---- container CLI -----------------------------------------------------------
-cli=${ARLBOT_CONTAINER_CLI:-}
+cli=${ARLOBOT_CONTAINER_CLI:-}
 if [ -z "$cli" ]; then
   for c in docker podman; do
     if command -v "$c" >/dev/null 2>&1; then cli=$c; break; fi
   done
 fi
-[ -n "$cli" ] || { echo "ERROR: no docker/podman CLI found (set ARLBOT_CONTAINER_CLI)" >&2; exit 1; }
+[ -n "$cli" ] || { echo "ERROR: no docker/podman CLI found (set ARLOBOT_CONTAINER_CLI)" >&2; exit 1; }
 engine_info=$("$cli" info 2>/dev/null) || {
   echo "ERROR: '$cli' found but no daemon is reachable." >&2
   echo "  Inside opencode-container this needs OPENCODE_CONTAINER_CONTAINERS=socket." >&2
@@ -115,11 +115,11 @@ fi
 ttyopt=""
 if [ -t 1 ]; then ttyopt="-it"; fi
 ptraceopt=""
-if [ "${ARLBOT_PTRACE:-}" = "1" ]; then ptraceopt="--cap-add=SYS_PTRACE"; fi
-# ARLBOT_NETWORK (bead arlobot-igu): each run.sh call is its own container
+if [ "${ARLOBOT_PTRACE:-}" = "1" ]; then ptraceopt="--cap-add=SYS_PTRACE"; fi
+# ARLOBOT_NETWORK (bead arlobot-igu): each run.sh call is its own container
 # with its own loopback, so the two-terminal operator flow (make sim in one
 # terminal, make tui in another) needs a shared network namespace: set
-# ARLBOT_NETWORK=host. Unset default → no --network flag: default behavior
+# ARLOBOT_NETWORK=host. Unset default → no --network flag: default behavior
 # is byte-identical and CI is untouched.
 #
 # Validation (bead arlobot-4jd6.36): the value must be a single safe token —
@@ -130,39 +130,39 @@ if [ "${ARLBOT_PTRACE:-}" = "1" ]; then ptraceopt="--cap-add=SYS_PTRACE"; fi
 # CLI is invoked.
 netopt1=""
 netopt2=""
-if [ -n "${ARLBOT_NETWORK:-}" ]; then
-  case $ARLBOT_NETWORK in
+if [ -n "${ARLOBOT_NETWORK:-}" ]; then
+  case $ARLOBOT_NETWORK in
     -* | .* | *[!a-zA-Z0-9_.:/-]*) net_invalid=1 ;;
     container:[a-zA-Z0-9][a-zA-Z0-9_.-]*) net_invalid=0 ;;
     *:*) net_invalid=1 ;;
     *) net_invalid=0 ;;
   esac
   if [ "$net_invalid" = 1 ]; then
-    printf "ERROR: ARLBOT_NETWORK: invalid value '%s' (expected a Docker network name, network id, host/bridge/none, or container:<name>)\n" "$ARLBOT_NETWORK" >&2
+    printf "ERROR: ARLOBOT_NETWORK: invalid value '%s' (expected a Docker network name, network id, host/bridge/none, or container:<name>)\n" "$ARLOBOT_NETWORK" >&2
     exit 1
   fi
   netopt1="--network"
-  netopt2="$ARLBOT_NETWORK"
+  netopt2="$ARLOBOT_NETWORK"
 fi
 
-# ARLBOT_DEVICE (bead arlobot-vi1x): pass one host device node (e.g.
+# ARLOBOT_DEVICE (bead arlobot-vi1x): pass one host device node (e.g.
 # /dev/ttyACM1) into the container for hardware-in-the-loop bench runs
 # (`make hw psoc5 <device>`). Unset default → no --device flag: every
 # other run, CI included, is byte-identical. The host node must already
 # be readable/writable by the invoking user (rootless podman maps
 # container root back to it), so grant access host-side first (udev rule
-# or a one-off chmod). Validated like ARLBOT_NETWORK: a plain path token,
+# or a one-off chmod). Validated like ARLOBOT_NETWORK: a plain path token,
 # passed as exactly ONE argument, never word-split option injection.
 devopt1=""
 devopt2=""
-if [ -n "${ARLBOT_DEVICE:-}" ]; then
-  case $ARLBOT_DEVICE in
+if [ -n "${ARLOBOT_DEVICE:-}" ]; then
+  case $ARLOBOT_DEVICE in
     -* | *[!a-zA-Z0-9/._-]*)
-      printf "ERROR: ARLBOT_DEVICE: invalid value '%s' (expected a plain device path such as /dev/ttyACM1)\n" "$ARLBOT_DEVICE" >&2
+      printf "ERROR: ARLOBOT_DEVICE: invalid value '%s' (expected a plain device path such as /dev/ttyACM1)\n" "$ARLOBOT_DEVICE" >&2
       exit 1 ;;
   esac
   devopt1="--device"
-  devopt2="$ARLBOT_DEVICE:$ARLBOT_DEVICE"
+  devopt2="$ARLOBOT_DEVICE:$ARLOBOT_DEVICE"
 fi
 
 [ $# -gt 0 ] || set -- sh
@@ -181,11 +181,11 @@ exec "$cli" run --rm \
   -v arlobot-tools-uv:/cache \
   -w /work \
   -e HOME=/tmp \
-  -e ARLBOT_BUILD_DIR \
-  -e ARLBOT_TOOL_PREFERENCE \
-  -e ARLBOT_BUILD_JOBS \
-  -e ARLBOT_TEST_JOBS \
-  -e ARLBOT_PYTEST_JOBS \
+  -e ARLOBOT_BUILD_DIR \
+  -e ARLOBOT_TOOL_PREFERENCE \
+  -e ARLOBOT_BUILD_JOBS \
+  -e ARLOBOT_TEST_JOBS \
+  -e ARLOBOT_PYTEST_JOBS \
   $ttyopt $ptraceopt ${netopt1:+"$netopt1"} ${netopt2:+"$netopt2"} \
   ${devopt1:+"$devopt1"} ${devopt2:+"$devopt2"} \
   "$image" "$@"

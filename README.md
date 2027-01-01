@@ -74,7 +74,7 @@ make test-times            # per-test timing baseline (ctest + pytest --duration
 ```
 
 Artifacts land in `build-tools/` (the container's CMake tree,
-`ARLBOT_BUILD_DIR`): `arlobot_sim` plus the fault-injection twin
+`ARLOBOT_BUILD_DIR`): `arlobot_sim` plus the fault-injection twin
 `arlobot_sim_fi`. Simulator-backed host tests use the selected build tree
 rather than an older `build*` tree; a missing selected binary is an error.
 Direct pytest runs can override the simulator with `ARLOBOT_SIM`. Never share
@@ -92,7 +92,7 @@ make sim             # Terminal 1: arlobot_sim on 127.0.0.1:5760 (Ctrl+C stops i
 make tui             # Terminal 2: arlo-tui against it (.venv/bin/arlo-tui --port 5760)
 ```
 
-Both use host networking (`ARLBOT_NETWORK=host` in `tools/run.sh`): each
+Both use host networking (`ARLOBOT_NETWORK=host` in `tools/run.sh`): each
 `tools/run.sh` call is its own `docker run --rm` container with its own
 loopback, so without `--network host` the two containers could not see each
 other (the client gets "Connection refused"). `make sim` runs the already
@@ -135,7 +135,7 @@ sim: `arlo-tui --port 5760`.
 This must be a single container: each `tools/run.sh` / `make shell` call is
 a separate `docker run --rm` container with its own loopback and network
 namespace (which is exactly why the two-terminal flow above sets
-`ARLBOT_NETWORK=host`), so a sim listening in one plain container is
+`ARLOBOT_NETWORK=host`), so a sim listening in one plain container is
 unreachable from another. The CI sim-smoke passes for the same reason in
 reverse — `tools/ci.sh` runs the sim and the client inside one container.
 

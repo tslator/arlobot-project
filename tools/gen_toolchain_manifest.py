@@ -57,7 +57,7 @@ def main():
         if v:
             tools[name] = v
     manifest = {
-        "image": os.environ.get("ARLBOT_TOOLS_IMAGE", "arlobot-tools:dev"),
+        "image": os.environ.get("ARLOBOT_TOOLS_IMAGE", "arlobot-tools:dev"),
         "python": ".".join(map(str, sys.version_info[:3])),
         "tools": tools,
         "uv": probe("uv"),

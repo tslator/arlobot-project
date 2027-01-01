@@ -58,12 +58,12 @@
 #     old zig cc sandbox fallback is retired).
 #   * pytest/ruff/black: prefer the pinned .venv copies (reproducible); fall
 #     back to system copies if no .venv exists.
-#   * ARLBOT_TOOL_PREFERENCE=system|venv (default system) makes the above
+#   * ARLOBOT_TOOL_PREFERENCE=system|venv (default system) makes the above
 #     explicit (ADR-0027 follow-up, bead arlobot-vlh): `venv` forbids the
 #     silent system fallback — a missing pinned copy is a hard error, so gate
 #     results are reproducible regardless of host fatness (tools-container
 #     design §4).
-#   * ARLBOT_BUILD_DIR (default build) selects the CMake build tree — one
+#   * ARLOBOT_BUILD_DIR (default build) selects the CMake build tree — one
 #     cache per toolchain; never share a cache between host and container
 #     flows (ADR-0027 decision 2).
 #   * ADR-0028: the tools container image + uv.lock are the source of truth
@@ -74,28 +74,28 @@
 #   tools/ci.sh                 # all steps
 #   tools/ci.sh build test      # only the named steps (canonical order kept)
 # Step names: codegen build test sim cal format docker valgrind sanitize beads-lint (default) + plt-scan tsan (opt-in)
-# Environment: ARLBOT_BUILD_DIR, ARLBOT_TOOL_PREFERENCE (see policy above),
-#   ARLBOT_SANITIZE_BUILD_DIR (default "${ARLBOT_BUILD_DIR}-sanitize"),
-#   ARLBOT_TSAN_BUILD_DIR (default "${ARLBOT_BUILD_DIR}-tsan"),
-#   ARLBOT_BUILD_JOBS (default: container-visible CPUs),
-#   ARLBOT_TEST_JOBS (default: container-visible CPUs),
-#   ARLBOT_PYTEST_JOBS (default: 4; 0 runs pytest serially).
+# Environment: ARLOBOT_BUILD_DIR, ARLOBOT_TOOL_PREFERENCE (see policy above),
+#   ARLOBOT_SANITIZE_BUILD_DIR (default "${ARLOBOT_BUILD_DIR}-sanitize"),
+#   ARLOBOT_TSAN_BUILD_DIR (default "${ARLOBOT_BUILD_DIR}-tsan"),
+#   ARLOBOT_BUILD_JOBS (default: container-visible CPUs),
+#   ARLOBOT_TEST_JOBS (default: container-visible CPUs),
+#   ARLOBOT_PYTEST_JOBS (default: 4; 0 runs pytest serially).
 set -eu
 (set -o pipefail) 2>/dev/null && set -o pipefail  # bash/zsh/new dash only
 
 repo_root=$(cd "$(dirname "$0")/.." && pwd)
 cd "$repo_root"
 
-build_dir=${ARLBOT_BUILD_DIR:-build}
+build_dir=${ARLOBOT_BUILD_DIR:-build}
 case "$build_dir" in
   /*) build_path=$build_dir ;;
   *) build_path="$repo_root/$build_dir" ;;
 esac
-tool_pref=${ARLBOT_TOOL_PREFERENCE:-system}
+tool_pref=${ARLOBOT_TOOL_PREFERENCE:-system}
 case "$tool_pref" in
   system|venv) ;;
   *)
-    printf 'ERROR: ARLBOT_TOOL_PREFERENCE="%s" (known: system|venv)\n' "$tool_pref" >&2
+    printf 'ERROR: ARLOBOT_TOOL_PREFERENCE="%s" (known: system|venv)\n' "$tool_pref" >&2
     exit 2
     ;;
 esac
@@ -121,8 +121,8 @@ resolve_jobs() {
     printf '%s\n' "$value"
 }
 
-build_jobs=$(resolve_jobs ARLBOT_BUILD_JOBS "${ARLBOT_BUILD_JOBS:-}")
-test_jobs=$(resolve_jobs ARLBOT_TEST_JOBS "${ARLBOT_TEST_JOBS:-}")
+build_jobs=$(resolve_jobs ARLOBOT_BUILD_JOBS "${ARLOBOT_BUILD_JOBS:-}")
+test_jobs=$(resolve_jobs ARLOBOT_TEST_JOBS "${ARLOBOT_TEST_JOBS:-}")
 
 ALL_STEPS="codegen build test sim cal format docker valgrind sanitize beads-lint"
 # Opt-in steps: valid when named explicitly (tools/ci.sh build plt-scan),
@@ -142,8 +142,8 @@ trap on_exit EXIT
 # Toolchain policy (ADR-0028): the tools container image + uv.lock define the
 # canonical versions; drift in any environment is a hard error. The check runs
 # under the resolved venv python so it inspects the interpreter the gate will
-# actually use. Escape hatch for bootstrapping only: ARLBOT_SKIP_TOOLCHAIN_CHECK=1.
-if [ "${ARLBOT_SKIP_TOOLCHAIN_CHECK:-}" != 1 ]; then
+# actually use. Escape hatch for bootstrapping only: ARLOBOT_SKIP_TOOLCHAIN_CHECK=1.
+if [ "${ARLOBOT_SKIP_TOOLCHAIN_CHECK:-}" != 1 ]; then
   current_step="toolchain check"
   if [ -x "$repo_root/.venv/bin/python" ]; then
     py_bin="$repo_root/.venv/bin/python"
@@ -157,11 +157,11 @@ if [ "${ARLBOT_SKIP_TOOLCHAIN_CHECK:-}" != 1 ]; then
   current_step="startup"
 fi
 
-# Resolve a tool under the active ARLBOT_TOOL_PREFERENCE. These run inside
+# Resolve a tool under the active ARLOBOT_TOOL_PREFERENCE. These run inside
 # $(...) substitutions, so failures must `return 1` (set -e then aborts the
 # assignment in the parent) rather than exit.
 require_venv() {
-  printf 'ERROR: ARLBOT_TOOL_PREFERENCE=venv but %s/.venv/bin/%s is missing — run tools/bootstrap.sh first\n' \
+  printf 'ERROR: ARLOBOT_TOOL_PREFERENCE=venv but %s/.venv/bin/%s is missing — run tools/bootstrap.sh first\n' \
     "$repo_root" "$1" >&2
   return 1
 }
@@ -212,7 +212,7 @@ step_codegen() {
 step_build() {
   # Purely build-only (bead arlobot-bkz): configure + compile, no test run —
   # ctest lives in step_test so `ci.sh build` is a standalone build gate.
-  # Tool resolution follows ARLBOT_TOOL_PREFERENCE (see header). The C
+  # Tool resolution follows ARLOBOT_TOOL_PREFERENCE (see header). The C
   # compiler is resolved by compiler availability only, independent of which
   # cmake binary is in use (ADR-0027 design §4: pinned cmake + real
   # compilers is a valid combination).
@@ -270,12 +270,12 @@ step_test() {
   "$ctest_bin" --test-dir "$build_dir" --parallel "$test_jobs" \
     -E '^sim_smoke$' --output-on-failure
   pytest_bin=$(prefer_venv pytest)
-  ARLBOT_BUILD_DIR=$build_dir
-  export ARLBOT_BUILD_DIR
+  ARLOBOT_BUILD_DIR=$build_dir
+  export ARLOBOT_BUILD_DIR
   # Reset coverage for the parallel phase, then enforce the threshold on the
   # combined result after the serial phase.
   COVERAGE_FILE="$build_path/.coverage" \
-    "$pytest_bin" host/ -m 'unit or integration' -n "${ARLBOT_PYTEST_JOBS:-4}" \
+    "$pytest_bin" host/ -m 'unit or integration' -n "${ARLOBOT_PYTEST_JOBS:-4}" \
     --cov --cov-config=host/pyproject.toml --cov-report= --cov-fail-under=0
   COVERAGE_FILE="$build_path/.coverage" \
     "$pytest_bin" host/ -m 'not (unit or integration)' -n 0 \
@@ -456,7 +456,7 @@ step_sanitize() {
   # the valgrind leg is for.
   cmake_bin=$(prefer_system cmake)
   ctest_bin=$(prefer_system ctest)
-  san_dir=${ARLBOT_SANITIZE_BUILD_DIR:-${build_dir}-sanitize}
+  san_dir=${ARLOBOT_SANITIZE_BUILD_DIR:-${build_dir}-sanitize}
   san_flags="-fsanitize=address,undefined -fno-omit-frame-pointer -g"
   echo "  cmake: $("$cmake_bin" --version | head -1) ($cmake_bin); build dir: $san_dir"
   cmake_recipe
@@ -510,7 +510,7 @@ step_tsan() {
   #   report PASS.
   cmake_bin=$(prefer_system cmake)
   ctest_bin=$(prefer_system ctest)
-  tsan_dir=${ARLBOT_TSAN_BUILD_DIR:-${build_dir}-tsan}
+  tsan_dir=${ARLOBOT_TSAN_BUILD_DIR:-${build_dir}-tsan}
   tsan_flags="-fsanitize=thread -fno-omit-frame-pointer -g"
   cmake_recipe
 

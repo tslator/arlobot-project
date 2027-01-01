@@ -12,7 +12,7 @@ node owns the sim's link, a console session opened over the bridge relay
 sim's ODOM telemetry returns as a moving `odom` (frozen §7.1 contract).
 Exits 0 on PASS; non-zero with a one-line diagnostic otherwise.
 
-Needs the image environment (rclpy + arlobot_msgs on the ARLBOT_SETUP
+Needs the image environment (rclpy + arlobot_msgs on the ARLOBOT_SETUP
 overlay, the `arlobot` dist installed); it is not meant to run on the
 ROS-free host dist.
 """

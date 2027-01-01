@@ -11,12 +11,12 @@ runner and a case arm in tools/make.sh, not a new make target.
 The wiring spans four files, and each has a contract this gate pins:
 
   * tools/make.sh — an `hw)` dispatch arm: platform selects the runner,
-    the device reaches the container via ARLBOT_DEVICE, unknown platforms
+    the device reaches the container via ARLOBOT_DEVICE, unknown platforms
     fail with a known-platforms message, and the usage printf lists hw.
-  * tools/run.sh — ARLBOT_DEVICE (unset default → no --device flag, so CI
+  * tools/run.sh — ARLOBOT_DEVICE (unset default → no --device flag, so CI
     stays byte-identical) is validated by a POSIX case guard and reaches
     the CLI as exactly ONE quoted argument, same pattern as
-    ARLBOT_NETWORK (bead arlobot-4jd6.36).
+    ARLOBOT_NETWORK (bead arlobot-4jd6.36).
   * Makefile — `hw:` forwards to tools/make.sh; the goals after `hw` are
     arguments, registered as no-op goals only when hw is the first goal,
     so every other invocation keeps make's unknown-target error.
@@ -58,9 +58,9 @@ def make_sh_violations(text: str) -> list[str]:
             violations.append("`hw)` must have a psoc5 platform case")
         if "tools/hw_psoc5.sh" not in arm:
             violations.append("the psoc5 case must run tools/hw_psoc5.sh")
-        if "ARLBOT_DEVICE=" not in arm:
+        if "ARLOBOT_DEVICE=" not in arm:
             violations.append(
-                "`hw)` must pass the device via ARLBOT_DEVICE (tools/run.sh knob)"
+                "`hw)` must pass the device via ARLOBOT_DEVICE (tools/run.sh knob)"
             )
         if "unknown hw platform" not in arm:
             violations.append("`hw)` must reject unknown platforms loudly")
@@ -70,7 +70,7 @@ def make_sh_violations(text: str) -> list[str]:
 
 
 def run_sh_violations(text: str) -> list[str]:
-    """Reasons tools/run.sh fails the ARLBOT_DEVICE contract (empty = ok)."""
+    """Reasons tools/run.sh fails the ARLOBOT_DEVICE contract (empty = ok)."""
     violations: list[str] = []
     for var in ("devopt1", "devopt2"):
         if not re.search(rf'^{var}=""$', text, re.MULTILINE):
@@ -78,15 +78,15 @@ def run_sh_violations(text: str) -> list[str]:
                 f'tools/run.sh must default `{var}=""` so the unset path '
                 "passes no --device flag (CI behavior byte-identical)"
             )
-    if not re.search(r"case\s+\$?\{?ARLBOT_DEVICE\}?\s+in\b", text):
+    if not re.search(r"case\s+\$?\{?ARLOBOT_DEVICE\}?\s+in\b", text):
         violations.append(
-            "tools/run.sh must validate ARLBOT_DEVICE with a POSIX `case` "
+            "tools/run.sh must validate ARLOBOT_DEVICE with a POSIX `case` "
             "guard before invoking the container CLI"
         )
-    if "ERROR: ARLBOT_DEVICE: invalid value" not in text:
+    if "ERROR: ARLOBOT_DEVICE: invalid value" not in text:
         violations.append(
-            "tools/run.sh must reject invalid ARLBOT_DEVICE values loudly "
-            "(`ERROR: ARLBOT_DEVICE: invalid value ...` on stderr, exit 1)"
+            "tools/run.sh must reject invalid ARLOBOT_DEVICE values loudly "
+            "(`ERROR: ARLOBOT_DEVICE: invalid value ...` on stderr, exit 1)"
         )
     if not re.search(
         r'\$\{devopt1:\+"\$devopt1"\}\s+\$\{devopt2:\+"\$devopt2"\}', text
@@ -99,8 +99,8 @@ def run_sh_violations(text: str) -> list[str]:
     if re.search(r"\$devopt\b", text) or "${devopt}" in text:
         violations.append(
             "tools/run.sh must not expand an unquoted $devopt string: it "
-            "word-splits ARLBOT_DEVICE into extra container-CLI arguments "
-            "(argument injection, same rule as ARLBOT_NETWORK)"
+            "word-splits ARLOBOT_DEVICE into extra container-CLI arguments "
+            "(argument injection, same rule as ARLOBOT_NETWORK)"
         )
     return violations
 
@@ -202,7 +202,7 @@ case "$cmd" in
     device="${2:-}"
     case "$platform" in
       psoc5)
-        exec env ARLBOT_DEVICE="$device" ./tools/run.sh \\
+        exec env ARLOBOT_DEVICE="$device" ./tools/run.sh \\
           sh tools/hw_psoc5.sh "$device" ;;
       *)
         echo "ERROR: unknown hw platform '$platform' (known: psoc5)" >&2
@@ -224,8 +224,8 @@ BAD_MAKE_SH = [
         "psoc5 routed to the wrong runner",
     ),
     (
-        GOOD_MAKE_SH.replace("ARLBOT_DEVICE=", "SOMETHING="),
-        "device not passed via ARLBOT_DEVICE",
+        GOOD_MAKE_SH.replace("ARLOBOT_DEVICE=", "SOMETHING="),
+        "device not passed via ARLOBOT_DEVICE",
     ),
     (
         GOOD_MAKE_SH.replace("unknown hw platform", "unknown thing"),
@@ -240,14 +240,14 @@ BAD_MAKE_SH = [
 GOOD_RUN_SH = """
 devopt1=""
 devopt2=""
-if [ -n "${ARLBOT_DEVICE:-}" ]; then
-  case $ARLBOT_DEVICE in
+if [ -n "${ARLOBOT_DEVICE:-}" ]; then
+  case $ARLOBOT_DEVICE in
     -* | *[!a-zA-Z0-9/._-]*)
-      printf "ERROR: ARLBOT_DEVICE: invalid value '%s'\\n" "$ARLBOT_DEVICE" >&2
+      printf "ERROR: ARLOBOT_DEVICE: invalid value '%s'\\n" "$ARLOBOT_DEVICE" >&2
       exit 1 ;;
   esac
   devopt1="--device"
-  devopt2="$ARLBOT_DEVICE:$ARLBOT_DEVICE"
+  devopt2="$ARLOBOT_DEVICE:$ARLOBOT_DEVICE"
 fi
 exec "$cli" run --rm \\
   -w /work \\
@@ -261,14 +261,14 @@ BAD_RUN_SH = [
         "devopt1 defaults non-empty (CI would always get --device)",
     ),
     (
-        GOOD_RUN_SH.replace("case $ARLBOT_DEVICE in", "case $SOMETHING in"),
+        GOOD_RUN_SH.replace("case $ARLOBOT_DEVICE in", "case $SOMETHING in"),
         "validation guard checks the wrong variable",
     ),
     (
         GOOD_RUN_SH.replace(
-            "ERROR: ARLBOT_DEVICE: invalid value", "ERROR: something else"
+            "ERROR: ARLOBOT_DEVICE: invalid value", "ERROR: something else"
         ),
-        "validation failure not reported against ARLBOT_DEVICE",
+        "validation failure not reported against ARLOBOT_DEVICE",
     ),
     (
         GOOD_RUN_SH.replace(

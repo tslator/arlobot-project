@@ -17,17 +17,17 @@
 # PROFILE defaults to `all`.
 #
 # Environment:
-#   ARLBOT_BUILD_DIR      CMake tree holding arlobot_sim (default build-tools)
-#   ARLBOT_VALIDATE_NVM   sim NVRAM twin to reuse (default /tmp/arlobot-validate-nvm.bin)
+#   ARLOBOT_BUILD_DIR      CMake tree holding arlobot_sim (default build-tools)
+#   ARLOBOT_VALIDATE_NVM   sim NVRAM twin to reuse (default /tmp/arlobot-validate-nvm.bin)
 #   FORCE_CAL=1           re-seed the calibration table even if the NVRAM exists
-#   ARLBOT_VALIDATE_OUT   parent dir for run artifacts
-#                         (default $ARLBOT_BUILD_DIR/validate-runs)
+#   ARLOBOT_VALIDATE_OUT   parent dir for run artifacts
+#                         (default $ARLOBOT_BUILD_DIR/validate-runs)
 set -eu
 
 repo_root=$(cd "$(dirname "$0")/.." && pwd)
 cd "$repo_root"
 
-build_dir=${ARLBOT_BUILD_DIR:-build-tools}
+build_dir=${ARLOBOT_BUILD_DIR:-build-tools}
 case "$build_dir" in
   /*) sim_bin="$build_dir/arlobot_sim" ;;
   *)  sim_bin="$repo_root/$build_dir/arlobot_sim" ;;
@@ -42,8 +42,8 @@ arlo_bin="$repo_root/.venv/bin/arlo"
   exit 1
 }
 
-nvm=${ARLBOT_VALIDATE_NVM:-/tmp/arlobot-validate-nvm.bin}
-out_root=${ARLBOT_VALIDATE_OUT:-$build_dir/validate-runs}
+nvm=${ARLOBOT_VALIDATE_NVM:-/tmp/arlobot-validate-nvm.bin}
+out_root=${ARLOBOT_VALIDATE_OUT:-$build_dir/validate-runs}
 profile=${1:-all}
 [ $# -gt 0 ] && shift || :
 [ -n "$profile" ] || profile=all

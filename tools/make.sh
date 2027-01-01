@@ -61,7 +61,7 @@
 #
 # Operator targets (bead arlobot-igu): direct run.sh invocations, not gate
 # steps. Each tools/run.sh call is its own container with its own loopback,
-# so these set ARLBOT_NETWORK=host (see tools/run.sh) to let two terminals'
+# so these set ARLOBOT_NETWORK=host (see tools/run.sh) to let two terminals'
 # containers share the host loopback. Run `make build` first.
 #   sim                 foreground simulator on 127.0.0.1:5760 (Ctrl+C stops)
 #   tui                 arlo-tui against `make sim` (separate terminal)
@@ -69,16 +69,16 @@
 #                       container, runs `arlo validate run [PROFILE]`)
 #   hw <platform> <dev> hardware-in-the-loop bench suite against a live
 #                       board (not a gate step; the device node is passed
-#                       into the container via ARLBOT_DEVICE, see
+#                       into the container via ARLOBOT_DEVICE, see
 #                       tools/run.sh). Platforms:
 #                         psoc5 <dev>  PSoC 5LP bench: probe gate, port-
 #                                      close fault re-query, link RX
 #                                      timing (JSON evidence under build/)
 #                       e.g. make hw psoc5 /dev/ttyACM1
 #
-# Environment: ARLBOT_BUILD_DIR (default build-tools — the container's CMake
+# Environment: ARLOBOT_BUILD_DIR (default build-tools — the container's CMake
 # tree, separate from any host tree per ADR-0027 decision 2), plus the
-# tools/run.sh knobs (ARLBOT_TOOLS_IMAGE, ARLBOT_CONTAINER_CLI, ...).
+# tools/run.sh knobs (ARLOBOT_TOOLS_IMAGE, ARLOBOT_CONTAINER_CLI, ...).
 # Build/test commands hard-fail when the target tree's CMakeCache.txt was
 # configured from a different environment root (bead arlobot-8bw).
 set -eu
@@ -86,13 +86,13 @@ set -eu
 repo_root=$(cd "$(dirname "$0")/.." && pwd)
 cd "$repo_root"
 
-ARLBOT_BUILD_DIR=${ARLBOT_BUILD_DIR:-build-tools}
-export ARLBOT_BUILD_DIR
+ARLOBOT_BUILD_DIR=${ARLOBOT_BUILD_DIR:-build-tools}
+export ARLOBOT_BUILD_DIR
 
-image=${ARLBOT_TOOLS_IMAGE:-arlobot-tools:dev}
+image=${ARLOBOT_TOOLS_IMAGE:-arlobot-tools:dev}
 
 # Same CLI detection as tools/run.sh (docker preferred, podman fallback).
-cli=${ARLBOT_CONTAINER_CLI:-}
+cli=${ARLOBOT_CONTAINER_CLI:-}
 if [ -z "$cli" ]; then
   for c in docker podman; do
     if command -v "$c" >/dev/null 2>&1; then cli=$c; break; fi
@@ -125,7 +125,7 @@ select() {
 }
 
 need_cli() {
-  [ -n "$cli" ] || { echo "ERROR: no docker/podman CLI found (set ARLBOT_CONTAINER_CLI)" >&2; exit 1; }
+  [ -n "$cli" ] || { echo "ERROR: no docker/podman CLI found (set ARLOBOT_CONTAINER_CLI)" >&2; exit 1; }
 }
 
 # ---- stale-cache guard (bead arlobot-8bw) ------------------------------------
@@ -177,20 +177,20 @@ cmd=${1:-ci}
 
 # Guard every command that builds or tests against a CMake tree, before any
 # step runs. The sanitize and tsan legs use their own trees (ci.sh derives
-# "${ARLBOT_BUILD_DIR}-sanitize" / "${ARLBOT_BUILD_DIR}-tsan"; tools/run.sh
-# does not forward ARLBOT_SANITIZE_BUILD_DIR / ARLBOT_TSAN_BUILD_DIR into the
+# "${ARLOBOT_BUILD_DIR}-sanitize" / "${ARLOBOT_BUILD_DIR}-tsan"; tools/run.sh
+# does not forward ARLOBOT_SANITIZE_BUILD_DIR / ARLOBOT_TSAN_BUILD_DIR into the
 # container).
 case "$cmd" in
   ci|container-ci|build|test|coverage|valgrind|plt-scan|sim-smoke|cal|validate|test-ctest|test-pytest|test-unit|test-integration|test-system|test-area|test-acceptance|test-changed|quick|test-times)
-    guard_stale_cache "$ARLBOT_BUILD_DIR" ;;
+    guard_stale_cache "$ARLOBOT_BUILD_DIR" ;;
   sanitize)
-    guard_stale_cache "${ARLBOT_BUILD_DIR}-sanitize" ;;
+    guard_stale_cache "${ARLOBOT_BUILD_DIR}-sanitize" ;;
   tsan)
-    guard_stale_cache "${ARLBOT_BUILD_DIR}-tsan" ;;
+    guard_stale_cache "${ARLOBOT_BUILD_DIR}-tsan" ;;
 esac
 
 if [ "$cmd" = coverage ]; then
-  guard_stale_cache "${ARLBOT_BUILD_DIR}-coverage"
+  guard_stale_cache "${ARLOBOT_BUILD_DIR}-coverage"
 fi
 
 case "$cmd" in
@@ -247,17 +247,17 @@ case "$cmd" in
     "$cli" build -f docker/Dockerfile.bridge -t arlobot-bridge:dev . ;;
   shell)               exec ./tools/run.sh ;;
   # Operator flow (bead arlobot-igu): direct run.sh invocations, not gate
-  # steps. ARLBOT_NETWORK=host makes the sim container and the tui container
+  # steps. ARLOBOT_NETWORK=host makes the sim container and the tui container
   # (separate terminals) share the host loopback — without it each container
   # has its own loopback and the client gets "Connection refused". exec keeps
   # make.sh → run.sh → docker run one process so Ctrl+C (SIGINT) reaches the
   # container's main process and the sim shuts down cleanly.
   sim)
-    exec env ARLBOT_NETWORK=host ./tools/run.sh \
+    exec env ARLOBOT_NETWORK=host ./tools/run.sh \
       build-tools/arlobot_sim --tcp 127.0.0.1:5760 --nvm-file /tmp/arlo-nvm.bin ;;
   # Hardware-in-the-loop bench runs (bead arlobot-vi1x): operator flow, not
   # a gate step — they need a physical board attached. `hw <platform>
-  # <device>` dispatches to a per-board runner script; ARLBOT_DEVICE makes
+  # <device>` dispatches to a per-board runner script; ARLOBOT_DEVICE makes
   # tools/run.sh pass the device node into the container (see its header).
   # Porting to new hardware means adding a tools/hw_<platform>.sh runner and
   # a case here — the verb itself stays generic.
@@ -270,7 +270,7 @@ case "$cmd" in
           echo "ERROR: hw psoc5 needs a device node (e.g. hw psoc5 /dev/ttyACM1)" >&2
           exit 2
         }
-        exec env ARLBOT_DEVICE="$device" ./tools/run.sh \
+        exec env ARLOBOT_DEVICE="$device" ./tools/run.sh \
           sh tools/hw_psoc5.sh "$device" ;;
       *)
         echo "ERROR: unknown hw platform '$platform' (known: psoc5)" >&2
@@ -278,7 +278,7 @@ case "$cmd" in
         exit 2 ;;
     esac ;;
   tui)
-    exec env ARLBOT_NETWORK=host ./tools/run.sh .venv/bin/arlo-tui --port 5760 ;;
+    exec env ARLOBOT_NETWORK=host ./tools/run.sh .venv/bin/arlo-tui --port 5760 ;;
   # One-command motion validation (X2, bead arlobot-5b5.2.2): bootstrap +
   # build + sim + `arlo validate run` inside a single container, so the
   # operator never has to juggle container contexts. Extra args go to

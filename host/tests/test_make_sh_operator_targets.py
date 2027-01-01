@@ -7,7 +7,7 @@ simulator. The operator flow is now ``make sim`` (foreground simulator on
 127.0.0.1:5760) plus ``make tui`` (arlo-tui against it, separate terminal),
 and the smoke leg moved to ``make sim-smoke``. The two-terminal flow needs
 host networking because each tools/run.sh call is its own ``docker run --rm``
-container with its own loopback, so tools/run.sh gained ``ARLBOT_NETWORK``
+container with its own loopback, so tools/run.sh gained ``ARLOBOT_NETWORK``
 (unset default → no ``--network`` flag → CI behavior unchanged). The gate
 itself is untouched: ``sim-smoke`` still routes to the ci.sh step named
 ``sim``.
@@ -19,11 +19,11 @@ real docker daemon, so the live flow is checked by the real-daemon checklist
 in docs/design/tools-container.md §6.3. Synthetic fixtures pin the checkers
 so the gate cannot be silently weakened.
 
-The ARLBOT_NETWORK contract (bead arlobot-4jd6.36): a non-empty value must be
+The ARLOBOT_NETWORK contract (bead arlobot-4jd6.36): a non-empty value must be
 validated by a POSIX ``case`` guard in tools/run.sh before the container CLI
 is invoked (single safe token: ``[a-zA-Z0-9_.:/-]``, no leading ``-`` or
 ``.``, a colon only in the documented ``container:<name>`` form; invalid
-values print ``ERROR: ARLBOT_NETWORK: invalid value ...`` and exit 1), and
+values print ``ERROR: ARLOBOT_NETWORK: invalid value ...`` and exit 1), and
 must reach the CLI as exactly ONE argument via set-but-quoted expansions
 (``${netopt1:+"$netopt1"} ${netopt2:+"$netopt2"}``). The old unquoted
 ``$netopt`` string is a violation: it word-split the value into extra
@@ -90,9 +90,9 @@ def make_sh_violations(text: str) -> list[str]:
     if sim_arm is None:
         violations.append("no `sim)` operator target (foreground simulator)")
     else:
-        if "ARLBOT_NETWORK=host" not in sim_arm:
+        if "ARLOBOT_NETWORK=host" not in sim_arm:
             violations.append(
-                "`sim)` must set ARLBOT_NETWORK=host (shared host loopback)"
+                "`sim)` must set ARLOBOT_NETWORK=host (shared host loopback)"
             )
         if not re.search(r"build-tools/arlobot_sim(?![\w-])", sim_arm):
             violations.append("`sim)` must run build-tools/arlobot_sim")
@@ -101,9 +101,9 @@ def make_sh_violations(text: str) -> list[str]:
     if tui_arm is None:
         violations.append("no `tui)` operator target (arlo-tui console)")
     else:
-        if "ARLBOT_NETWORK=host" not in tui_arm:
+        if "ARLOBOT_NETWORK=host" not in tui_arm:
             violations.append(
-                "`tui)` must set ARLBOT_NETWORK=host (shared host loopback)"
+                "`tui)` must set ARLOBOT_NETWORK=host (shared host loopback)"
             )
         if not re.search(r"\.venv/bin/arlo-tui(?![\w-])", tui_arm):
             violations.append("`tui)` must run .venv/bin/arlo-tui")
@@ -121,7 +121,7 @@ def make_sh_violations(text: str) -> list[str]:
 
 
 def run_sh_violations(text: str) -> list[str]:
-    """Reasons tools/run.sh fails the ARLBOT_NETWORK contract (empty = ok).
+    """Reasons tools/run.sh fails the ARLOBOT_NETWORK contract (empty = ok).
 
     Contract (bead arlobot-4jd6.36): both network variables default empty so
     the unset path passes no --network flag; a non-empty value is validated
@@ -136,15 +136,15 @@ def run_sh_violations(text: str) -> list[str]:
                 f'tools/run.sh must default `{var}=""` so the default path '
                 "passes no --network flag (CI behavior byte-identical)"
             )
-    if not re.search(r'case\s+"?\$\{?ARLBOT_NETWORK\}?"?\s+in\b', text):
+    if not re.search(r'case\s+"?\$\{?ARLOBOT_NETWORK\}?"?\s+in\b', text):
         violations.append(
-            "tools/run.sh must validate ARLBOT_NETWORK with a POSIX `case` "
+            "tools/run.sh must validate ARLOBOT_NETWORK with a POSIX `case` "
             "guard before invoking the container CLI"
         )
-    if "ERROR: ARLBOT_NETWORK: invalid value" not in text:
+    if "ERROR: ARLOBOT_NETWORK: invalid value" not in text:
         violations.append(
-            "tools/run.sh must reject invalid ARLBOT_NETWORK values loudly "
-            "(`ERROR: ARLBOT_NETWORK: invalid value ...` on stderr, exit 1)"
+            "tools/run.sh must reject invalid ARLOBOT_NETWORK values loudly "
+            "(`ERROR: ARLOBOT_NETWORK: invalid value ...` on stderr, exit 1)"
         )
     if not re.search(
         r'\$\{netopt1:\+"\$netopt1"\}\s+\$\{netopt2:\+"\$netopt2"\}', text
@@ -157,7 +157,7 @@ def run_sh_violations(text: str) -> list[str]:
     if re.search(r"\$netopt\b", text) or "${netopt}" in text:
         violations.append(
             "tools/run.sh must not expand an unquoted $netopt string: it "
-            "word-splits ARLBOT_NETWORK into extra container-CLI arguments "
+            "word-splits ARLOBOT_NETWORK into extra container-CLI arguments "
             "(argument injection, bead arlobot-4jd6.36)"
         )
     return violations
@@ -199,8 +199,8 @@ def test_make_sh_operator_flow():
     assert not make_sh_violations(text), "\n".join(make_sh_violations(text))
 
 
-def test_run_sh_honors_arlbot_network():
-    """tools/run.sh: ARLBOT_NETWORK passes --network <value>; the default
+def test_run_sh_honors_arlobot_network():
+    """tools/run.sh: ARLOBOT_NETWORK passes --network <value>; the default
     (unset) passes no flag at all."""
     assert RUN_SH.exists(), f"missing launcher: {RUN_SH}"
     text = RUN_SH.read_text(encoding="utf-8")
@@ -225,10 +225,10 @@ case "$cmd" in
   cal)                 gate cal ;;
   shell)               exec ./tools/run.sh ;;
   sim)
-    exec env ARLBOT_NETWORK=host ./tools/run.sh \\
+    exec env ARLOBOT_NETWORK=host ./tools/run.sh \\
       build-tools/arlobot_sim --tcp 127.0.0.1:5760 --nvm-file /tmp/arlo-nvm.bin ;;
   tui)
-    exec env ARLBOT_NETWORK=host ./tools/run.sh .venv/bin/arlo-tui --port 5760 ;;
+    exec env ARLOBOT_NETWORK=host ./tools/run.sh .venv/bin/arlo-tui --port 5760 ;;
 esac
 usage() {
   printf 'usage: tools/make.sh [ci|codegen|sim|sim-smoke|cal|shell|tui]\\n'
@@ -248,7 +248,7 @@ BAD_MAKE_SH = [
     ),
     (
         GOOD_MAKE_SH.replace(
-            "ARLBOT_NETWORK=host ./tools/run.sh \\\n      build",
+            "ARLOBOT_NETWORK=host ./tools/run.sh \\\n      build",
             "./tools/run.sh \\\n      build",
         ),
         "sim target without host networking (containers could not see each other)",
@@ -281,19 +281,19 @@ if [ -t 1 ]; then ttyopt="-it"; fi
 ptraceopt=""
 netopt1=""
 netopt2=""
-if [ -n "${ARLBOT_NETWORK:-}" ]; then
-  case $ARLBOT_NETWORK in
+if [ -n "${ARLOBOT_NETWORK:-}" ]; then
+  case $ARLOBOT_NETWORK in
     -* | .* | *[!a-zA-Z0-9_.:/-]*) net_invalid=1 ;;
     container:[a-zA-Z0-9][a-zA-Z0-9_.-]*) net_invalid=0 ;;
     *:*) net_invalid=1 ;;
     *) net_invalid=0 ;;
   esac
   if [ "$net_invalid" = 1 ]; then
-    printf "ERROR: ARLBOT_NETWORK: invalid value '%s'\\n" "$ARLBOT_NETWORK" >&2
+    printf "ERROR: ARLOBOT_NETWORK: invalid value '%s'\\n" "$ARLOBOT_NETWORK" >&2
     exit 1
   fi
   netopt1="--network"
-  netopt2="$ARLBOT_NETWORK"
+  netopt2="$ARLOBOT_NETWORK"
 fi
 exec "$cli" run --rm \\
   -w /work \\
@@ -302,12 +302,12 @@ exec "$cli" run --rm \\
 """
 
 # The pre-bead state (bead arlobot-4jd6.36): one unquoted netopt string on
-# the exec line word-splits ARLBOT_NETWORK into extra container-CLI
+# the exec line word-splits ARLOBOT_NETWORK into extra container-CLI
 # arguments. Kept as a fixture so the checker provably rejects it.
 OLD_UNQUOTED_RUN_SH = """
 ttyopt=""
 netopt=""
-if [ -n "${ARLBOT_NETWORK:-}" ]; then netopt="--network $ARLBOT_NETWORK"; fi
+if [ -n "${ARLOBOT_NETWORK:-}" ]; then netopt="--network $ARLOBOT_NETWORK"; fi
 exec "$cli" run --rm \\
   -w /work \\
   $ttyopt $ptraceopt $netopt \\
@@ -342,14 +342,14 @@ BAD_RUN_SH = [
         "network value expanded unquoted (word-splitting reintroduced)",
     ),
     (
-        GOOD_RUN_SH.replace("case $ARLBOT_NETWORK in", "case $SOMETHING in"),
+        GOOD_RUN_SH.replace("case $ARLOBOT_NETWORK in", "case $SOMETHING in"),
         "validation guard checks the wrong variable",
     ),
     (
         GOOD_RUN_SH.replace(
-            "ERROR: ARLBOT_NETWORK: invalid value", "ERROR: something else"
+            "ERROR: ARLOBOT_NETWORK: invalid value", "ERROR: something else"
         ),
-        "validation failure is not reported against ARLBOT_NETWORK",
+        "validation failure is not reported against ARLOBOT_NETWORK",
     ),
 ]
 

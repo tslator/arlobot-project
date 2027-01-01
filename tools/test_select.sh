@@ -27,11 +27,11 @@ set -eu
 
 repo_root=$(cd "$(dirname "$0")/.." && pwd)
 cd "$repo_root"
-build_dir=${ARLBOT_BUILD_DIR:-build-tools}
-ARLBOT_BUILD_DIR=$build_dir
-export ARLBOT_BUILD_DIR
+build_dir=${ARLOBOT_BUILD_DIR:-build-tools}
+ARLOBOT_BUILD_DIR=$build_dir
+export ARLOBOT_BUILD_DIR
 
-test_jobs=${ARLBOT_TEST_JOBS:-}
+test_jobs=${ARLOBOT_TEST_JOBS:-}
 if [ -z "$test_jobs" ]; then
   if command -v nproc >/dev/null 2>&1; then
     test_jobs=$(nproc)
@@ -43,7 +43,7 @@ if [ -z "$test_jobs" ]; then
 fi
 case "$test_jobs" in
   ''|*[!0-9]*|0)
-    printf 'ERROR: ARLBOT_TEST_JOBS="%s" must be a positive integer\n' "$test_jobs" >&2
+    printf 'ERROR: ARLOBOT_TEST_JOBS="%s" must be a positive integer\n' "$test_jobs" >&2
     exit 2
     ;;
 esac
@@ -105,11 +105,11 @@ cmd=${1:-}
 case "$cmd" in
   unit)
     ctest_label unit
-    "$pytest_bin" host/ -m unit -n "${ARLBOT_PYTEST_JOBS:-4}"
+    "$pytest_bin" host/ -m unit -n "${ARLOBOT_PYTEST_JOBS:-4}"
     ;;
   integration)
     ctest_label integration
-    "$pytest_bin" host/ -m integration -n "${ARLBOT_PYTEST_JOBS:-4}"
+    "$pytest_bin" host/ -m integration -n "${ARLOBOT_PYTEST_JOBS:-4}"
     ;;
   system)
     ctest_label system
@@ -366,14 +366,14 @@ PATHS
        { [ -z "$names_sel" ] && [ -z "$areas_sel" ] && [ -z "$files_sel" ]; }; then
       echo "test-changed: running unit layer (unmapped path or empty selection)"
       ctest_label unit
-      "$pytest_bin" host/ -m unit -n "${ARLBOT_PYTEST_JOBS:-4}"
+      "$pytest_bin" host/ -m unit -n "${ARLOBOT_PYTEST_JOBS:-4}"
     fi
     ;;
   quick)
     # Subagent inner loop: unit layers + the format leg (fast, catches the
     # most common review nits). Sanitizer/valgrind legs stay gate-only.
     ctest_label unit
-    "$pytest_bin" host/ -m unit -n "${ARLBOT_PYTEST_JOBS:-4}"
+    "$pytest_bin" host/ -m unit -n "${ARLOBOT_PYTEST_JOBS:-4}"
     sh tools/ci.sh format
     ;;
   ctest)

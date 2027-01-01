@@ -11,7 +11,7 @@ SIGTERM shutdown from `f19ecf2`; validated at trunk `a7b68b7`.
 ## 1. Environment
 
 Run inside the sanctioned tools container (`arlobot-tools:dev`, gcc 13,
-valgrind 3.22.0) via `tools/make.sh` with `ARLBOT_BUILD_DIR=build-pry7`.
+valgrind 3.22.0) via `tools/make.sh` with `ARLOBOT_BUILD_DIR=build-pry7`.
 Two sandbox deviations recorded while running:
 
 - The opencode-container host has **no valgrind and no system C
@@ -95,7 +95,7 @@ races on those objects (§ 3). Driver transcript:
 | `0a2bf6f64ef75a34` `helgrind-postfix.log` (2.1 KB) | post-fix driver transcript (exit codes, race counts) |
 | `3f32b3d61d3f1915` `helgrind-baseline-run.log` (887 B) | baseline driver transcript |
 
-Reproduce with: `ARLBOT_BUILD_DIR=build-pry7 ./tools/make.sh <leg>` and
+Reproduce with: `ARLOBOT_BUILD_DIR=build-pry7 ./tools/make.sh <leg>` and
 the driver scripts `build-pry7/helgrind-evidence.sh` /
 `build-pry7/baseline-helgrind.sh` (same container).
 

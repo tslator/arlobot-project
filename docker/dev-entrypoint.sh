@@ -13,9 +13,9 @@
 # the `build` verb on colcon-core >= 0.21; there is no --log-path there.)
 #
 # Environment flags:
-#   ARLBOT_SKIP_BUILD=1     skip the colcon build for a quick shell (e.g.
+#   ARLOBOT_SKIP_BUILD=1     skip the colcon build for a quick shell (e.g.
 #                           editing Python with no new msgs packages)
-#   ARLBOT_EDITABLE_HOST=1  pip-install /workspace/host editable, so host/
+#   ARLOBOT_EDITABLE_HOST=1  pip-install /workspace/host editable, so host/
 #                           edits take effect without rebuilding the image
 #
 # Usage: the container command runs after the ROS overlay is sourced
@@ -38,8 +38,8 @@ source_ros() {
 
 source_ros /opt/ros/humble/setup.bash
 
-if [ "${ARLBOT_SKIP_BUILD:-0}" = "1" ]; then
-    echo "dev-entrypoint: ARLBOT_SKIP_BUILD=1 — skipping colcon build" >&2
+if [ "${ARLOBOT_SKIP_BUILD:-0}" = "1" ]; then
+    echo "dev-entrypoint: ARLOBOT_SKIP_BUILD=1 — skipping colcon build" >&2
 else
     # cd to a neutral directory as a second guard against stray artifacts in
     # the mounted tree; --log-base below is the primary one (a colcon general
@@ -52,7 +52,7 @@ else
 fi
 
 # Source the fresh overlay so the just-built packages (e.g. arlobot_msgs)
-# resolve for the command. With ARLBOT_SKIP_BUILD=1 and no prior build the
+# resolve for the command. With ARLOBOT_SKIP_BUILD=1 and no prior build the
 # overlay may not exist yet; the base ROS install still works, so warn
 # instead of failing the container.
 if [ -f /opt/arlobot/ros2_ws/install/setup.bash ]; then
@@ -61,7 +61,7 @@ else
     echo "dev-entrypoint: no overlay at /opt/arlobot/ros2_ws/install/setup.bash (build skipped?)" >&2
 fi
 
-if [ "${ARLBOT_EDITABLE_HOST:-0}" = "1" ]; then
+if [ "${ARLOBOT_EDITABLE_HOST:-0}" = "1" ]; then
     python3 -m pip --no-cache-dir install -e /workspace/host
 fi
 

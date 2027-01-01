@@ -63,7 +63,7 @@ prompt appears; lines typed while the container is still starting are lost.
 Each `make shell` or `tools/run.sh` call is its own `docker run` container
 with its own loopback, so a sim started in one plain container is unreachable
 from another: sim-and-client flows either run both sides in **one** container
-or set `ARLBOT_NETWORK=host` on both (`make sim`/`make tui` set it
+or set `ARLOBOT_NETWORK=host` on both (`make sim`/`make tui` set it
 themselves; plain `make shell` does not).
 
 The repo's host-side `.venv/` directory is **not** a supported entry point.
@@ -102,7 +102,7 @@ substitute: "green" still means `make ci` green.
 
 The full gate runs host unit and integration tests with four pytest workers,
 then runs the remaining host tests serially. `test-unit`, `test-integration`,
-and `quick` also use four workers. Set `ARLBOT_PYTEST_JOBS` to a different
+and `quick` also use four workers. Set `ARLOBOT_PYTEST_JOBS` to a different
 worker count, or `0` for serial execution. Host system tests remain serial;
 CTest uses its own parallel setting. Area and
 explicit pytest selections retain their existing execution mode. The normal
@@ -209,8 +209,8 @@ cost) → `arlo validate run` → shut the sim down. It propagates the CLI exit
 class (0 pass, 3 link abort, 4 board NACK, 5 precondition, 6 a metric missed
 its baseline gate), so it drops straight into scripts and gates. Run
 artifacts land in `build-tools/validate-runs/` (gitignored). Knobs:
-`FORCE_CAL=1` re-seeds calibration, `ARLBOT_VALIDATE_NVM` /
-`ARLBOT_VALIDATE_OUT` relocate the NVRAM twin and artifact root. Extra
+`FORCE_CAL=1` re-seeds calibration, `ARLOBOT_VALIDATE_NVM` /
+`ARLOBOT_VALIDATE_OUT` relocate the NVRAM twin and artifact root. Extra
 `arlo validate run` flags pass through the script directly:
 `./tools/make.sh validate straight-fwd --speed-scale 0.5`.
 
@@ -230,7 +230,7 @@ kill %1
 ```
 
 To drive a sim started by `make sim` in another terminal instead, give the
-client container host networking too: `ARLBOT_NETWORK=host make shell`
+client container host networking too: `ARLOBOT_NETWORK=host make shell`
 (`make sim`/`make tui` set this themselves; plain `make shell` does not).
 
 Profiles: `straight-fwd`/`straight-bwd` (0.2 m/s, tracking RMS + heading drift),

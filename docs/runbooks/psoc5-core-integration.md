@@ -616,7 +616,7 @@ observation, deviations.
   wire sequence as `fault`, but exits non-zero unless active=0
   latched=0) → `scripts/link_rx_timing.py` continuity+eviction phases
   with JSON evidence under `build/`. The device node reaches the
-  container via the new `ARLBOT_DEVICE` knob in `tools/run.sh` (unset
+  container via the new `ARLOBOT_DEVICE` knob in `tools/run.sh` (unset
   default → no `--device` flag, CI byte-identical); the `hw` verb is
   generic — a new board port adds a `tools/hw_<platform>.sh` runner and
   a case arm in `tools/make.sh`, not a new make target. Bench run on

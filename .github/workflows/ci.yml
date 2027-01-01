@@ -10,7 +10,7 @@
 # Design: the hosted job runs the SAME tools container as `make ci`
 # (ADR-0027/0028 — the container is the only sanctioned toolchain), so the
 # ADR-0028 toolchain check is enforced on the runner too (no
-# ARLBOT_SKIP_TOOLCHAIN_CHECK escape hatch, no host-tool version drift).
+# ARLOBOT_SKIP_TOOLCHAIN_CHECK escape hatch, no host-tool version drift).
 # The gate command below is exactly tools/make.sh's container invocation
 # with a documented step subset — no logic is duplicated here.
 #
@@ -44,7 +44,7 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 60
     env:
-      ARLBOT_BUILD_DIR: build-tools
+      ARLOBOT_BUILD_DIR: build-tools
     steps:
       # Actions pinned to the HEAD commit SHA of their v-tag (immutable),
       # version kept as a trailing comment; Dependabot bumps these

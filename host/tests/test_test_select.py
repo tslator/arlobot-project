@@ -14,7 +14,7 @@ REPO_ROOT = Path(__file__).resolve().parents[2]
 
 
 def test_firmware_ctest_timeouts() -> None:
-    build_dir = REPO_ROOT / os.environ.get("ARLBOT_BUILD_DIR", "build-tools")
+    build_dir = REPO_ROOT / os.environ.get("ARLOBOT_BUILD_DIR", "build-tools")
     result = subprocess.run(
         ["ctest", "--test-dir", str(build_dir), "--show-only=json-v1"],
         capture_output=True,
@@ -66,13 +66,13 @@ def test_layer_pytest_workers(
     env = os.environ.copy()
     env.update(
         PATH=f"{tools}{os.pathsep}{env.get('PATH', '')}",
-        ARLBOT_BUILD_DIR="build-tools",
-        ARLBOT_TEST_JOBS="1",
+        ARLOBOT_BUILD_DIR="build-tools",
+        ARLOBOT_TEST_JOBS="1",
         PYTEST_ARGS_FILE=str(args_file),
     )
-    env.pop("ARLBOT_PYTEST_JOBS", None)
+    env.pop("ARLOBOT_PYTEST_JOBS", None)
     if jobs is not None:
-        env["ARLBOT_PYTEST_JOBS"] = jobs
+        env["ARLOBOT_PYTEST_JOBS"] = jobs
 
     result = subprocess.run(
         ["sh", str(script), layer],
@@ -116,10 +116,10 @@ def test_cal_gate_uses_selected_build_simulators(tmp_path: Path) -> None:
     args_file = tmp_path / "pytest-args"
     env = os.environ.copy()
     env.update(
-        ARLBOT_BUILD_DIR=str(build_dir),
-        ARLBOT_BUILD_JOBS="1",
-        ARLBOT_TEST_JOBS="1",
-        ARLBOT_SKIP_TOOLCHAIN_CHECK="1",
+        ARLOBOT_BUILD_DIR=str(build_dir),
+        ARLOBOT_BUILD_JOBS="1",
+        ARLOBOT_TEST_JOBS="1",
+        ARLOBOT_SKIP_TOOLCHAIN_CHECK="1",
         PYTEST_ARGS_FILE=str(args_file),
     )
     env.pop("ARLOBOT_SIM", None)
@@ -242,11 +242,11 @@ def test_host_coverage_combines_phases_and_resets_previous_run(
         PYTHONPATH=str(host),
         PYTEST_DISABLE_PLUGIN_AUTOLOAD="1",
         PYTEST_PLUGINS="pytest_cov.plugin,xdist.plugin",
-        ARLBOT_BUILD_DIR=str(build_dir),
-        ARLBOT_BUILD_JOBS="1",
-        ARLBOT_TEST_JOBS="1",
-        ARLBOT_PYTEST_JOBS=workers,
-        ARLBOT_SKIP_TOOLCHAIN_CHECK="1",
+        ARLOBOT_BUILD_DIR=str(build_dir),
+        ARLOBOT_BUILD_JOBS="1",
+        ARLOBOT_TEST_JOBS="1",
+        ARLOBOT_PYTEST_JOBS=workers,
+        ARLOBOT_SKIP_TOOLCHAIN_CHECK="1",
     )
     for key in ("COVERAGE_FILE", "COVERAGE_PROCESS_START", "PYTEST_ADDOPTS"):
         env.pop(key, None)

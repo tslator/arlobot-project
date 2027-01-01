@@ -1,8 +1,8 @@
-"""test_run_sh_network.py — tools/run.sh must validate ARLBOT_NETWORK and
+"""test_run_sh_network.py — tools/run.sh must validate ARLOBOT_NETWORK and
 pass it as exactly ONE argument (bead arlobot-4jd6.36).
 
 Historically run.sh expanded a single ``netopt`` string UNQUOTED on the
-``docker run`` exec line, so ``ARLBOT_NETWORK="host --privileged"`` word-split
+``docker run`` exec line, so ``ARLOBOT_NETWORK="host --privileged"`` word-split
 into multiple container-CLI arguments and an option-like value such as
 ``--privileged`` became its own option (argument injection). The value must
 now be validated before the container CLI is invoked — a single safe token
@@ -31,7 +31,7 @@ RUN_SH = REPO_ROOT / "tools" / "run.sh"
 
 # Written by the stub as its first action on `run ...` — proves the CLI was
 # (or was not) invoked even when stdout is empty.
-MARKER_ENV = "ARLBOT_STUB_MARKER"
+MARKER_ENV = "ARLOBOT_STUB_MARKER"
 
 STUB_CLI = """#!/bin/sh
 case "$1" in
@@ -41,7 +41,7 @@ case "$1" in
     ;;
   run)
     shift
-    printf 'invoked\\n' > "$ARLBOT_STUB_MARKER"
+    printf 'invoked\\n' > "$ARLOBOT_STUB_MARKER"
     for arg in "$@"; do
       printf '%s\\n' "$arg"
     done
@@ -66,11 +66,11 @@ def _run_run_sh(
         "HOME": "/tmp",
         # Deterministic host-path branch (no OPENCODE refusal, no guessing).
         "OPENCODE_WORKSPACE_HOST_PATH": str(REPO_ROOT),
-        "ARLBOT_CONTAINER_CLI": str(stub),
+        "ARLOBOT_CONTAINER_CLI": str(stub),
         MARKER_ENV: str(marker),
     }
     if network is not None:
-        env["ARLBOT_NETWORK"] = network
+        env["ARLOBOT_NETWORK"] = network
     result = subprocess.run(
         [str(RUN_SH), "true"],
         check=False,
@@ -88,6 +88,22 @@ def _stub_argv(result: subprocess.CompletedProcess[str]) -> list[str]:
     return result.stdout.splitlines()
 
 
+def test_forwarded_configuration_uses_arlobot_prefix(tmp_path: Path) -> None:
+    result, marker = _run_run_sh(tmp_path, None)
+    assert result.returncode == 0, result.stderr
+    assert marker.exists()
+    argv = _stub_argv(result)
+    forwarded = [argv[i + 1] for i, arg in enumerate(argv[:-1]) if arg == "-e"]
+    assert forwarded == [
+        "HOME=/tmp",
+        "ARLOBOT_BUILD_DIR",
+        "ARLOBOT_TOOL_PREFERENCE",
+        "ARLOBOT_BUILD_JOBS",
+        "ARLOBOT_TEST_JOBS",
+        "ARLOBOT_PYTEST_JOBS",
+    ]
+
+
 VALID_VALUES = [
     "host",
     "bridge",
@@ -100,7 +116,7 @@ VALID_VALUES = [
 
 @pytest.mark.parametrize("value", VALID_VALUES)
 def test_valid_network_passes_as_one_argument(tmp_path: Path, value: str) -> None:
-    """A valid ARLBOT_NETWORK reaches the CLI as `--network` followed by
+    """A valid ARLOBOT_NETWORK reaches the CLI as `--network` followed by
     EXACTLY that value as one argument — never split into extra arguments."""
     result, marker = _run_run_sh(tmp_path, value)
     assert result.returncode == 0, result.stderr
@@ -125,18 +141,18 @@ REJECTED_VALUES = [
 
 @pytest.mark.parametrize("value", REJECTED_VALUES)
 def test_invalid_network_fails_before_cli(tmp_path: Path, value: str) -> None:
-    """An invalid ARLBOT_NETWORK fails explicitly before the container CLI
+    """An invalid ARLOBOT_NETWORK fails explicitly before the container CLI
     is invoked: non-zero exit, stderr names the variable, stub never runs."""
     result, marker = _run_run_sh(tmp_path, value)
     assert result.returncode != 0, f"value {value!r} must be rejected"
-    assert "ARLBOT_NETWORK" in result.stderr
+    assert "ARLOBOT_NETWORK" in result.stderr
     assert "invalid value" in result.stderr
     assert not marker.exists(), "container CLI must not be invoked"
     assert result.stdout == ""
 
 
 def test_empty_network_keeps_default_path(tmp_path: Path) -> None:
-    """ARLBOT_NETWORK="" (set but empty) keeps the default path exactly as
+    """ARLOBOT_NETWORK="" (set but empty) keeps the default path exactly as
     before: the CLI runs and no --network flag appears anywhere."""
     result, marker = _run_run_sh(tmp_path, "")
     assert result.returncode == 0, result.stderr
@@ -146,7 +162,7 @@ def test_empty_network_keeps_default_path(tmp_path: Path) -> None:
 
 
 def test_unset_network_keeps_default_path(tmp_path: Path) -> None:
-    """Unset ARLBOT_NETWORK (the CI default) passes no --network flag."""
+    """Unset ARLOBOT_NETWORK (the CI default) passes no --network flag."""
     result, marker = _run_run_sh(tmp_path, None)
     assert result.returncode == 0, result.stderr
     assert marker.exists(), "stub CLI was not invoked"

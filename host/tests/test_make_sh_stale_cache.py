@@ -5,7 +5,7 @@ A CMakeCache.txt configured with paths from a different environment (host
 build|sim`` no-op against stale binaries and print PASS without rebuilding
 current sources. The guard must reject such a cache *before* any step runs.
 
-Hermetic by construction: ``ARLBOT_CONTAINER_CLI`` points at a nonexistent
+Hermetic by construction: ``ARLOBOT_CONTAINER_CLI`` points at a nonexistent
 binary, so a run that passes the guard fails at the container launch in
 ``tools/run.sh`` — never touching a real engine — while a run the guard
 rejects fails earlier with the cache-mismatch message.
@@ -34,9 +34,9 @@ def _write_cache(build_dir: Path, home_dir: str) -> None:
 def _run_make(cmd: str, build_dir: Path) -> subprocess.CompletedProcess[str]:
     env = {
         "PATH": "/usr/bin:/bin",
-        "ARLBOT_BUILD_DIR": str(build_dir),
+        "ARLOBOT_BUILD_DIR": str(build_dir),
         # Hermetic: any run that reaches the container launch fails there.
-        "ARLBOT_CONTAINER_CLI": "/nonexistent-container-cli",
+        "ARLOBOT_CONTAINER_CLI": "/nonexistent-container-cli",
     }
     return subprocess.run(
         [str(MAKE_SH), cmd],
@@ -94,7 +94,7 @@ def test_matching_cache_passes_the_guard(tmp_path: Path) -> None:
 
 
 def test_sanitize_guards_its_own_tree(tmp_path: Path) -> None:
-    # The sanitize leg builds "${ARLBOT_BUILD_DIR}-sanitize"; a stale cache
+    # The sanitize leg builds "${ARLOBOT_BUILD_DIR}-sanitize"; a stale cache
     # there must be caught even though the plain tree is clean.
     _write_cache(tmp_path / "build", "/work/firmware")
     san_dir = tmp_path / "build-sanitize"

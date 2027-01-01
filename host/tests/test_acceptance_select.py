@@ -99,8 +99,8 @@ def _run_acceptance(
     env = os.environ.copy()
     env.update(
         PATH=f"{repo / 'tools'}{os.pathsep}{env.get('PATH', '')}",
-        ARLBOT_BUILD_DIR="build-tools",
-        ARLBOT_TEST_JOBS="1",
+        ARLOBOT_BUILD_DIR="build-tools",
+        ARLOBOT_TEST_JOBS="1",
         CTEST_RC=str(ctest_rc),
         CTEST_ARGS_FILE=str(tmp_path / "ctest-args"),
         HOST_RC=str(host_rc),

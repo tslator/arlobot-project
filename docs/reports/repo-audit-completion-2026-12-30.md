@@ -265,12 +265,12 @@ and `bridge/b6.py` implements ≥ 4. The error traces to
 column, so it slipped through. Code behavior is correct; the generated
 documentation is wrong.
 
-**F9 — `tools/run.sh`: `ARLBOT_NETWORK` word-splitting injects arbitrary docker flags.**
-`run.sh:115` builds `netopt="--network $ARLBOT_NETWORK"` and expands it
+**F9 — `tools/run.sh`: `ARLOBOT_NETWORK` word-splitting injects arbitrary docker flags.**
+`run.sh:115` builds `netopt="--network $ARLOBOT_NETWORK"` and expands it
 unquoted at line 137 (intentional word-split). A value like
 `"host --privileged -v /:/x"` injects docker flags. Self-set env var, so
 low exploitability, but an allowlist (`host|bridge|none|<name>`) would
-close it. Same pattern, lower stakes, at `ARLBOT_MOUNT_LABEL` (line 60/126).
+close it. Same pattern, lower stakes, at `ARLOBOT_MOUNT_LABEL` (line 60/126).
 Related open bead: arlobot-4jd6.36.
 
 **F10 — The beads-lint gate currently fails on open-bead data: the full `make ci` gate fails at step 12.**
@@ -358,7 +358,7 @@ consumed by host protocol tests, which are not selected. Adding
   `scan_file`.
 
 **Related open beads** (already tracked; not re-filed here):
-arlobot-4jd6.37 (harden shipped artifacts), .36 (ARLBOT_NETWORK
+arlobot-4jd6.37 (harden shipped artifacts), .36 (ARLOBOT_NETWORK
 validation → F9), .35 (mutable build/CI deps → F11), .34 (COBS
 zero-capacity), .33 (sim NVRAM symlink safety), .2 (low-voltage shutdown
 tests).

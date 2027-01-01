@@ -5,7 +5,7 @@ set -eu
 repo_root=$(cd "$(dirname "$0")/.." && pwd)
 cd "$repo_root"
 
-build_dir=${ARLBOT_BUILD_DIR:-build}
+build_dir=${ARLOBOT_BUILD_DIR:-build}
 coverage_build="${build_dir}-coverage"
 report_dir="${build_dir}/coverage-html"
 
@@ -24,7 +24,7 @@ PATH="$repo_root/.venv/bin:$PATH" cmake -S firmware -B "$coverage_build" \
   -DCMAKE_BUILD_TYPE=Debug \
   -DCMAKE_C_FLAGS="--coverage -O0 -g" \
   -DCMAKE_EXE_LINKER_FLAGS="--coverage"
-cmake --build "$coverage_build" --parallel "${ARLBOT_BUILD_JOBS:-2}"
+cmake --build "$coverage_build" --parallel "${ARLOBOT_BUILD_JOBS:-2}"
 find "$coverage_build" -type f -name '*.gcda' -delete
 ctest --test-dir "$coverage_build" -L unit --no-tests=error --output-on-failure
 

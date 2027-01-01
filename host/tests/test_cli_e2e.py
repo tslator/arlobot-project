@@ -35,12 +35,12 @@ INTER_VERB_S = 0.15
 def find_sim_binary() -> pathlib.Path | None:
     """Use an explicitly selected simulator or build before searching build trees."""
     explicit = os.environ.get("ARLOBOT_SIM")
-    build_dir = os.environ.get("ARLBOT_BUILD_DIR")
+    build_dir = os.environ.get("ARLOBOT_BUILD_DIR")
     if explicit:
         source = "ARLOBOT_SIM"
         binary = pathlib.Path(explicit)
     elif build_dir:
-        source = "ARLBOT_BUILD_DIR"
+        source = "ARLOBOT_BUILD_DIR"
         binary = REPO_ROOT / build_dir / "arlobot_sim"
     else:
         return next(
@@ -69,7 +69,7 @@ def test_find_sim_binary_uses_configured_build(
         binary.chmod(0o755)
     monkeypatch.setattr(sys.modules[__name__], "REPO_ROOT", tmp_path)
     monkeypatch.delenv("ARLOBOT_SIM", raising=False)
-    monkeypatch.setenv("ARLBOT_BUILD_DIR", "build-z")
+    monkeypatch.setenv("ARLOBOT_BUILD_DIR", "build-z")
     assert find_sim_binary() == current
     monkeypatch.setenv("ARLOBOT_SIM", str(stale))
     assert find_sim_binary() == stale
@@ -78,7 +78,7 @@ def test_find_sim_binary_uses_configured_build(
         find_sim_binary()
 
 
-@pytest.mark.parametrize("env_name", ["ARLOBOT_SIM", "ARLBOT_BUILD_DIR"])
+@pytest.mark.parametrize("env_name", ["ARLOBOT_SIM", "ARLOBOT_BUILD_DIR"])
 def test_find_sim_binary_rejects_missing_explicit_path(
     tmp_path: pathlib.Path, monkeypatch: pytest.MonkeyPatch, env_name: str
 ) -> None:
@@ -88,7 +88,7 @@ def test_find_sim_binary_rejects_missing_explicit_path(
     fallback.chmod(0o755)
     monkeypatch.setattr(sys.modules[__name__], "REPO_ROOT", tmp_path)
     monkeypatch.delenv("ARLOBOT_SIM", raising=False)
-    monkeypatch.delenv("ARLBOT_BUILD_DIR", raising=False)
+    monkeypatch.delenv("ARLOBOT_BUILD_DIR", raising=False)
     monkeypatch.setenv(env_name, str(tmp_path / "missing"))
     with pytest.raises(RuntimeError, match=env_name):
         find_sim_binary()

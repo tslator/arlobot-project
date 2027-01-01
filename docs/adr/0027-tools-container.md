@@ -31,7 +31,7 @@ same Dolt DB.
    `docker/Dockerfile.bridge`), and the `ziglang` wheel.
 2. **One build dir per toolchain.** Never share a CMake cache between the
    host/sandbox flow (`build/`, zig cc) and the container flow. Until the
-   `ARLBOT_BUILD_DIR` switch lands (bead follow-up), do not interleave host
+   `ARLOBOT_BUILD_DIR` switch lands (bead follow-up), do not interleave host
    and container builds without removing `build/` first.
 3. **The container's `.venv` lives on a named volume mounted at
    `/work/.venv`**, shadowing (never touching) the host `.venv`. The shared
@@ -58,13 +58,13 @@ same Dolt DB.
 - Gate parity: formatting/lint results are identical in both containers
   because both resolve to the pinned `.venv` copies (the tools image omits
   system clang-format, so `ci.sh`'s `prefer_system` falls through).
-  `ARLBOT_TOOL_PREFERENCE=venv` makes the pinned-copy requirement explicit
-  (hard error instead of silent fallback); `ARLBOT_BUILD_DIR` gives each
+  `ARLOBOT_TOOL_PREFERENCE=venv` makes the pinned-copy requirement explicit
+  (hard error instead of silent fallback); `ARLOBOT_BUILD_DIR` gives each
   flow its own CMake tree (bead arlobot-vlh).
 - Socket mode grants host-root to whichever container holds the socket — an
   accepted dev-box trade-off, stated here so it is a decision, not an
   accident.
-- `ARLBOT_BUILD_DIR` (default `build`) and `ARLBOT_TOOL_PREFERENCE`
+- `ARLOBOT_BUILD_DIR` (default `build`) and `ARLOBOT_TOOL_PREFERENCE`
   (default `system` = the historical silent-fallback behavior) are the
   supported switches; container flows should set a dedicated build dir
   rather than share `build/` with the host toolchain.

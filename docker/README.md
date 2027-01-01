@@ -156,12 +156,12 @@ Entrypoint flags, passed with `-e`:
 
 ```bash
 docker compose -f docker/compose.dev.yaml --profile dev run --rm \
-  -e ARLBOT_SKIP_BUILD=1 -e ARLBOT_EDITABLE_HOST=1 dev
+  -e ARLOBOT_SKIP_BUILD=1 -e ARLOBOT_EDITABLE_HOST=1 dev
 ```
 
-- `ARLBOT_SKIP_BUILD=1` — skip the start-up colcon build for a quick shell
+- `ARLOBOT_SKIP_BUILD=1` — skip the start-up colcon build for a quick shell
   (e.g. editing Python only, with no new or changed msgs packages).
-- `ARLBOT_EDITABLE_HOST=1` — `pip install -e /workspace/host`, so edits
+- `ARLOBOT_EDITABLE_HOST=1` — `pip install -e /workspace/host`, so edits
   under `host/` take effect without rebuilding the image.
 
 For a one-off command without the startup colcon build, for example (with
@@ -169,7 +169,7 @@ For a one-off command without the startup colcon build, for example (with
 
 ```bash
 docker compose -f docker/compose.dev.yaml --profile dev run --rm --no-deps \
-  -e ARLBOT_SKIP_BUILD=1 dev -c 'ros2 topic list'
+  -e ARLOBOT_SKIP_BUILD=1 dev -c 'ros2 topic list'
 ```
 
 Compose may still build images. The entrypoint sources an existing
@@ -213,8 +213,8 @@ lists, environment block, diagnostics) plus raw per-leg logs under
 `reports/ros-acceptance/` (generated evidence, not committed; the durable
 record lives in the acceptance inventory). One automatic retry of a failed leg
 covers the known T1 DDS-discovery flake (bead [arlobot-13ip]); the report
-notes it. Knobs: `ARLBOT_ROS_IMAGE`, `ARLBOT_ROS_HOST_REPO` (set when the
-daemon runs outside this checkout's mount namespace), `ARLBOT_ROS_REPORT_DIR`.
+notes it. Knobs: `ARLOBOT_ROS_IMAGE`, `ARLOBOT_ROS_HOST_REPO` (set when the
+daemon runs outside this checkout's mount namespace), `ARLOBOT_ROS_REPORT_DIR`.
 
 This gate is **not** part of the hosted CI subset (`.github/workflows/ci.yml`):
 it needs a reachable Docker/Podman daemon and the bridge image, so it runs on
@@ -240,7 +240,7 @@ dist fresh — the `arlobot` copy baked into the image is stale:
 docker run --rm --pids-limit -1 -v "$PWD":/opt/arlobot/repo arlobot-bridge:dev bash -lc '
   mkdir -p /opt/arlobot/repo/build
   ln -sf /opt/arlobot/firmware-build/arlobot_sim /opt/arlobot/repo/build/arlobot_sim
-  . $ARLBOT_SETUP
+  . $ARLOBOT_SETUP
   python3 -m pip --no-cache-dir -q install -U pytest pytest-random-order ./repo/host
   export PYTEST_DISABLE_PLUGIN_AUTOLOAD=1
   python3 -m pytest repo/host/tests/test_bridge_ros_docker.py -p random_order'

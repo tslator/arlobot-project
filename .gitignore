@@ -20,7 +20,7 @@ dist/
 *.egg-info/
 
 # Build artifacts (repo-plan-v0 §3: cmake -B build; build-* = parallel
-# worker private build dirs and ARLBOT_BUILD_DIR alternates used to avoid
+# worker private build dirs and ARLOBOT_BUILD_DIR alternates used to avoid
 # contention/cross-toolchain cache sharing on the shared build/)
 build/
 build-*/

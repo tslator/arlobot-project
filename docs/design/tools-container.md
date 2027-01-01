@@ -79,7 +79,7 @@ the pinned copy:
 |---|---|---|---|
 | clang-format | `.venv` pin 23.1.8 | **absent** | `prefer_system` falls through to `.venv` → identical gate output in both containers |
 | ruff / black / pytest | `.venv` pins | absent | `prefer_venv` finds the volume-backed `.venv` |
-| cmake / ninja | `.venv` pins 4.5.1 | apt 3.28.x | `ARLBOT_TOOL_PREFERENCE=system` (default) picks the image copy on the container path (real-machine parity); `=venv` forces the pinned copies and hard-errors if absent. Compiler choice is independent of the cmake binary, so pinned cmake + real compilers is a valid combination (the old zig cc fallback for compiler-absent sandboxes was removed by ADR-0042 — no system cc is now a hard error) |
+| cmake / ninja | `.venv` pins 4.5.1 | apt 3.28.x | `ARLOBOT_TOOL_PREFERENCE=system` (default) picks the image copy on the container path (real-machine parity); `=venv` forces the pinned copies and hard-errors if absent. Compiler choice is independent of the cmake binary, so pinned cmake + real compilers is a valid combination (the old zig cc fallback for compiler-absent sandboxes was removed by ADR-0042 — no system cc is now a hard error) |
 | python3 | 3.13.5 | 3.12 (noble) | never shared: each flow's `.venv` is built and used by its own container (§5) |
 | git | yes | yes | git/bd operations run only in opencode-container; the tools container is build/test-only |
 | docker CLI | yes (no daemon) | absent | step 8 runs where the socket is configured; inside the tools image it prints its existing `SKIPPED` line |
@@ -95,8 +95,8 @@ same host directory. Rules (all implemented by `tools/run.sh`):
 2. **Path identity.** The repo mounts at `/work` in the tools container
    while opencode-container sees `/workspace`. CMake caches embed absolute
    paths, so a cache built in one container is invalid in the other.
-   `ARLBOT_BUILD_DIR` (implemented in `ci.sh`, forwarded by `run.sh`) gives
-   each flow its own tree — e.g. `ARLBOT_BUILD_DIR=build-tools
+   `ARLOBOT_BUILD_DIR` (implemented in `ci.sh`, forwarded by `run.sh`) gives
+   each flow its own tree — e.g. `ARLOBOT_BUILD_DIR=build-tools
    tools/run.sh ./tools/ci.sh` keeps the host `build/` untouched.
 3. **`.venv` isolation by volume.** A named volume is mounted *over*
    `/work/.venv`, so the container's `uv sync` (python 3.12) can never
@@ -117,12 +117,12 @@ same host directory. Rules (all implemented by `tools/run.sh`):
    `LANGUAGES C`, so no `CMAKE_CXX_COMPILER_LAUNCHER` is needed. The
    sanitizer tree gets the same launcher (ccache keys on the full command
    line, so ASan/UBSan objects are separate cache entries).
-6. **SELinux/podman labels.** Bind mount carries `${ARLBOT_MOUNT_LABEL}`
+6. **SELinux/podman labels.** Bind mount carries `${ARLOBOT_MOUNT_LABEL}`
    (default `:z`, accepted-and-ignored by docker on non-SELinux hosts).
 7. **`.beads/` is off-limits** to the tools container (ADR-0027 decision 5).
    Nothing in the gate reads it; nothing in the container should.
 8. **ptrace tools** (gdb, strace) need `--cap-add SYS_PTRACE` on docker;
-   opt in with `ARLBOT_PTRACE=1 tools/run.sh …`.
+   opt in with `ARLOBOT_PTRACE=1 tools/run.sh …`.
 
 ## 6. Usage
 
@@ -135,7 +135,7 @@ docker build -f tools/Dockerfile -t arlobot-tools:dev tools/
 tools/run.sh sh -c 'sh tools/bootstrap.sh && ./tools/ci.sh'
 
 # container build tree kept separate from the host's build/ (ADR-0027 d.2):
-ARLBOT_BUILD_DIR=build-tools tools/run.sh ./tools/ci.sh
+ARLOBOT_BUILD_DIR=build-tools tools/run.sh ./tools/ci.sh
 
 # or via make:
 make container-ci
@@ -153,7 +153,7 @@ Two extra gate steps exist because the flaky `test_nvram` segfault (T15
   copy is invisible to the sanitizer builds but a hard memcheck error.
   Skips with an explicit line where valgrind is not installed.
 - **`make sanitize`** (`tools/ci.sh sanitize`) — configures/builds a
-  dedicated ASan+UBSan tree (`${ARLBOT_BUILD_DIR}-sanitize`, never a
+  dedicated ASan+UBSan tree (`${ARLOBOT_BUILD_DIR}-sanitize`, never a
   shared cache — ADR-0027 d.2) and runs ctest in it with
   `ASAN_OPTIONS=detect_leaks=0` and `UBSAN_OPTIONS=halt_on_error=1`.
   Leak gating belongs to the valgrind leg's scope split, not here.
@@ -204,7 +204,7 @@ whose stdout is never a TTY, so the branch is unexercised in the sandbox):
 
 `make sim` (foreground simulator on `127.0.0.1:5760`) and `make tui`
 (arlo-tui against it) are direct `tools/run.sh` invocations with
-`ARLBOT_NETWORK=host` — each `run.sh` call is its own container with its own
+`ARLOBOT_NETWORK=host` — each `run.sh` call is its own container with its own
 loopback, so the two terminals' containers only see each other through the
 host network namespace. The smoke leg moved to `make sim-smoke` (same
 `tools/ci.sh` step as before; the gate is unchanged). The static wiring is
@@ -226,9 +226,9 @@ the sandbox.
    `make ci` behavior is unchanged.
 
 Sandbox-runnable proxy for the cross-container mechanism (no TTY needed):
-`ARLBOT_NETWORK=host ./tools/run.sh build-tools/arlobot_sim --tcp
+`ARLOBOT_NETWORK=host ./tools/run.sh build-tools/arlobot_sim --tcp
 127.0.0.1:PORT ... &` in one invocation, then
-`ARLBOT_NETWORK=host ./tools/run.sh .venv/bin/arlo hello --port PORT` in a
+`ARLOBOT_NETWORK=host ./tools/run.sh .venv/bin/arlo hello --port PORT` in a
 second — the HELLO handshake across the two containers proves host-network
 connectivity.
 

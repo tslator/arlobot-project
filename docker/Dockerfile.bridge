@@ -56,7 +56,7 @@ RUN python3 -m pip --no-cache-dir install ./repo/host
 # 3. The whole ros/ tree (ament_cmake + rosidl packages such as
 #    arlobot_msgs) into the /opt/arlobot/install overlay, so
 #    `from arlobot_msgs.msg import Status` and any added ros/ package resolve
-#    after sourcing ARLBOT_SETUP. No --packages-select: every package under
+#    after sourcing ARLOBOT_SETUP. No --packages-select: every package under
 #    ros/ ships, not just the msgs. --base-paths (not --paths): repo/ros is a
 #    container directory that colcon must crawl recursively to *find* the
 #    packages; --paths would treat the given directory itself as the package.
@@ -65,7 +65,7 @@ RUN . /opt/ros/humble/setup.sh \
       --build-base /opt/arlobot/msgs-build --install-base /opt/arlobot/install
 
 # Path to the ROS overlay to source before bridge/msgs work, e.g.
-#   bash -lc '. $ARLBOT_SETUP && python3 -m arlobot.bridge.node --tcp sim:7000'
-ENV ARLBOT_SETUP=/opt/arlobot/install/setup.bash
+#   bash -lc '. $ARLOBOT_SETUP && python3 -m arlobot.bridge.node --tcp sim:7000'
+ENV ARLOBOT_SETUP=/opt/arlobot/install/setup.bash
 
 CMD ["bash"]

@@ -2,7 +2,7 @@
 # tools/hw_psoc5.sh — PSoC 5LP bench suite against a live board
 # (bead arlobot-vi1x). Runs INSIDE the tools container: `make hw psoc5
 # <device>` (tools/make.sh) passes the device node through via
-# ARLBOT_DEVICE (tools/run.sh) and invokes this script with it. The steps
+# ARLOBOT_DEVICE (tools/run.sh) and invokes this script with it. The steps
 # are the automatable checks from docs/runbooks/psoc5-core-integration.md:
 #
 #   1. psoc_probe gate      — HELLO / fault state / PING / telemetry /

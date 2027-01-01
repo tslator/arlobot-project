@@ -45,7 +45,7 @@ environment and was the thing drifting.
    * a system tool listed in the manifest is on PATH at a different version
      (absent is fine — the container provides it).
 
-   `ARLBOT_SKIP_TOOLCHAIN_CHECK=1` exists solely to bootstrap a broken
+   `ARLOBOT_SKIP_TOOLCHAIN_CHECK=1` exists solely to bootstrap a broken
    environment; it is not a supported way to run the gate.
 
 5. **Changing a version means changing the container.** Bump the tool in
