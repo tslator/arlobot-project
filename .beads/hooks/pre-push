@@ -57,3 +57,14 @@ if command -v bd >/dev/null 2>&1; then
   if [ "$_bd_exit" -ne 0 ]; then exit "$_bd_exit"; fi
 fi
 # --- END BEADS INTEGRATION v1.3.4 ---
+
+# Bead hygiene gate: fail the push while any open bead misses required
+# sections or carries a flattened description (tools/beads_lint.py is the
+# same checker the ci.sh beads-lint step runs; `bd lint` alone is advisory
+# and has no readability rule). Skips when bd is absent, mirroring ci.sh.
+# Caveat: this guards git push only — `bd dolt push` uses dolt's
+# git-compatible protocol and does not fire git hooks, so the ci.sh
+# beads-lint step remains the authority.
+if command -v bd >/dev/null 2>&1; then
+  python3 "$(git rev-parse --show-toplevel)/tools/beads_lint.py" || exit 1
+fi
