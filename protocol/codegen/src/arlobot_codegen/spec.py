@@ -5,8 +5,10 @@ The model is the single input for every renderer/emitter in this package
 plus the completeness expectations protocol/codegen/audit_spec.py checks
 against the frozen docs: all sections present, every config key carries a
 default + ROM min/max, the safety-v0 §5 anchors (error code 11 FW_FAULT,
-STATUS bit 9 fw_fault), and the §9 timing keys. The doc-vs-spec audit
-itself stays in audit_spec.py; this module never reads the frozen docs.
+STATUS bit 9 fw_fault), the §9 timing keys, and the §1.4 CRC-16 conformance
+gate (the spec's own crc16 parameters must reproduce its known-answer test).
+The doc-vs-spec audit itself stays in audit_spec.py; this module never reads
+the frozen docs.
 
 Dependencies: stdlib + PyYAML only (repo-plan-v0 D3).
 """
@@ -165,6 +167,100 @@ def _num(value: Any, what: str) -> Any:
 def _flat(text: str) -> str:
     """Collapse folded YAML note text onto one line for table cells."""
     return " ".join(text.split())
+
+
+def _crc_int(value: Any, what: str) -> int:
+    """Parse a CRC parameter as int; YAML hex scalars arrive as int already."""
+    if isinstance(value, bool):
+        raise SpecError(f"{what}: expected an integer, got {value!r}")
+    if isinstance(value, int):
+        return value
+    if isinstance(value, str):
+        try:
+            return int(value, 0)
+        except ValueError as exc:
+            raise SpecError(f"{what}: not an integer: {value!r}") from exc
+    raise SpecError(f"{what}: expected an integer, got {value!r}")
+
+
+def _reflect_bits(value: int, width: int) -> int:
+    """Reverse the low `width` bits of `value` (CRC reflect input/output)."""
+    out = 0
+    for i in range(width):
+        if value & (1 << i):
+            out |= 1 << (width - 1 - i)
+    return out
+
+
+def crc16_reference(
+    width: int,
+    poly: int,
+    init: int,
+    refin: bool,
+    refout: bool,
+    xorout: int,
+    data: bytes,
+) -> int:
+    """Independent bitwise CRC reference for the §1.4 KAT conformance gate.
+
+    Deliberately NOT the table-driven form the codec renderers emit: the
+    point of the KAT check is to validate the spec parameters themselves,
+    so the verifier shares no code path with the generated codecs.
+    """
+    mask = (1 << width) - 1
+    crc = init & mask
+    for byte in data:
+        if refin:
+            byte = _reflect_bits(byte, 8)
+        crc ^= byte << (width - 8)
+        for _ in range(8):
+            if crc & (1 << (width - 1)):
+                crc = (crc << 1) ^ poly
+            else:
+                crc <<= 1
+            crc &= mask
+    if refout:
+        crc = _reflect_bits(crc, width)
+    return (crc ^ xorout) & mask
+
+
+def _check_crc_kat(crc16: dict[str, Any]) -> None:
+    """§1.4 conformance gate: the spec's own parameters must satisfy its KAT.
+
+    Without this, a typo such as init: 0x0000 propagates self-consistently
+    into every renderer and golden vector, and the regen-diff and codec
+    self-check gates stay green (bead arlobot-24h1).
+    """
+    kat = _mapping(crc16["known_answer_test"], "crc16.known_answer_test")
+    _require(
+        "input" in kat and "expected" in kat,
+        "crc16.known_answer_test: need input+expected",
+    )
+    raw_input = kat["input"]
+    data = (
+        raw_input.encode("ascii")
+        if isinstance(raw_input, str)
+        else bytes(bytearray(raw_input))
+    )
+    params = {
+        "width": _crc_int(crc16["width"], "crc16.width"),
+        "poly": _crc_int(crc16["poly"], "crc16.poly"),
+        "init": _crc_int(crc16["init"], "crc16.init"),
+        "refin": bool(crc16["refin"]),
+        "refout": bool(crc16["refout"]),
+        "xorout": _crc_int(crc16["xorout"], "crc16.xorout"),
+    }
+    computed = crc16_reference(data=data, **params)
+    expected = _crc_int(kat["expected"], "crc16.known_answer_test.expected")
+    _require(
+        computed == expected,
+        "crc16.known_answer_test: spec parameters (poly "
+        f"0x{params['poly']:04X}, init 0x{params['init']:04X}, refin "
+        f"{str(params['refin']).lower()}, refout {str(params['refout']).lower()}, "
+        f"xorout 0x{params['xorout']:04X}) compute 0x{computed:04X} over "
+        f"{raw_input!r}, but the spec expects 0x{expected:04X} "
+        "(protocol §1.4 conformance gate)",
+    )
 
 
 def _load_fields(raw: Any, what: str) -> tuple[Field, ...]:
@@ -342,11 +438,7 @@ def _check_completeness(
         "known_answer_test",
     ):
         _require(key in spec_dict["crc16"], f"crc16.{key}: missing (protocol §1.4)")
-    kat = _mapping(spec_dict["crc16"]["known_answer_test"], "crc16.known_answer_test")
-    _require(
-        "input" in kat and "expected" in kat,
-        "crc16.known_answer_test: need input+expected",
-    )
+    _check_crc_kat(spec_dict["crc16"])
     # Every message must declare its payload (possibly empty, §4 "—").
     for msg in messages:
         _require(

@@ -4,6 +4,7 @@
 Parses the frozen design docs as the authority and exits nonzero with a
 named diff if protocol/spec.yaml is missing (or contradicts) any of:
 
+  * arlobot-protocol-v0.md §1.4 CRC-16 parameters and known-answer test,
   * arlobot-protocol-v0.md §4 message IDs (names checked too),
   * arlobot-protocol-v0.md §5.3 NACK error codes,
   * arlobot-protocol-v0.md §7 config keys (key ids + defaults checked),
@@ -48,6 +49,14 @@ BOUND_ROW = re.compile(r"`([a-z_*]+(?:\.[a-z_*]+)*)\s*\[([0-9.]+),\s*([0-9.]+)\]
 NUM = re.compile(r"\d+(?:\.\d+)?")
 FW_FAULT_CODE_RE = re.compile(r"error code \*\*(\d+)\*\*")
 FW_FAULT_BIT_RE = re.compile(r"STATUS\.flags bit(\d+)")
+
+# §1.4 CRC parameter table rows and the KAT value ("must equal **0x29B1**").
+CRC_PARAM_ROW = re.compile(
+    r"^\|\s*(width|poly|init|refin|refout|xorout)\s*\|\s*([^|]+?)\s*\|", re.MULTILINE
+)
+CRC_KAT_VALUE_RE = re.compile(r"\*\*must equal\s*(0x[0-9A-Fa-f]{4})\*\*")
+CRC_KAT_INPUT = "123456789"
+CRC_PARAMS = ("width", "poly", "init", "refin", "refout", "xorout")
 
 # §9 timing-summary row label prefix -> required spec.yaml `timings` keys.
 # An unmapped §9 row fails the audit: the docs gained a timing this script
@@ -254,6 +263,82 @@ def check_timings(doc_rows, spec, diffs):
                     )
 
 
+def check_crc16(protocol14_text: str, spec, diffs):
+    """Ground spec crc16 parameters + KAT against protocol §1.4.
+
+    spec.py recomputes the KAT from the spec parameters (self-consistency);
+    this closes the double-tamper hole where parameters and expected value
+    are edited together: every §1.4 pinned value must match the doc.
+    """
+    doc = {m.group(1): m.group(2) for m in CRC_PARAM_ROW.finditer(protocol14_text)}
+    missing = [p for p in CRC_PARAMS if p not in doc]
+    if missing:
+        diffs.append(f"protocol §1.4: parameter rows not found in doc: {missing}")
+    kat_match = CRC_KAT_VALUE_RE.search(protocol14_text)
+    if kat_match is None:
+        diffs.append("protocol §1.4: known-answer-test value not found in the doc")
+    if f"`{CRC_KAT_INPUT}`" not in protocol14_text:
+        diffs.append(f"protocol §1.4: KAT input {CRC_KAT_INPUT!r} not found in the doc")
+
+    spec_crc = spec.get("crc16", {})
+    for param in CRC_PARAMS:
+        if param not in doc:
+            continue
+        doc_val = _crc_doc_value(doc[param])
+        if param not in spec_crc:
+            diffs.append(f"§1.4 crc16.{param}: missing from spec")
+            continue
+        spec_val = _crc_spec_value(spec_crc[param])
+        if spec_val != doc_val:
+            diffs.append(
+                f"§1.4 crc16.{param}: spec {spec_crc[param]!r} != doc {doc[param]!r}"
+            )
+    kat = spec_crc.get("known_answer_test", {})
+    if kat.get("input") != CRC_KAT_INPUT:
+        diffs.append(
+            f"§1.4 crc16 KAT input: spec {kat.get('input')!r} != doc "
+            f"{CRC_KAT_INPUT!r}"
+        )
+    if kat_match is not None:
+        doc_expected = int(kat_match.group(1), 16)
+        if "expected" not in kat:
+            diffs.append("§1.4 crc16 KAT expected: missing from spec")
+        elif _crc_spec_value(kat["expected"]) != doc_expected:
+            diffs.append(
+                f"§1.4 crc16 KAT expected: spec {kat['expected']!r} != doc "
+                f"0x{doc_expected:04X}"
+            )
+
+
+def _crc_doc_value(cell: str):
+    """Parse a §1.4 table value cell: hex, decimal, or boolean."""
+    cell = cell.strip().strip("`*")
+    m = re.match(r"0x[0-9A-Fa-f]+", cell)
+    if m:
+        return int(m.group(0), 16)
+    if re.fullmatch(r"\d+", cell):
+        return int(cell)
+    if cell.lower() in ("true", "false"):
+        return cell.lower() == "true"
+    return cell
+
+
+def _crc_spec_value(value):
+    """Normalize a spec crc16 value for comparison (hex strings, bools)."""
+    if isinstance(value, bool):
+        return value
+    if isinstance(value, int):
+        return value
+    if isinstance(value, str):
+        if value.lower() in ("true", "false"):
+            return value.lower() == "true"
+        try:
+            return int(value, 0)
+        except ValueError:
+            return value
+    return value
+
+
 def check_fw_fault_surface(safety5_text, safety51_msgs, spec, diffs):
     spec_errs = {
         e["code"]: e["name"] for e in spec.get("enums", {}).get("nack_error_code", [])
@@ -302,6 +387,7 @@ def main(argv: list[str] | None = None) -> int:
     spec = yaml.safe_load(args.spec.read_text())
 
     doc_msgs = msg_rows(section(protocol_text, "## 4.", ("## ",)))
+    protocol14 = section(protocol_text, "### 1.4", ("## ", "### "))
     doc_errs = [
         (int(m.group(1)), m.group(2))
         for m in ERR_ROW.finditer(section(protocol_text, "### 5.3", ("## ", "### ")))
@@ -317,6 +403,7 @@ def main(argv: list[str] | None = None) -> int:
 
     diffs: list[str] = []
     check_messages(doc_msgs, spec, diffs)
+    check_crc16(protocol14, spec, diffs)
     check_error_codes(doc_errs, spec, diffs)
     check_config_keys(doc_cfg, spec, diffs)
     check_rom_bounds(safety7, spec, diffs)
@@ -332,7 +419,8 @@ def main(argv: list[str] | None = None) -> int:
             print(f"  - {d}", file=sys.stderr)
         return 1
     print(
-        f"AUDIT PASS: {len(doc_msgs)} §4 messages, {len(doc_errs)} §5.3 "
+        f"AUDIT PASS: protocol §1.4 CRC parameters+KAT, {len(doc_msgs)} §4 "
+        f"messages, {len(doc_errs)} §5.3 "
         f"error codes, {len(doc_cfg)} §7 config keys, {len(doc_timings)} "
         "§9 timings, safety §5/§7 surface — all present in "
         f"{args.spec}"
