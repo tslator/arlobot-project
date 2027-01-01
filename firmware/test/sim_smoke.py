@@ -102,14 +102,23 @@ def check_cli(binary: str, args: list[str], expect_substrings: list[str]) -> Non
             fail(f"CLI case [{label}]: stderr lacks {needle!r}: {proc.stderr.strip()!r}")
 
 
-def read_frame(sock: socket.socket, buf: bytearray) -> codec.Frame:
-    """Read one 0x00-delimited frame from the socket and decode it."""
+def read_frame(sock: socket.socket, buf: bytearray, resync: bool = False) -> codec.Frame:
+    """Read one 0x00-delimited frame from the socket and decode it.
+
+    With resync=True, segments that fail to decode are discarded instead
+    of raising — the protocol §1.3 framer resync rule, exercised after a
+    sanctioned TX drop can leave a partial frame on the wire."""
     while True:
         idx = buf.find(codec.FRAME_DELIMITER)
         if idx >= 0:
             segment = bytes(buf[: idx + 1])
             del buf[: idx + 1]
-            return codec.frame_decode(segment)
+            try:
+                return codec.frame_decode(segment)
+            except codec.CodecError:
+                if not resync:
+                    raise
+                continue
         chunk = sock.recv(4096)
         if not chunk:
             raise RuntimeError("sim closed the connection before a full frame arrived")
@@ -227,13 +236,13 @@ def smoke_session(binary: str, nvm_path: str) -> None:
             proc.wait(timeout=5)
 
 
-def next_status(sock: socket.socket, buf: bytearray, deadline_s: float) -> "codec.StatusFields | None":
+def next_status(sock: socket.socket, buf: bytearray, deadline_s: float, resync: bool = False) -> "codec.StatusFields | None":
     """Read frames until STATUS arrives (skipping ACKs etc.) or the deadline."""
     end = time.monotonic() + deadline_s
     while time.monotonic() < end:
         sock.settimeout(max(0.05, end - time.monotonic()))
         try:
-            fr = read_frame(sock, buf)
+            fr = read_frame(sock, buf, resync=resync)
         except (TimeoutError, OSError):
             return None
         if fr.msg_id == int(codec.MsgId.STATUS):
@@ -999,7 +1008,11 @@ def smoke_ping_liveness_e2e(binary: str, nvm_path: str) -> None:
 
 
 def next_frame_of(
-    sock: socket.socket, buf: bytearray, want: set[int], deadline_s: float
+    sock: socket.socket,
+    buf: bytearray,
+    want: set[int],
+    deadline_s: float,
+    resync: bool = False,
 ) -> "codec.Frame | None":
     """Read frames until one has msg_id in `want` (skipping interleaved
     STATUS telemetry and other unsolicited traffic), or None at the deadline."""
@@ -1007,12 +1020,147 @@ def next_frame_of(
     while time.monotonic() < end:
         sock.settimeout(max(0.05, end - time.monotonic()))
         try:
-            fr = read_frame(sock, buf)
+            fr = read_frame(sock, buf, resync=resync)
         except (TimeoutError, OSError):
             return None
         if fr.msg_id in want:
             return fr
     return None
+
+
+def smoke_tx_backpressure(binary: str, nvm_path: str) -> None:
+    """TX backpressure is a sanctioned drop, not a teardown (bead
+    arlobot-y531.2, protocol §1 "drop-oldest telemetry, never block
+    control replies"): a synced host stops reading and floods the link
+    with PINGs until the sim's socket send path returns EAGAIN. The sim
+    must keep the session (EAGAIN maps to DROPPED, not DEAD), and when
+    the host resumes reading, replies flow again with no new HELLO.
+
+    The client shrinks its own SO_RCVBUF to 64 KB before connecting: that
+    keeps the unread-TX backlog small enough to digest quickly while
+    staying large enough that the sim's RX drain never loses a segment
+    (a tiny rcvbuf makes the host's push outrun the sim and leaves TCP
+    retransmit limbo behind). The flood then reliably exceeds the sim's
+    send-buffer capacity, and the PONG shortfall after the drain proves
+    the DROPPED path actually ran (a link that merely buffered everything
+    would deliver every PONG). The flood keeps sending PINGs throughout,
+    so the PING-liveness watchdog never trips while the host is not
+    reading (gap G5: resume well inside the liveness window)."""
+    proc, port = sim_spawn(binary, nvm_path)
+    try:
+        sock: socket.socket | None = None
+        deadline = time.monotonic() + CONNECT_TIMEOUT_S
+        while time.monotonic() < deadline:
+            if proc.poll() is not None:
+                raise RuntimeError(f"sim exited early with code {proc.returncode}")
+            try:
+                sock = socket.socket()
+                sock.setsockopt(socket.SOL_SOCKET, socket.SO_RCVBUF, 65536)
+                sock.connect(("127.0.0.1", port))
+                break
+            except OSError:
+                if sock is not None:
+                    sock.close()
+                sock = None
+                time.sleep(0.05)
+        if sock is None:
+            raise RuntimeError("timed out connecting to the sim listener")
+        sock.settimeout(RECV_TIMEOUT_S)
+        buf = bytearray()
+        do_hello(sock, buf, "sim-smoke-bp!!!!")
+
+        # Flood: PINGs with no reads. The sim keeps draining RX (so host
+        # sends keep flowing), but its outbound buffer fills after a few
+        # MB of unread PONGs -> EAGAIN -> DROPPED, and the sim gates
+        # further writes until POLLOUT. The recovery probe below uses a
+        # t_ms no flood PING carries, so its PONG is provably fresh.
+        marker = 0x5EEDBEEF
+        n_sent = 0
+        flood_end = time.monotonic() + 4.0
+        try:
+            while time.monotonic() < flood_end:
+                sock.sendall(
+                    codec.frame_encode(
+                        int(codec.MsgId.PING), 3, codec.ping_encode(codec.PingFields(t_ms=n_sent))
+                    )
+                )
+                n_sent += 1
+        except TimeoutError:
+            pass  # host-side flow control stalled the push; n_sent stands.
+            # A sim that stopped draining RX is caught by the probe below.
+        if n_sent < 1000:
+            fail(f"tx backpressure: flood too small to fill the socket buffer ({n_sent} PINGs)")
+        if proc.poll() is not None:
+            fail("tx backpressure: sim exited while the host was not reading")
+
+        # Resume reading and let the sim digest the RX backlog: PONGs
+        # stream out (the POLLOUT gate reopened as soon as reads resumed)
+        # until the last queued PING is answered, then only 10 Hz STATUS
+        # remains. Counting PONGs measures the shortfall that proves the
+        # DROPPED path ran — frames dropped while gated never arrive.
+        sock.settimeout(0.5)
+        n_pong = 0
+        status_seen = False
+        last_pong = time.monotonic()
+        digest_end = time.monotonic() + 8.0
+        severed = False
+        try:
+            while time.monotonic() < digest_end:
+                fr = read_frame(sock, buf, resync=True)
+                if fr.msg_id == int(codec.MsgId.PONG):
+                    n_pong += 1
+                    last_pong = time.monotonic()
+                elif fr.msg_id == int(codec.MsgId.STATUS):
+                    status_seen = True
+                    if time.monotonic() - last_pong > 0.5:
+                        break  # PONG stream ended: backlog digested
+                elif time.monotonic() - last_pong > 0.5:
+                    break
+        except (TimeoutError, OSError):
+            pass
+        except RuntimeError:  # read_frame raises on a clean close
+            severed = True
+        if severed:
+            fail("tx backpressure: link severed after the flood (teardown, not drop)")
+        if n_sent - n_pong <= 0:
+            fail(
+                f"tx backpressure: no PONG was dropped ({n_sent} sent, {n_pong} received): "
+                "the DROPPED path was not exercised"
+            )
+        if not status_seen:
+            fail("tx backpressure: no STATUS after resuming reads (telemetry not resumed)")
+
+        # Recovery probe: the host's send buffer has drained with the
+        # sim's ACKs, so this PING enqueues immediately; its PONG is
+        # provably fresh (no flood PING carries the marker t_ms) and
+        # proves the session is still SYNC (PING is answered only
+        # post-HELLO) with the write path working.
+        sock.settimeout(RECV_TIMEOUT_S)
+        try:
+            sock.sendall(
+                codec.frame_encode(
+                    int(codec.MsgId.PING), 4, codec.ping_encode(codec.PingFields(t_ms=marker))
+                )
+            )
+        except TimeoutError:
+            fail("tx backpressure: recovery probe could not be enqueued (host TX stuck)")
+        marker_pong = False
+        try:
+            probe_end = time.monotonic() + 3.0
+            while time.monotonic() < probe_end:
+                fr = read_frame(sock, buf, resync=True)
+                if fr.msg_id == int(codec.MsgId.PONG) and codec.pong_decode(fr.body).t_ms == marker:
+                    marker_pong = True
+                    break
+        except (TimeoutError, OSError, RuntimeError):
+            pass
+        if not marker_pong:
+            fail("tx backpressure: no PONG for the recovery probe (write path not recovered)")
+        if proc.poll() is not None:
+            fail("tx backpressure: sim exited after the host resumed reading")
+        sock.close()
+    finally:
+        sim_kill(proc)
 
 
 def smoke_config(binary: str, nvm_path: str) -> None:
@@ -3446,6 +3594,7 @@ def main() -> int:
         smoke_ping_watchdog(binary, str(Path(tmp) / "nvm19.bin"))
         smoke_raw_clamp_liveness(binary, str(Path(tmp) / "nvm20.bin"))
         smoke_ping_liveness_e2e(binary, str(Path(tmp) / "nvm27.bin"))
+        smoke_tx_backpressure(binary, str(Path(tmp) / "nvm28.bin"))
         smoke_config(binary, str(Path(tmp) / "nvm4.bin"))
         smoke_cfg_persist(binary, tmp)
         smoke_plant(binary, str(Path(tmp) / "nvm5.bin"))

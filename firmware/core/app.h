@@ -171,11 +171,16 @@ typedef struct arlo_app {
     /* Sticky flags for the adapter:
      * - reboot_pending: a RESET / NVM_ERASE committed; the loop must
      *   reboot (arlo_app_take_reboot takes it).
-     * - tx_error: a link_write_all failed mid-frame; the adapter drops
-     *   the client (the framing reader keeps its partial state). */
+     * - tx_error: a link_write_all returned DEAD (no link / peer gone /
+     *   hard error); the adapter drops the client (the framing reader
+     *   keeps its partial state). Backpressure (DROPPED) never sets
+     *   this — protocol §1 keeps the session alive and loses frames. */
     unsigned reboot_pending;
     uint16_t reboot_code;
     unsigned tx_error;
+    /* Diagnostic: frames the link refused with DROPPED (backpressure)
+     * since boot. Never cleared; wraps like a free-running counter. */
+    uint32_t tx_drops;
 } arlo_app_t;
 
 /* Boot configuration: everything the policy needs that is adapter- or
@@ -260,9 +265,15 @@ void arlo_app_link_down(arlo_app_t *app);
  * reboot is pending. */
 int arlo_app_take_reboot(arlo_app_t *app, uint16_t *code);
 
-/* Takes-and-clears the tx_error flag (a link_write_all failed mid-frame;
- * the adapter drops the client). */
+/* Takes-and-clears the tx_error flag (a link_write_all returned DEAD; the
+ * adapter drops the client). DROPPED (backpressure) frames never set it —
+ * they only increment the drop counter below. */
 int arlo_app_take_tx_error(arlo_app_t *app);
+
+/* Monotonic count of frames the link refused with DROPPED (backpressure)
+ * since boot, including any adapter-side buffer evictions the port counts
+ * (see link_usbuart_tx_drop_count for the psoc5 flush-cap source). */
+uint32_t arlo_app_tx_drop_count(const arlo_app_t *app);
 
 /* Pushes a FAULT frame now (adapter use: the S6 boot-fault injection
  * pushes the fault the app latched silently at boot, once a link

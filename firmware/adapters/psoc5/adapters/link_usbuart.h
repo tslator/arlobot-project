@@ -46,4 +46,12 @@ link_usbuart_event_t link_usbuart_service(void);
  * core is not draining link_read() fast enough. */
 uint32_t link_usbuart_rx_drop_count(void);
 
+/* Diagnostic: number of TX frames lost since boot — telemetry slots
+ * evicted for a newer frame, frames refused because nothing was
+ * evictable, and backlogs discarded by link_flush's 50 ms cap (including
+ * the sticky fast-drop path). Frames discarded by a configuration edge
+ * are NOT counted: that is a session reset, not backpressure. Monotonic;
+ * a nonzero value means the host is not consuming IN fast enough. */
+uint32_t link_usbuart_tx_drop_count(void);
+
 #endif /* ARLO_PSOC5_LINK_USBUART_H */

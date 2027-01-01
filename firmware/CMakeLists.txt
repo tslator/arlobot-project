@@ -485,6 +485,7 @@ target_include_directories(test_link_usbuart PRIVATE
     ${CMAKE_CURRENT_SOURCE_DIR}/ports
     ${CMAKE_CURRENT_SOURCE_DIR}/adapters/psoc5/adapters
     ${CMAKE_CURRENT_SOURCE_DIR}/test/mocks/psoc5usb
+    ${CMAKE_CURRENT_SOURCE_DIR}/gen
 )
 target_link_libraries(test_link_usbuart PRIVATE unity)
 target_compile_options(test_link_usbuart PRIVATE -std=c11 -Wall -Wextra -Werror)

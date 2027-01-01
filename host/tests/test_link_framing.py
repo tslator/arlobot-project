@@ -80,6 +80,23 @@ def test_garbage_prefix_flushes_at_delimiter() -> None:
     assert len(framer.feed(GOOD, 0.0)) == 1
 
 
+def test_partial_frame_then_valid_frame_resyncs() -> None:
+    """A sanctioned TX drop can strand a partial frame mid-write (bead
+    arlobot-y531.2): the sender wrote part of a frame before the socket
+    gated. The partial block merges with whatever follows until the next
+    delimiter, so the immediately following frame is consumed as noise
+    too; the framer must resync at that delimiter and decode cleanly
+    from the next frame on (§1.3 resync)."""
+    framer = FrameFramer()
+    partial = GOOD[: len(GOOD) // 2]  # cut mid-frame, no delimiter
+    assert framer.feed(partial, 0.0) == []
+    pong = encode_frame(int(codec.MsgId.PONG), 9, b"\x11\x22\x33\x44")
+    assert framer.feed(pong, 0.01) == []  # partial+pong = one bad block
+    assert framer.resync_count == 1
+    assert len(framer.feed(GOOD, 0.02)) == 1  # clean from here on
+    assert framer.resync_count == 1
+
+
 def test_byte_gap_flush_after_window() -> None:
     framer = FrameFramer()
     assert framer.feed(GOOD[:4], 0.0) == []

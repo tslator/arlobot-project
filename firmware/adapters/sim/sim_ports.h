@@ -13,9 +13,11 @@
  *
  * The link port is single-client: the shell attaches the accepted fd
  * (O_NONBLOCK is installed here) and detaches it on drop. A read EOF, a
- * hard read error, or a failed write latches the closed flag, which the
- * shell takes with arlo_sim_link_take_closed() to drop the client — the
- * app only sees "no more bytes" and a failed link_write_all.
+ * hard read error, or a dead-peer write error latches the closed flag,
+ * which the shell takes with arlo_sim_link_take_closed() to drop the
+ * client; a write refused for backpressure only drops the frame (the
+ * shell gates writes on POLLOUT). The app sees "no more bytes" and the
+ * ports/link.h tri-state write result.
  * ========================================================================= */
 #ifndef ARLO_SIM_PORTS_H
 #define ARLO_SIM_PORTS_H
@@ -38,9 +40,17 @@ void arlo_sim_ports_init(const arlo_sim_plant_params_t *params);
 void arlo_sim_link_attach(int fd);
 void arlo_sim_link_detach(void);
 
-/* Takes-and-clears the closed flag (peer EOF, hard read error, or failed
- * write). Returns 1 when the shell must drop the client. */
+/* Takes-and-clears the closed flag (peer EOF, hard read error, or a
+ * dead-peer write error). Returns 1 when the shell must drop the client;
+ * backpressure never sets it. */
 int arlo_sim_link_take_closed(void);
+
+/* Writability gate behind the link write port: 0 once a write hit EAGAIN
+ * (frames are then dropped until the shell reports the socket writable
+ * again). The shell registers POLLOUT while this reads 0 and calls
+ * arlo_sim_link_set_writable(1) when POLLOUT fires. */
+int arlo_sim_link_writable(void);
+void arlo_sim_link_set_writable(int writable);
 
 #ifdef __cplusplus
 }

@@ -205,8 +205,10 @@ int main(void) {
      *    clear — and an erase-failure code 6 rides the .noinit marker
      *    across the reset (marker-first classification). The severed
      *    link forces a newcomer to HELLO again.
-     *  - a sticky tx_error means a link_write_all failed mid-frame: the
-     *    contract is to drop the client, same sever path. */
+     *  - a sticky tx_error means a link_write_all returned DEAD (no link /
+     *    peer gone): the contract is to drop the client, same sever path.
+     *    Backpressure (DROPPED) never sets it — the session survives and
+     *    telemetry resumes when the host drains (protocol §1). */
     for (;;) {
         link_usbuart_event_t ev = link_usbuart_service();
         if (ev == LINK_USBUART_UP) {

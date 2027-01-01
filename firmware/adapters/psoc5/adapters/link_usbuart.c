@@ -22,17 +22,24 @@
  *     superloop iteration, far below 20 ms. Consequence: this adapter has
  *     ZERO critical sections — see the concurrency rules below.
  *
- * (c) NACK-FREE TX DROP POLICY (§11.4). With the host gone but VBUS
- *     present, CDCIsReady() stays false, the TX pump stalls, the ring
- *     fills, and link_write_all returns false — the core drops the frame
- *     (telemetry is lost; command reliability is the host's retry budget,
- *     protocol §3.2). Recovery is automatic: when the host returns,
- *     CDCIsReady() goes true and the pump resumes. The RX ring SURVIVES
- *     link_down (ports/link.h: "bytes already received remain readable
- *     after the peer disconnects"); the TX ring is DISCARDED on both config
- *     edges — undelivered bytes are lost, never re-queued (flush
- *     contract), and a fresh configuration is a fresh session (HELLO
- *     required, protocol §2).
+ * (c) DROP-OLDEST TELEMETRY TX POLICY (§11.4, protocol §1 "drop-oldest
+ *     telemetry, never block control replies"). The TX buffer is a ring of
+ *     frame SLOTS (one encoded frame per slot, each tagged TELEMETRY or
+ *     CONTROL by the class argument of link_write_all). With the host gone
+ *     but VBUS present, CDCIsReady() stays false, the pump stalls, the ring
+ *     fills, and a new frame evicts the OLDEST queued TELEMETRY slot (a
+ *     control reply is never evicted); if nothing is evictable the new
+ *     frame is refused. Either way the frame is lost, the link is alive,
+ *     and the core sees DROPPED — the session survives (recovery is
+ *     automatic: when the host returns, CDCIsReady() goes true and the
+ *     pump resumes). Only "no link" reports DEAD. Evicting a partially
+ *     sent slot truncates that frame on the wire — sanctioned by the same
+ *     precedent as the flush-cap discard below (the host framer resyncs,
+ *     protocol §1.3). The RX ring SURVIVES link_down (ports/link.h: "bytes
+ *     already received remain readable after the peer disconnects"); the
+ *     TX ring is DISCARDED on both config edges — undelivered bytes are
+ *     lost, never re-queued (flush contract), and a fresh configuration is
+ *     a fresh session (HELLO required, protocol §2).
  *
  * CONCURRENCY RULES (§11.5, all enforced by construction here):
  *   1. The rings and s_cdc_ready are superloop-only state. The generated EP
@@ -48,18 +55,23 @@
 
 #include <stdbool.h>
 #include <stdint.h>
+#include <string.h>
 
+#include "arlobot_codec.h" /* ARLO_FRAME_MAX_PAYLOAD_BYTES */
 #include "link.h"
 #include "link_usbuart.h"
 #include "time.h"
 
 /* Ring sizing (§11.3): the largest encoded frame is 162 B
  * (ARLO_FRAME_MAX_PAYLOAD_BYTES = 160 + COBS code + delimiter); commands
- * are window-1 so 256 B RX is a full frame plus slack, and 512 B TX is ≈ 3
- * max-size telemetry frames of headroom. Both sizes are powers of two so
- * the free-running u16 indices mask directly. */
+ * are window-1 so 256 B RX is a full frame plus slack. TX is a FRAME-SLOT
+ * ring (decision (c)): 4 slots of one max frame each (648 B, ≈ the old
+ * 512 B byte ring) so eviction can drop a whole telemetry frame without
+ * touching bytes of others. Both ring counts are powers of two so the
+ * free-running indices mask directly. */
 #define LINK_RX_RING_SIZE 256u
-#define LINK_TX_RING_SIZE 512u
+#define LINK_TX_MAX_FRAME (ARLO_FRAME_MAX_PAYLOAD_BYTES + 2u)
+#define LINK_TX_SLOTS 4u
 #define LINK_EP_MAX_PACKET 64u /* bulk EP packet size (config descriptor) */
 #define LINK_FLUSH_CAP_MS 50u  /* §11.3 flush bound ≪ 200 ms WDT window */
 
@@ -67,15 +79,23 @@
 static uint8_t s_rx_ring[LINK_RX_RING_SIZE];
 static uint16_t s_rx_head; /* free-running; index = n & (SIZE-1) */
 static uint16_t s_rx_tail;
-static uint8_t s_tx_ring[LINK_TX_RING_SIZE];
-static uint16_t s_tx_head;
-static uint16_t s_tx_tail;
+static uint8_t s_tx_mem[LINK_TX_SLOTS * LINK_TX_MAX_FRAME];
+static uint16_t s_tx_len[LINK_TX_SLOTS];  /* frame bytes in slot (0 = empty) */
+static uint16_t s_tx_sent[LINK_TX_SLOTS]; /* bytes already handed to the EP */
+static uint8_t s_tx_cls[LINK_TX_SLOTS];   /* arlo_link_tx_class_t per slot */
+static uint8_t s_tx_head;                 /* free-running slot index */
+static uint8_t s_tx_tail;
 static volatile uint32_t s_rx_drops; /* RX ring-full packet drops */
+static volatile uint32_t s_tx_drops; /* TX evictions, refusals, flush discards */
 static bool s_cdc_ready;             /* CDC_Init has run for this config */
 static bool s_tx_stalled;            /* last flush hit the cap: host not consuming IN */
 
 uint32_t link_usbuart_rx_drop_count(void) {
     return s_rx_drops;
+}
+
+uint32_t link_usbuart_tx_drop_count(void) {
+    return s_tx_drops;
 }
 
 /* --- ring helpers (superloop-only, §11.5 rule 1) --------------------------- */
@@ -101,34 +121,81 @@ static void rx_append(const uint8_t *src, uint16_t n) {
 }
 
 static uint16_t tx_count(void) {
-    return (uint16_t)(s_tx_tail - s_tx_head);
+    return (uint16_t)(s_tx_tail - s_tx_head); /* slots; ≤ LINK_TX_SLOTS */
 }
 
 static uint16_t tx_free(void) {
-    return (uint16_t)(LINK_TX_RING_SIZE - tx_count());
+    return (uint16_t)(LINK_TX_SLOTS - tx_count());
 }
 
 static void tx_reset(void) {
     s_tx_head = 0u;
     s_tx_tail = 0u;
+    (void)memset(s_tx_len, 0, sizeof s_tx_len);
+    (void)memset(s_tx_sent, 0, sizeof s_tx_sent);
 }
 
-static void tx_append(const uint8_t *src, uint16_t n) {
-    for (uint16_t i = 0u; i < n; i++) {
-        s_tx_ring[s_tx_tail & (LINK_TX_RING_SIZE - 1u)] = src[i];
-        s_tx_tail++;
+static void tx_append(const uint8_t *src, uint16_t n, arlo_link_tx_class_t cls) {
+    uint8_t t = (uint8_t)(s_tx_tail & (LINK_TX_SLOTS - 1u));
+    (void)memcpy(&s_tx_mem[t * LINK_TX_MAX_FRAME], src, n);
+    s_tx_len[t] = n;
+    s_tx_sent[t] = 0u;
+    s_tx_cls[t] = (uint8_t)cls;
+    s_tx_tail++;
+}
+
+/* Drop-oldest telemetry eviction (decision (c)): free the OLDEST queued
+ * TELEMETRY slot, keeping frame order for everything else. A partially
+ * sent slot truncates that frame on the wire — sanctioned by the flush-
+ * discard precedent (host framer resyncs, protocol §1.3). CONTROL slots
+ * are never evicted: "never block control replies" (§1). Counts the
+ * eviction in s_tx_drops. Returns false when nothing is evictable. */
+static bool tx_evict_oldest_telemetry(void) {
+    for (uint8_t i = s_tx_head; i != s_tx_tail; i++) {
+        uint8_t k = (uint8_t)(i & (LINK_TX_SLOTS - 1u));
+        if (s_tx_cls[k] != (uint8_t)ARLO_LINK_TX_TELEMETRY) {
+            continue;
+        }
+        /* Shift every later slot down one, then retire the tail slot. */
+        for (uint8_t j = i; (uint8_t)(j + 1u) != s_tx_tail; j++) {
+            uint8_t a = (uint8_t)(j & (LINK_TX_SLOTS - 1u));
+            uint8_t b = (uint8_t)((j + 1u) & (LINK_TX_SLOTS - 1u));
+            (void)memcpy(&s_tx_mem[a * LINK_TX_MAX_FRAME], &s_tx_mem[b * LINK_TX_MAX_FRAME],
+                         LINK_TX_MAX_FRAME);
+            s_tx_len[a] = s_tx_len[b];
+            s_tx_sent[a] = s_tx_sent[b];
+            s_tx_cls[a] = s_tx_cls[b];
+        }
+        s_tx_tail--;
+        k = (uint8_t)(s_tx_tail & (LINK_TX_SLOTS - 1u));
+        s_tx_len[k] = 0u;
+        s_tx_sent[k] = 0u;
+        s_tx_drops++;
+        return true;
     }
+    return false;
 }
 
-/* Pop ≤ 64 B into dst for one PutData; returns the count (≥ 1 when the
- * caller checked the ring nonempty — never 0, so no ZLP, decision (a)). */
+/* Discard the whole backlog and count it (flush contract: undelivered
+ * frames are lost, decision (c) + gap G4: flush-cap discards share the
+ * drop counter with evictions and refusals). */
+static void tx_discard_counted(void) {
+    s_tx_drops += tx_count();
+    tx_reset();
+}
+
+/* Pop ≤ 64 B from the head slot into dst for one PutData; returns the
+ * count (≥ 1 when the caller checked the ring nonempty — never 0, so no
+ * ZLP, decision (a)). A fully sent slot retires. */
 static uint16_t tx_pop(uint8_t *dst) {
-    uint16_t n = tx_count();
-    if (n > LINK_EP_MAX_PACKET) {
-        n = LINK_EP_MAX_PACKET;
-    }
-    for (uint16_t i = 0u; i < n; i++) {
-        dst[i] = s_tx_ring[s_tx_head & (LINK_TX_RING_SIZE - 1u)];
+    uint8_t h = (uint8_t)(s_tx_head & (LINK_TX_SLOTS - 1u));
+    uint16_t remain = (uint16_t)(s_tx_len[h] - s_tx_sent[h]);
+    uint16_t n = (remain > LINK_EP_MAX_PACKET) ? LINK_EP_MAX_PACKET : remain;
+    (void)memcpy(dst, &s_tx_mem[h * LINK_TX_MAX_FRAME + s_tx_sent[h]], n);
+    s_tx_sent[h] = (uint16_t)(s_tx_sent[h] + n);
+    if (s_tx_sent[h] == s_tx_len[h]) {
+        s_tx_len[h] = 0u;
+        s_tx_sent[h] = 0u;
         s_tx_head++;
     }
     return n;
@@ -216,19 +283,29 @@ uint16_t link_read(uint8_t *buf, uint16_t cap) {
     return n;
 }
 
-/* All-or-nothing, never blocks (the fix for the legacy PutString stuck-loop,
- * usbif.c:113-118): reject when down or when the whole payload does not fit,
- * otherwise enqueue everything. A false return means the core drops the
- * frame — decision (c). */
-bool link_write_all(const uint8_t *data, uint16_t len) {
+/* Never blocks (the fix for the legacy PutString stuck-loop, usbif.c:113-
+ * 118), all-or-nothing per frame (ports/link.h): DEAD when the link is
+ * down; DROPPED when the frame cannot fit and nothing is evictable (or the
+ * length is not a valid frame); otherwise the frame is queued whole and
+ * the oldest queued TELEMETRY slot is evicted if needed to make room —
+ * decision (c), protocol §1 drop-oldest telemetry. */
+arlo_link_tx_t link_write_all(const uint8_t *data, uint16_t len, arlo_link_tx_class_t cls) {
     if (!s_cdc_ready) {
-        return false;
+        return ARLO_LINK_TX_DEAD;
     }
-    if (tx_free() < len) {
-        return false;
+    if (len == 0u) {
+        return ARLO_LINK_TX_OK;
     }
-    tx_append(data, len);
-    return true;
+    if (len > LINK_TX_MAX_FRAME) {
+        s_tx_drops++; /* not a frame this link can carry: lost, link alive */
+        return ARLO_LINK_TX_DROPPED;
+    }
+    if (tx_free() == 0u && !tx_evict_oldest_telemetry()) {
+        s_tx_drops++; /* ring full of control frames: nothing to evict */
+        return ARLO_LINK_TX_DROPPED;
+    }
+    tx_append(data, len, cls);
+    return ARLO_LINK_TX_OK;
 }
 
 /* Flush: run the TX pump until the ring is empty, then wait for the host to
@@ -276,7 +353,7 @@ void link_flush(void) {
     }
     if (s_tx_stalled) {
         if (USBUART_CDCIsReady() == 0u) {
-            tx_reset(); /* host still gone: drop the refill fast, no cap spin */
+            tx_discard_counted(); /* host still gone: drop the refill fast, no cap spin */
             return;
         }
         s_tx_stalled = false; /* host resumed polling IN: bounded drain again */
@@ -288,8 +365,8 @@ void link_flush(void) {
             break; /* ring drained: fall through to the endpoint wait below */
         }
         if ((uint32_t)(time_ms() - start) >= LINK_FLUSH_CAP_MS) {
-            tx_reset();          /* host gone mid-drain: backlog lost (decision (c)) */
-            s_tx_stalled = true; /* sticky: later flushes drop the refill fast */
+            tx_discard_counted(); /* host gone mid-drain: backlog lost (decision (c)) */
+            s_tx_stalled = true;  /* sticky: later flushes drop the refill fast */
             return;
         }
     }

@@ -174,6 +174,9 @@ static size_t g_in_pos;
 static uint8_t g_out[FAKE_CAP];
 static size_t g_out_len;
 static int g_link_fail;
+/* When nonzero, link_write_all returns DROPPED (backpressure: frame lost,
+ * link alive) instead of writing. */
+static int g_link_drop;
 /* When nonzero, the FIRST link_read of a drain returns exactly this many
  * bytes (later reads return everything left), so a test can stage several
  * frames yet force them into separate reads (0 = one read returns
@@ -207,22 +210,26 @@ uint16_t link_read(uint8_t *buf, uint16_t cap) {
     return (uint16_t)n;
 }
 
-bool link_write_all(const uint8_t *data, uint16_t len) {
+arlo_link_tx_t link_write_all(const uint8_t *data, uint16_t len, arlo_link_tx_class_t cls) {
     /* Record the emit on the shared event timeline (value = msg id) so a
      * test can pin frame-vs-motor-write ordering (ACK-before-act). */
     uint8_t id = 0U;
     uint8_t seq = 0U;
     uint8_t body[64];
     size_t blen = 0U;
+    (void)cls;
     if (arlo_frame_decode(data, len, &id, &seq, body, sizeof body, &blen) == ARLO_OK) {
         evt_push('T', (int)id);
     }
     if (g_link_fail) {
-        return false;
+        return ARLO_LINK_TX_DEAD;
+    }
+    if (g_link_drop) {
+        return ARLO_LINK_TX_DROPPED;
     }
     memcpy(&g_out[g_out_len], data, len);
     g_out_len += len;
-    return true;
+    return ARLO_LINK_TX_OK;
 }
 
 void link_flush(void) {}
@@ -376,6 +383,7 @@ void setUp(void) {
     g_nvm_fail_write = 0;
     g_nvm_fail_erase = 0;
     g_link_fail = 0;
+    g_link_drop = 0;
     g_first_read_len = 0U;
     g_read_chunk_bytes = 0U;
     g_read_cost_ms = 0U;
@@ -1551,6 +1559,26 @@ static void test_tx_error_is_sticky_and_consumed(void) {
     arlo_app_push_fault(&app);
     TEST_ASSERT_EQUAL_INT(1, arlo_app_take_tx_error(&app));
     TEST_ASSERT_EQUAL_INT(0, arlo_app_take_tx_error(&app));
+}
+
+/* A DROPPED (backpressure) write loses the frame and counts a drop but
+ * never latches tx_error: the session stays READY and later writes flow
+ * (protocol §1 drop-oldest policy, arlobot-y531.2). */
+static void test_tx_drop_counts_and_keeps_session(void) {
+    send_hello();
+    step();
+    TEST_ASSERT_EQUAL_UINT(ARLO_SESSION_READY, app.session.state);
+    g_link_drop = 1;
+    arlo_app_push_fault(&app); /* refused: frame lost, link alive */
+    TEST_ASSERT_EQUAL_INT(0, arlo_app_take_tx_error(&app));
+    TEST_ASSERT_EQUAL_UINT32(1U, arlo_app_tx_drop_count(&app));
+    g_link_drop = 0;
+    size_t before = g_out_len;
+    arlo_app_push_fault(&app); /* same path writes through once drained */
+    TEST_ASSERT_TRUE(g_out_len > before);
+    TEST_ASSERT_EQUAL_INT(0, arlo_app_take_tx_error(&app));
+    TEST_ASSERT_EQUAL_UINT32(1U, arlo_app_tx_drop_count(&app));
+    TEST_ASSERT_EQUAL_UINT(ARLO_SESSION_READY, app.session.state);
 }
 
 /* The poll timeout stays inside [1, 100] ms: tight ahead of the next tick,
@@ -2773,6 +2801,7 @@ int main(void) {
     RUN_TEST(test_clean_reboot_clears_latch_and_forces_rehello);
     RUN_TEST(test_boot_fault_without_link_is_silent);
     RUN_TEST(test_tx_error_is_sticky_and_consumed);
+    RUN_TEST(test_tx_drop_counts_and_keeps_session);
     RUN_TEST(test_timeout_clamp);
     RUN_TEST(test_boot_applies_persisted_pid_and_limits);
     RUN_TEST(test_boot_applies_persisted_kin);

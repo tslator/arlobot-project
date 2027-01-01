@@ -11,9 +11,13 @@
  * uptime, which the encoder_clear pair re-zeroes at every boot so the
  * env-armed injection thresholds keep counting from the reboot.
  *
- * The link port wraps one nonblocking client socket (link_tcp.c). EOF,
- * a hard read error, or a failed write latch the closed flag for the
- * shell; the app only ever sees "zero bytes read" and a false write.
+ * The link port wraps one nonblocking client socket (link_tcp.c). EOF or a
+ * hard read error latches the closed flag for the shell; a write that the
+ * socket refuses with EAGAIN is backpressure — the frame is dropped and
+ * writes stay gated until POLLOUT returns (the shell drives that via
+ * arlo_sim_link_set_writable). Only a dead-peer error (EPIPE, ECONNRESET,
+ * ENOTCONN) latches closed from the write path. The app sees "zero bytes
+ * read", DROPPED writes, and DEAD writes per ports/link.h.
  * ========================================================================= */
 #define _POSIX_C_SOURCE 200809L
 
@@ -38,10 +42,14 @@
 static arlo_sim_plant_t g_plant;
 static arlo_sim_plant_params_t g_plant_params;
 
-/* Link port state: the single attached client (-1 = detached) and the
- * sticky closed flag the shell takes with arlo_sim_link_take_closed(). */
+/* Link port state: the single attached client (-1 = detached), the sticky
+ * closed flag the shell takes with arlo_sim_link_take_closed(), and the
+ * writability gate: cleared on the first EAGAIN, re-set by the shell when
+ * poll reports POLLOUT. While gated, link_write_all drops frames instead
+ * of pushing partial frames into a full socket buffer. */
 static int g_client_fd = -1;
 static unsigned g_link_closed = 0U;
+static unsigned g_link_writable = 1U;
 
 /* Plant-side tick ledger: the PWM offsets awaiting their pair partner
  * (bit0 left, bit1 right), and the since-boot uptime the fi hooks are
@@ -67,6 +75,7 @@ void arlo_sim_link_attach(int fd) {
     }
     g_client_fd = fd;
     g_link_closed = 0U;
+    g_link_writable = 1U;
 }
 
 void arlo_sim_link_detach(void) {
@@ -75,6 +84,7 @@ void arlo_sim_link_detach(void) {
         g_client_fd = -1;
     }
     g_link_closed = 0U;
+    g_link_writable = 1U;
     g_pwm_pending = 0U;
     g_hooks_pending = 0U;
 }
@@ -83,6 +93,16 @@ int arlo_sim_link_take_closed(void) {
     unsigned c = g_link_closed;
     g_link_closed = 0U;
     return c != 0U;
+}
+
+int arlo_sim_link_writable(void) {
+    return g_link_writable != 0U;
+}
+
+void arlo_sim_link_set_writable(int writable) {
+    if (writable != 0) {
+        g_link_writable = 1U;
+    }
 }
 
 /* --- ports/time.h + ports/fault.h ---------------------------------------- */
@@ -193,12 +213,30 @@ uint16_t link_read(uint8_t *buf, uint16_t cap) {
     return 0U;
 }
 
-bool link_write_all(const uint8_t *data, uint16_t len) {
-    if (g_client_fd < 0 || link_tcp_write_all(g_client_fd, data, len) != 0) {
-        g_link_closed = 1U;
-        return false;
+/* Tri-state per ports/link.h (protocol §1 TX policy). The sim has no TX
+ * buffer of its own — the kernel socket buffer is the queue — so there is
+ * nothing to evict: under backpressure the new frame is dropped (the
+ * class tag is unused), and the POLLOUT gate keeps the drop at a frame
+ * boundary instead of pushing a partial frame into a full buffer. A
+ * mid-frame EAGAIN after a writable report stays possible in principle;
+ * the port contract tolerates that (host framer resyncs, §1.3). */
+arlo_link_tx_t link_write_all(const uint8_t *data, uint16_t len, arlo_link_tx_class_t cls) {
+    (void)cls;
+    if (g_client_fd < 0) {
+        return ARLO_LINK_TX_DEAD;
     }
-    return true;
+    if (!g_link_writable) {
+        return ARLO_LINK_TX_DROPPED;
+    }
+    if (link_tcp_write_all(g_client_fd, data, len) == 0) {
+        return ARLO_LINK_TX_OK;
+    }
+    if (errno == EAGAIN || errno == EWOULDBLOCK) {
+        g_link_writable = 0U; /* gate until the shell sees POLLOUT */
+        return ARLO_LINK_TX_DROPPED;
+    }
+    g_link_closed = 1U; /* EPIPE / ECONNRESET / ENOTCONN / hard error */
+    return ARLO_LINK_TX_DEAD;
 }
 
 void link_flush(void) {

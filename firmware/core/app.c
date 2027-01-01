@@ -55,32 +55,49 @@ static uint8_t s_rx[APP_RX_MAX];
  * The sim's historical TX buffered frames and flushed at fixed points;
  * the port contract's link_write_all is the synchronous drain (the C21
  * UART-drain analogue), so buffering would only re-introduce a drop
- * point. A failed write sets the sticky tx_error flag — the adapter
- * drops the client — and later writes are attempted normally (a dead
- * socket fails fast). */
-static void app_tx_sink(void *user, const uint8_t *frame, size_t frame_len) {
-    arlo_app_t *app = user;
+ * point. The port distinguishes the two failure kinds (ports/link.h):
+ * DEAD latches the sticky tx_error flag — the adapter drops the client —
+ * while DROPPED (backpressure) only counts a loss: per frozen protocol §1
+ * the session survives and later writes are attempted normally. Telemetry
+ * frames (0x2x) are tagged evictable so adapters with a TX buffer can
+ * drop-oldest them for control replies; control frames never are. */
+static void app_tx_emit(arlo_app_t *app, const uint8_t *frame, size_t frame_len,
+                        arlo_link_tx_class_t cls) {
     if (frame_len > 0U && frame_len <= 65535U) {
-        if (!link_write_all(frame, (uint16_t)frame_len)) {
+        arlo_link_tx_t tx = link_write_all(frame, (uint16_t)frame_len, cls);
+        if (tx == ARLO_LINK_TX_DEAD) {
             app->tx_error = 1U;
+        } else if (tx == ARLO_LINK_TX_DROPPED) {
+            app->tx_drops++;
         }
     }
 }
 
-/* Emit one MCU->host frame (envelope seq 0, §1.2) through the shared tx
- * sink — the ACK/NACK/snapshot replies of the dispatchers and the
- * telemetry pushes. A frame that fails to encode (body larger than the
- * fixed buffer allows) is dropped silently: every caller passes a
- * schema-sized body, so encode failure is a build bug, not link data.
- * The explicit app chain keeps the core instance-based (no file-static
- * singleton). */
+/* Sink for the session/modectl reply paths: everything those modules emit
+ * (ACK/NACK/HELLO_ACK/PONG replies) is a control frame. */
+static void app_tx_sink(void *user, const uint8_t *frame, size_t frame_len) {
+    app_tx_emit((arlo_app_t *)user, frame, frame_len, ARLO_LINK_TX_CONTROL);
+}
+
+/* Emit one MCU->host frame (envelope seq 0, §1.2) through the tx path —
+ * the ACK/NACK/snapshot replies of the dispatchers and the telemetry
+ * pushes. A frame that fails to encode (body larger than the fixed buffer
+ * allows) is dropped silently: every caller passes a schema-sized body,
+ * so encode failure is a build bug, not link data. The explicit app chain
+ * keeps the core instance-based (no file-static singleton). The class tag
+ * for the §1 drop policy comes from the msg id: the 0x2x block is
+ * telemetry (evictable under backpressure), everything else is a control
+ * frame. (Classified from the msg_id argument, not the encoded bytes:
+ * COBS hides the id behind the first code byte.) */
 #define EMIT(app, msg_id, body, body_len)                                                          \
     do {                                                                                           \
         uint8_t frame_[ARLO_FRAME_MAX_PAYLOAD_BYTES + 2U];                                         \
         size_t flen_ = 0;                                                                          \
         if (arlo_frame_encode(frame_, sizeof frame_, &flen_, (msg_id), 0U, (body), (body_len)) ==  \
             ARLO_OK) {                                                                             \
-            app_tx_sink((app), frame_, flen_);                                                     \
+            app_tx_emit((app), frame_, flen_,                                                      \
+                        ((msg_id) & 0xF0U) == 0x20U ? ARLO_LINK_TX_TELEMETRY                       \
+                                                    : ARLO_LINK_TX_CONTROL);                       \
         }                                                                                          \
     } while (0)
 
@@ -1225,6 +1242,7 @@ static void boot_core(arlo_app_t *app, uint16_t boot_code) {
     app->reboot_pending = 0U;
     app->reboot_code = 0U;
     app->tx_error = 0U;
+    app->tx_drops = 0U;
     arlo_app_reprime_tick(app);
 }
 
@@ -1356,4 +1374,8 @@ int arlo_app_take_tx_error(arlo_app_t *app) {
     unsigned e = app->tx_error;
     app->tx_error = 0U;
     return e != 0U;
+}
+
+uint32_t arlo_app_tx_drop_count(const arlo_app_t *app) {
+    return app->tx_drops;
 }

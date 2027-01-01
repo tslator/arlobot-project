@@ -674,12 +674,21 @@ with the datasheet’s own workaround being “use … Manual”. Keep Manual.
 ### 11.3 Adapter design (`link_usbuart.c`, binding `ports/link.h`)
 
 State (all file-static, all superloop-only — §11.5): `s_cdc_ready` (CDC_Init
-has run for the current configuration), an RX ring of 256 B, and a TX ring of
-512 B. Sizing rationale: the largest encoded frame is 162 B
+has run for the current configuration), an RX ring of 256 B, and a **TX
+frame-slot ring**: `LINK_TX_SLOTS` = 4 slots of `LINK_TX_MAX_FRAME` = 162 B
+each (one encoded frame per slot, tagged `TELEMETRY` or `CONTROL` by the
+class argument of `link_write_all`), with per-slot length/bytes-sent/class
+and free-running head/tail indices (648 B total, ≈ the earlier 512 B byte
+ring). Sizing rationale: the largest encoded frame is 162 B
 (`ARLO_FRAME_MAX_PAYLOAD_BYTES` = 160 + COBS code + delimiter,
 `gen/arlobot_codec.h:21`, `core/framing.h:75`); commands are window-1
-(protocol §2–§3) so 256 B RX is a full frame plus slack, and 512 B TX is ≈ 3
-max-size telemetry frames of headroom.
+(protocol §2–§3) so 256 B RX is a full frame plus slack; a slot ring lets
+drop-oldest-telemetry eviction (§11.4) drop a whole telemetry frame without
+touching bytes of others. Diagnostic counters:
+`link_usbuart_rx_drop_count()` (RX ring-full packet drops) and
+`link_usbuart_tx_drop_count()` (TX evictions, refusals, and flush-cap/sticky
+discards; config-edge discards are not counted — a fresh configuration is a
+fresh session, not a drop).
 
 API:
 
@@ -696,20 +705,27 @@ API:
      append `n` bytes to the RX ring (ring full → drop the packet and bump a
      diagnostic counter — `GetAll` has already re-armed the OUT endpoint
      either way).
-  3. **TX pump:** while `s_cdc_ready && CDCIsReady() && tx_ring_nonempty`:
-     pop ≤ 64 B, `PutData`.
+  3. **TX pump:** while `s_cdc_ready && CDCIsReady() && tx_slots_queued`:
+     pop ≤ 64 B from the head slot, `PutData`; a fully sent slot retires.
   Returns `{NONE, UP, DOWN}`; the `psoc_main.c` shell maps UP/DOWN to
   `arlo_app_link_up()` / `arlo_app_link_down()` (the `app.h` contract — the
   same role the sim shell gives TCP accept/client-loss).
 - `link_read(buf, cap)` — drain the RX ring; never blocks; 0 when empty.
-- `link_write_all(data, len)` — all-or-nothing: return false when
-  `!s_cdc_ready` or `len > tx_ring_free`; otherwise enqueue and return true.
-  Never blocks — this is the fix for the failure mode the legacy code
+- `link_write_all(data, len, cls)` — tri-state (`arlo_link_tx_t`),
+  all-or-nothing per frame, never blocks: `DEAD` when `!s_cdc_ready` (no
+  link — the core latches `tx_error` and tears the session down); `OK` for
+  `len == 0`; `DROPPED` (counted) when `len > LINK_TX_MAX_FRAME` (not a
+  frame this link can carry) or when the slot ring is full and **nothing is
+  evictable** (every queued slot is a control frame); otherwise the frame is
+  queued whole, evicting the oldest queued `TELEMETRY` slot if needed to
+  make room (§11.4). This is the fix for the failure mode the legacy code
   documented (`usbif.c:113-118`: `PutString` could stick in an internal loop
   until replug when the cable was pulled mid-send).
-- `link_flush()` — run the TX pump until the TX ring is empty, bounded by a
-  50 ms wall-clock cap via the `time.h` port; on cap expiry the backlog is
-  **discarded** (drop policy (c): lost, never re-queued). It never waits on
+- `link_flush()` — run the TX pump until the slot ring is empty, bounded by
+  a 50 ms wall-clock cap via the `time.h` port; on cap expiry the backlog is
+  **discarded** and counted (drop policy (c): lost, never re-queued), and
+  the stall is sticky so later flushes fast-drop the refill backlog until
+  `CDCIsReady()` shows the host consuming again. It never waits on
   `CDCIsReady()` with an empty ring: a host that stopped polling IN (serial
   port closed while VBUS/config stay up) holds `CDCIsReady()` low
   indefinitely, and waiting on it stalled every superloop iteration ~50 ms
@@ -733,25 +749,34 @@ Decisions:
   loop cannot lose bytes — worst-case RX latency is one superloop iteration,
   far below 20 ms.
 - **RX ring survives link_down** (`link.h`: “bytes already received remain
-  readable after the peer disconnects”); the **TX ring is discarded** on both
-  link_down and link_up (flush contract: “undelivered bytes are lost, never
-  re-queued”; a fresh configuration is a fresh session — HELLO required,
-  protocol §2).
+  readable after the peer disconnects”); the **TX slot ring is discarded**
+  on both link_down and link_up (flush contract: “undelivered frames are
+  lost, never re-queued”; a fresh configuration is a fresh session — HELLO
+  required, protocol §2). These config-edge discards are **not** counted in
+  the TX drop counter: they are session lifecycle, not backpressure loss.
 - **Notification EP1 / `SendSerialState` unused** — the port has no
   disconnect concept, so there is nothing to report on the notification pipe.
 
 ### 11.4 TX drop policy (the Q5 “host is gone” question)
 
-NACK-free drop per `link.h`: with the host gone but VBUS present (or the bus
-suspended), `CDCIsReady()` stays false, the TX pump stalls, the ring fills,
-and `link_write_all` returns false — the core drops the frame (telemetry is
-lost; command reliability is the host’s retry budget, protocol §3.2).
-Bandwidth sanity: full-speed bulk IN carries ≥ 64 B per host-scheduled slot,
-two orders of magnitude above the protocol’s telemetry caps (STATUS 5 Hz plus
-the gated streams, frames ≤ 162 B) — the ring only fills when the host is
-genuinely absent. Recovery is automatic: when the host returns, `CDCIsReady()`
-goes true and the pump resumes; no Suspend/Resume API calls are needed (no
-low-power modes in v0).
+Drop-oldest telemetry per `link.h` and protocol §1 (“drop-oldest telemetry,
+never block control replies”; bead arlobot-y531.2): with the host gone but
+VBUS present (or the bus suspended), `CDCIsReady()` stays false, the TX pump
+stalls, the slot ring fills, and `link_write_all` **evicts the oldest queued
+TELEMETRY slot** to make room for the new frame — a CONTROL reply is never
+evicted, and if nothing is evictable the new frame is refused. Either way
+the write returns `DROPPED`, the core counts it
+(`arlo_app_tx_drop_count`, a diagnostic accessor, not a wire field) and the **session survives**: transient
+backpressure is a sanctioned frame loss, not a teardown; only `DEAD` (no
+link at all: `!s_cdc_ready`) latches `tx_error` in the core. Evicting a
+partially sent slot truncates that frame on the wire — the host framer
+resyncs at the next delimiter (§1.3), the same precedent as the flush-cap
+discard. Bandwidth sanity: full-speed bulk IN carries ≥ 64 B per
+host-scheduled slot, two orders of magnitude above the protocol’s telemetry
+caps (STATUS 5 Hz plus the gated streams, frames ≤ 162 B) — the ring only
+fills when the host is genuinely absent. Recovery is automatic: when the
+host returns, `CDCIsReady()` goes true and the pump resumes; no
+Suspend/Resume API calls are needed (no low-power modes in v0).
 
 ### 11.5 Concurrency rules
 

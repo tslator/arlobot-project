@@ -559,7 +559,13 @@ int main(int argc, char **argv) {
         fds[0].revents = 0;
         if (g_client_fd >= 0) {
             fds[1].fd = g_client_fd;
+            /* POLLOUT only while the link port is write-gated (a write hit
+             * EAGAIN): the port drops frames until the socket drains, and
+             * registering POLLOUT permanently would spin the poll loop. */
             fds[1].events = POLLIN;
+            if (!arlo_sim_link_writable()) {
+                fds[1].events |= POLLOUT;
+            }
             fds[1].revents = 0;
             nfds = 2;
         }
@@ -598,6 +604,9 @@ int main(int argc, char **argv) {
                 }
             }
         }
+        if (nfds == 2 && (fds[1].revents & POLLOUT)) {
+            arlo_sim_link_set_writable(1); /* backpressure cleared */
+        }
         if (nfds == 2 && (fds[1].revents & (POLLERR | POLLHUP | POLLNVAL))) {
             drop_client("socket event");
         }
@@ -622,9 +631,10 @@ int main(int argc, char **argv) {
             }
             continue;
         }
-        /* Link health: the port latches "closed" on peer EOF or a hard
-         * read error; a failed frame write sets the app's tx_error. Either
-         * way the shell severs the client. */
+        /* Link health: the port latches "closed" on peer EOF, a hard read
+         * error, or a DEAD write (EPIPE/ECONNRESET/ENOTCONN); a DROPPED
+         * write (backpressure) never reaches here — the app counted it
+         * and the session stays up (protocol §1 drop policy). */
         if (arlo_sim_link_take_closed()) {
             drop_client("peer closed");
         } else if (arlo_app_take_tx_error(&app)) {
