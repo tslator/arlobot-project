@@ -302,9 +302,7 @@ def test_T1_topics_types_qos(probe, sim, bridge):
         expected = {"arlobot_bridge", "contract_probe"}
         if topic == "/emergency_stop":
             expected = {"arlobot_bridge"}
-        qos = endpoint_qos(
-            probe.node.get_subscriptions_info_by_topic, topic, expected
-        )
+        qos = endpoint_qos(probe.node.get_subscriptions_info_by_topic, topic, expected)
         assert qos.reliability == ReliabilityPolicy.RELIABLE
 
 

@@ -83,7 +83,7 @@ class _Command:
     msg_id: int
     body: bytes
     is_ping: bool = False
-    ack: "PriorityAck | None" = None
+    ack: PriorityAck | None = None
 
 
 class PriorityAck:

@@ -574,7 +574,7 @@ static void test_cfg_get_full_snapshot_is_ordered_and_acked(void) {
     TEST_ASSERT_FLOAT_WITHIN(0.0001f, 0.0f, snapshot.value);
     TEST_ASSERT_EQUAL_UINT(ARLO_MSG_ACK, g_replies[ARLO_CFG_KEY_COUNT + 1U].id);
     TEST_ASSERT_EQUAL_INT(ARLO_OK, arlo_ack_decode(g_replies[ARLO_CFG_KEY_COUNT + 1U].body,
-                                                 g_replies[ARLO_CFG_KEY_COUNT + 1U].blen, &ack));
+                                                   g_replies[ARLO_CFG_KEY_COUNT + 1U].blen, &ack));
     TEST_ASSERT_EQUAL_UINT(ARLO_MSG_CFG_GET, ack.ref_id);
     TEST_ASSERT_EQUAL_UINT(seq, ack.ref_seq);
 }

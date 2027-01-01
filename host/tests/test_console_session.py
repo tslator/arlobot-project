@@ -416,7 +416,11 @@ class TestPrioritySubmit:
         _recorder.wait_count(ConsoleEventKind.COMMAND_RESULT, 5)
         sent = [mid for mid, _seq in sent_msgs(gate)]
         stop_at = sent.index(int(codec.MsgId.SET_MODE))
-        for msg_id in (codec.MsgId.CMD_VEL, codec.MsgId.CFG_SAVE, codec.MsgId.ODOM_CLEAR):
+        for msg_id in (
+            codec.MsgId.CMD_VEL,
+            codec.MsgId.CFG_SAVE,
+            codec.MsgId.ODOM_CLEAR,
+        ):
             assert stop_at < sent.index(int(msg_id))
         session.shutdown()
 

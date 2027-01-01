@@ -355,18 +355,20 @@ class TestApplyGates:
                     return []
                 if failure == "mismatch":
                     return [
-                        codec.Frame(
-                            frame.msg_id,
-                            frame.seq,
-                            codec.cfg_snapshot_encode(
-                                codec.CfgSnapshotFields(
-                                    key=codec.cfg_snapshot_decode(frame.body).key,
-                                    value=0.0,
-                                )
-                            ),
+                        (
+                            codec.Frame(
+                                frame.msg_id,
+                                frame.seq,
+                                codec.cfg_snapshot_encode(
+                                    codec.CfgSnapshotFields(
+                                        key=codec.cfg_snapshot_decode(frame.body).key,
+                                        value=0.0,
+                                    )
+                                ),
+                            )
+                            if frame.msg_id == int(codec.MsgId.CFG_SNAPSHOT)
+                            else frame
                         )
-                        if frame.msg_id == int(codec.MsgId.CFG_SNAPSHOT)
-                        else frame
                         for frame in frames
                     ]
                 return frames
