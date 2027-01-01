@@ -1,0 +1,90 @@
+# docker/compose.arm64.yaml — arm64 overlay for the dev compose stack
+# (bead arlobot-ijyh.2). Run ALONGSIDE compose.dev.yaml:
+#
+#   docker build --platform linux/arm64 \
+#       --build-arg QEMU_GATE=arm64 \
+#       -f docker/Dockerfile.bridge -t arlobot-bridge:arm64 .
+#   docker compose -f docker/compose.dev.yaml -f docker/compose.arm64.yaml up -d sim bridge
+#   docker compose -f docker/compose.dev.yaml -f docker/compose.arm64.yaml run --rm smoke
+#
+# Why each override exists:
+#
+#   * image: arlobot-bridge:arm64 — overrides the shared :dev tag from
+#     compose.dev.yaml so the stack runs the arm64 image, not an amd64 one
+#     that happens to carry the dev tag.
+#   * platform: linux/arm64 — pins the containers to the arm64 image built
+#     above (matches a Pi-class board).
+#   * QEMU_GATE build arg — only matters if compose rebuilds the image
+#     (e.g. `up --build`); it keeps a rebuild on this host working without
+#     binfmt. The arm64 image already carries /qemu/qemu-aarch64-static
+#     (COPYed in by the gate), so no host bind-mount of the emulator is
+#     needed — the entrypoint prefixes below use the in-image copy.
+#   * entrypoint — the base image's /ros_entrypoint.sh is execed by the host
+#     runtime itself (before any command runs), so the *entrypoint* must be
+#     the amd64 qemu binary emulating the real (arm64) init process; the
+#     buildkit-patched qemu loads the shebang script and follows all guest
+#     child execs. Commands stay the plain arm64 commands from
+#     compose.dev.yaml (healthcheck probes keep an explicit qemu prefix:
+#     healthchecks bypass the entrypoint).
+#   * pids_limit: -1 — this daemon kills multi-threaded containers without
+#     it ("failed to create new OS thread"); same reason as every ad-hoc
+#     `docker run` here.
+#   * healthcheck loosening — under qemu emulation, starting bash for the
+#     TCP probe takes seconds; the probe itself is unchanged.
+#
+# The smoke script's own timeouts/assertions are NOT touched: if emulation
+# is too slow for them, that is a finding, not something to paper over.
+#
+# gui/dev services are profile-gated in compose.dev.yaml and stay unused.
+services:
+  sim:
+    image: arlobot-bridge:arm64
+    platform: linux/arm64
+    pids_limit: -1
+    build:
+      args:
+        QEMU_GATE: arm64
+    entrypoint:
+      - /qemu/qemu-aarch64-static
+      - -L
+      - /
+      - /ros_entrypoint.sh
+    healthcheck:
+      test:
+        - CMD
+        - /qemu/qemu-aarch64-static
+        - -L
+        - /
+        - bash
+        - -c
+        - exec 3<>/dev/tcp/127.0.0.1/7000
+      interval: 10s
+      timeout: 30s
+      retries: 60
+      start_period: 60s
+
+  bridge:
+    image: arlobot-bridge:arm64
+    platform: linux/arm64
+    pids_limit: -1
+    build:
+      args:
+        QEMU_GATE: arm64
+    entrypoint:
+      - /qemu/qemu-aarch64-static
+      - -L
+      - /
+      - /ros_entrypoint.sh
+
+  smoke:
+    image: arlobot-bridge:arm64
+    platform: linux/arm64
+    pids_limit: -1
+    build:
+      args:
+        QEMU_GATE: arm64
+    entrypoint:
+      - /qemu/qemu-aarch64-static
+      - -L
+      - /
+      - /ros_entrypoint.sh

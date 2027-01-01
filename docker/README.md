@@ -13,6 +13,7 @@ in the image, and the `arlobot` Python dist stays ROS-free (plan D5/D11).
 | `Dockerfile.dev` | Throwaway **overlay** on `arlobot-bridge:dev` adding the interactive dev tooling (colcon test verbs, rosdep, gdb, less, vim-tiny) and swapping in `dev-entrypoint.sh`. Own tag `arlobot-bridge:dev-img` so it never clobbers the shared bridge tag. Never shipped. See the ROS 2 dev section below. |
 | `dev-entrypoint.sh` | `dev` container entrypoint: colcon-builds the *bind-mounted* `ros/` tree at container start, fully out-of-tree (all artifacts under `/opt/arlobot/ros2_ws`, never in the host checkout). |
 | `compose.dev.yaml` | `sim` (the committed `arlobot_sim` over TCP) + `bridge` (the ROS 2 node) + profile-gated `smoke`, `gui` and `dev` services. |
+| `compose.arm64.yaml` | Overlay for `compose.dev.yaml`: pins the stack to a `linux/arm64` bridge image and (on hosts without binfmt) runs each service through the in-image qemu emulator. See "Building and smoke-testing for arm64". |
 | `smoke_compose.py` | B3 acceptance smoke: ROS `cmd_vel` → sim `odom` moves, across the two containers. |
 
 ## Dev loop
@@ -51,6 +52,52 @@ PASS line: `PASS: compose smoke — cmd_vel 0.2 m/s → sim odom v=… x=…`.
 The smoke opens a console session over the bridge relay, sets PID mode,
 publishes `cmd_vel`, and requires the sim's ODOM telemetry to come back as
 real motion (`v ≥ 0.05 m/s`, `x > 0`) before handing the board back to IDLE.
+
+## Building and smoke-testing for arm64 (Pi-class)
+
+`ros:humble` (the digest-pinned base) publishes `linux/arm64/v8`, and neither
+`Dockerfile.bridge` layer adds an amd64-only base, so the bridge image builds
+for `linux/arm64`. On an arm64 host — or an amd64 host with qemu binfmt_misc
+registered (`docker run --privileged tonistiigi/binfmt --install arm64`) —
+this is all it takes:
+
+```bash
+docker build --platform linux/arm64 -f docker/Dockerfile.bridge -t arlobot-bridge:arm64 .
+docker compose -f docker/compose.dev.yaml -f docker/compose.arm64.yaml up -d --build sim bridge
+docker compose -f docker/compose.dev.yaml -f docker/compose.arm64.yaml run --rm smoke
+```
+
+**Hosts without binfmt registration** (e.g. a rootless podman socket: every
+container gets its own empty `binfmt_misc` namespace, so registration cannot
+reach the daemon's namespace): the runtime cannot exec the arm64 `/bin/sh`
+that each RUN step needs (`exec /bin/sh: exec format error`). Stage a
+qemu-user binary that intercepts guest `execve()` itself and build through
+the `QEMU_GATE` (see the `Dockerfile.bridge` header). Plain upstream
+qemu-user does **not** intercept guest `execve()` without binfmt (dpkg and
+colcon subprocesses die with ENOEXEC), and the `tonistiigi/binfmt` image's
+binaries expect binfmt's preserve-argv0 layout — neither works when invoked
+directly. BuildKit vendors a patched qemu that does:
+
+```bash
+docker pull --platform linux/amd64 moby/buildkit:latest
+docker save moby/buildkit:latest | tar x --wildcards '*usr/bin/buildkit-qemu-aarch64' -O \
+  > docker/qemu-aarch64-static && chmod +x docker/qemu-aarch64-static   # gitignored
+docker build --platform linux/arm64 --build-arg QEMU_GATE=arm64 \
+  -f docker/Dockerfile.bridge -t arlobot-bridge:arm64 .
+```
+
+The gate COPYs the emulator to `/qemu/qemu-aarch64-static` and sets the RUN
+`SHELL` to `qemu-aarch64-static -L / /bin/sh -c`; the image itself stays a
+plain arm64 image (the `/qemu` copy is inert on a real Pi). The
+`compose.arm64.yaml` overlay then runs the stack: it pins `platform:
+linux/arm64`, overrides each service's entrypoint with the in-image qemu
+(the base image's `/ros_entrypoint.sh` is execed by the host runtime, which
+still has no arm64 binfmt; qemu loads the shebang script and follows every
+guest child exec), and sets `pids_limit: -1` (this rootless daemon kills
+multi-threaded containers without it). Expect the build and smoke to run
+**much** slower under TCG emulation (tens of minutes); the smoke script's
+timeouts are deliberately untouched — if emulation cannot meet them, that is
+a finding about the emulation host, not the image.
 
 ## GUI overlay (rviz2, manual evaluation)
 

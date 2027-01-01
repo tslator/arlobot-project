@@ -47,3 +47,7 @@ cal-capture*
 # Generated gate evidence (ros-acceptance reports etc.); durable record
 # lives inline in docs/architecture/arlo-acceptance-inventory.md
 reports/
+
+# Local qemu-user static binary staged for arm64 cross-builds
+# (docker/Dockerfile.bridge QEMU_GATE; source lives in gitignored build/)
+docker/qemu-aarch64-static

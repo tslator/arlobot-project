@@ -25,11 +25,55 @@
 # /opt/ros/humble) before running the bridge node or the smoke script;
 # see docker/compose.dev.yaml and docker/README.md.
 
+# --- arm64 cross-build support (bead arlobot-ijyh.2) ----------------------
+# ros:humble publishes linux/arm64/v8 (manifest index verified 2027-01-01),
+# so this image can be built for linux/arm64. On a host *without* qemu binfmt
+# registration (e.g. a rootless podman socket where binfmt cannot be
+# installed), the container runtime cannot exec the arm64 /bin/sh that
+# buildah uses for every RUN step ("exec /bin/sh: exec format error"). The
+# gate below swaps the RUN shell for an explicitly invoked qemu-aarch64:
+#
+#     cp build/qemu-aarch64-static docker/qemu-aarch64-static  # gitignored
+#     docker build --platform linux/arm64 \
+#         --build-arg QEMU_GATE=arm64 \
+#         -f docker/Dockerfile.bridge -t arlobot-bridge:arm64 .
+#
+# The staged qemu binary MUST be a buildkit-patched qemu-user (the plain
+# upstream binary only emulates guest execve() when binfmt_misc is
+# registered, so apt/dpkg/colcon child processes die with ENOEXEC). BuildKit
+# vendors exactly this binary: extract /usr/bin/buildkit-qemu-aarch64 from
+# the moby/buildkit image (see docker/README.md "Building for arm64").
+#
+# The default build (QEMU_GATE unset) is unchanged in behavior: the
+# qemu-arm64 stage is unreferenced and pruned (verified with buildah — a
+# clean checkout without the qemu binary builds exactly as before), and
+# base-none keeps the implicit default SHELL. SHELL set in base-arm64 IS
+# inherited by the final stage (verified with buildah 1.x: a poisoned SHELL
+# in a parent stage breaks the child stage's RUN), so one SHELL line gates
+# every RUN body without touching the bodies themselves.
+#
+# The binary is staged under docker/ because the repo-root .dockerignore
+# excludes build/.
+ARG QEMU_GATE=none
+
+FROM scratch AS qemu-arm64
+COPY docker/qemu-aarch64-static /qemu/qemu-aarch64-static
+
 # Base pinned by digest (bead arlobot-4jd6.35): the digest is the manifest
 # index of ros:humble resolved from the Docker Hub API on 2026-12-31. The
 # tag stays for readability; the digest is authoritative. Update process:
 # docker/README.md "Pinned references and how to update them".
-FROM ros:humble@sha256:8e702b87749590be2c77dff5445624015f3a6637b6757da1b9984ec8cd3fc9b3
+FROM ros:humble@sha256:8e702b87749590be2c77dff5445624015f3a6637b6757da1b9984ec8cd3fc9b3 AS base-none
+
+# arm64 gate: carry the emulator into the image and run every later RUN
+# through it. The amd64 host kernel execs the (amd64) qemu binary natively;
+# qemu then emulates the arm64 /bin/sh and, via its execve interception,
+# everything that shell spawns (dpkg maintainer scripts, compilers, colcon).
+FROM base-none AS base-arm64
+COPY --from=qemu-arm64 /qemu/qemu-aarch64-static /qemu/qemu-aarch64-static
+SHELL ["/qemu/qemu-aarch64-static", "-L", "/", "/bin/sh", "-c"]
+
+FROM base-${QEMU_GATE}
 
 # build-essential: the sim build (gcc/make). python3-pip: the dist install
 # and the CMake uplift below. Humble's apt CMake is 3.22, but
