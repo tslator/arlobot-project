@@ -77,6 +77,9 @@ class FakeBoard:
         self.nack_write = False
         self.corrupt_readback = False
         self.stall: tuple[str, int] | None = None  # (wheel, pwm_us)
+        # (wheel, low_pwm, high_pwm): the high point reports the low
+        # point's cps, so raw medians plateau mid-curve (§5.3 PAVA case).
+        self.plateau: tuple[str, int, int] | None = None
         self.bias_cps = 0.0  # always-on measurement bias
         self.spin_bias_cps = 0.0  # bias armed by the first write (spin warn)
         self.link_dead_at: float | None = None
@@ -235,7 +238,19 @@ class FakeBoard:
                 and self.mode == int(codec.Mode.RAW)
                 and off == self.stall[1] - 1500
             )
-            target = 0.0 if stalled else self.k * off
+            # Plateau seed: the high point of the pair settles at the low
+            # point's steady speed, so the two raw medians tie mid-curve.
+            plateaued = self.plateau is not None and (
+                (self.plateau[0] == "left") == (i == 0)
+                and self.mode == int(codec.Mode.RAW)
+                and off == self.plateau[2] - 1500
+            )
+            if stalled:
+                target = 0.0
+            elif plateaued:
+                target = self.k * (self.plateau[1] - 1500)
+            else:
+                target = self.k * off
             self._cps[i] += (target - self._cps[i]) * self.alpha
             self._meas_cached[i] = int(self._meas(i) + bias)
         # Telemetry: STATUS 5 Hz, SAMPLE or ENCODERS at the configured rate.

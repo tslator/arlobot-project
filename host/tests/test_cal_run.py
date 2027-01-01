@@ -97,6 +97,58 @@ def test_short_dwell(tmp_path):
     assert run(board, tmp_path, dwell_ms=300).exit_code == 0
 
 
+def test_mid_curve_plateau_collapsed_by_pava(tmp_path):
+    """cal-capture §5.3/§10: a mid-curve cps plateau must be merged by
+    PAVA so the stored table is strictly monotonic in both arrays.
+
+    The plateau seed ties the raw medians at the 1650/1700 ladder points
+    on the left wheel, so the raw series violates the MCU's strict-
+    monotonicity requirement mid-curve and §5.3 plateau collapse is the
+    only thing that can save the write. The fake board runs the MCU
+    validator (validate_table_fields) on CAL_WRITE_TABLE, so a plateau
+    surviving to the wire would NACK and exit 4; exit 0 plus the written
+    content below proves the merge happened. This fake-board case stands
+    in for the §10 sim parity case: the sim-fi plant has no seed that
+    violates monotonicity mid-curve (only time-windowed stall/encoder
+    spikes), and adding one would mean changing firmware C.
+    """
+    board = FakeBoard(VClock())
+    board.plateau = ("left", 1650, 1700)
+    res = run(board, tmp_path)
+    assert res.exit_code == 0
+
+    with res.artifact.open() as fh:
+        records = [json.loads(line) for line in fh if line.strip()]
+
+    # The seed really violated strict monotonicity in the raw medians.
+    left_points = {
+        r["pwm_us"]: r["median"]
+        for r in records
+        if r["kind"] == "point" and r["wheel"] == "left"
+    }
+    assert left_points[1650] == left_points[1700] > 0
+
+    # The artifact records the PAVA merge for exactly the plateaued pair,
+    # and only on the seeded wheel.
+    merges = {r["wheel"]: r["pava_merges"] for r in records if r["kind"] == "assembly"}
+    assert [1650, 1700] in merges["left"]
+    assert merges["right"] == []
+
+    # Stored table: the plateau is one point at the higher pwm, and both
+    # arrays are strictly monotonic on both sides (mirror of the MCU check
+    # that already gated the write).
+    tbl = written_table(board)
+    assert tbl.n_left == len(LADDER_US) - 1  # one point merged away
+    for n, pwm, cps in (
+        (tbl.n_left, tbl.pwm_l_us, tbl.cps_l),
+        (tbl.n_right, tbl.pwm_r_us, tbl.cps_r),
+    ):
+        assert all(pwm[i] > pwm[i - 1] and cps[i] > cps[i - 1] for i in range(1, n))
+    left = [(tbl.pwm_l_us[i], tbl.cps_l[i]) for i in range(tbl.n_left)]
+    assert (1700, 1350) in left  # pooled value kept at the higher pwm
+    assert 1650 not in [p for p, _ in left]
+
+
 # -- exit 5: preconditions ------------------------------------------------------
 
 
