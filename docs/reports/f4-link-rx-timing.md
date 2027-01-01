@@ -10,7 +10,8 @@ evidence ledger E131.
 
 Bead: `arlobot-7ms.5`. Design basis: [mcu-firmware §5/§9
 D3](../design/mcu-firmware.md) — "design assumes superloop; revisit only
-if F4 timing evidence contradicts it".
+if F4 timing evidence contradicts it". See §7 for the 2027-01-01
+continuity-vs-eviction re-baseline (tool split, second board).
 
 ## 1. Artifacts and provenance
 
@@ -121,3 +122,40 @@ the byte-identical table it read.
   reviewed; assumption confirmed") is satisfied: owner accepted this
   report 2026-12-29 and the bead is closed. `arlobot-19u` (F4 umbrella)
   retains its remaining hardware scope (motor-armed C12 R1–R4 checks).
+
+## 7. Addendum (2027-01-01): continuity vs eviction re-baseline
+
+Re-running the tool on a second board (`0x7c2fcd95`, same firmware)
+reproduced a failing `STATUS packet_number continuity` check: 11 and 10
+drops (two runs) during the 30 s full-caps load, while every control-path
+budget passed (PING RTT ≤ 8.7 ms, 0 unanswered, 0 resyncs, no latched
+faults). Diagnosis: the drops are the **designed TX telemetry-eviction
+policy** (`link_usbuart.c` decision (c): under backpressure the oldest
+queued telemetry slot is evicted; control frames are never evicted)
+firing for the first time. The original §2 baseline ran with STATUS at
+5 Hz (uptime deltas exactly 200 ms, n=149), so the TX queue never backed
+up and the strict `== 0 drops` budget was never exercised at a rate that
+could fill it. This board honors the tool's 50 Hz `CFG_SET`, so the
+eviction policy engages (~0.5–0.7% of STATUS frames evicted, received +
+drops = exactly 30 s × 50 Hz, no wire corruption — 0 framer resyncs).
+
+The single check conflated two distinct claims, so the tool was split
+(bead `arlobot-01oa`) into two sustained-load phases:
+
+| Phase | Profile | packet_number budget | Rationale |
+| --- | --- | --- | --- |
+| continuity | STATUS 5 Hz + odom/enc/sample caps (the §2 calibration profile) | **== 0 drops** (strict link-integrity gate) | TX queue never backs up here; any emitted-but-lost frame is a real defect |
+| eviction | full caps, STATUS 50 Hz | **≤ 1% of emitted STATUS** dropped, plus 0 unanswered PINGs (control never lost) | drops are the policy working; the assertion is that they stay bounded and control is untouched |
+
+Re-baseline run 2027-01-01 on board `0x7c2fcd95` (host container,
+Python 3.12.3, evidence `build/link_rx_timing-hw-20270101-split.json`,
+worker-local): **ALL CHECKS PASS** — continuity 0 drops / 150 STATUS
+(uptime deltas exactly 200 ms); eviction 7 drops / 1500 emitted
+(0.47%), PING RTT max 8.7 ms, 0 unanswered, 0 resyncs, no latched
+faults. The D3/E131 conclusion is unchanged: the eviction events are
+telemetry-class drops by design and the control path met every frozen
+budget throughout.
+
+Open observation (not blocking): why the 2026-12-29 board emitted
+STATUS at 5 Hz despite the tool's 50 Hz `CFG_SET` was not established;
+if that board resurfaces, check its stored `telem.status_hz` config.
