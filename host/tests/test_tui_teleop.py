@@ -164,7 +164,11 @@ class TeleopSetup(Setup):
     """Setup with the wall-clock ticker neutralized (ticks driven by hand)."""
 
     def __init__(
-        self, *, auto_connect: bool = True, transport_cls: type = QuietTransport
+        self,
+        *,
+        auto_connect: bool = True,
+        auto_reconnect: bool = True,
+        transport_cls: type = QuietTransport,
     ) -> None:
         self.clock = FakeClock()
         self.transports: list[QuietTransport] = []
@@ -182,6 +186,7 @@ class TeleopSetup(Setup):
             endpoint="sim.test:9000",
             clock=self.clock,
             auto_connect=auto_connect,
+            auto_reconnect=auto_reconnect,
             teleop_tick_interval=3600.0,  # never fires on wall-clock time
         )
 
@@ -576,7 +581,7 @@ def test_abort_teleop_seam_for_estop_binding():
 
 
 async def _link_loss_drops_drive_without_sending():
-    setup = TeleopSetup()
+    setup = TeleopSetup(auto_reconnect=False)
     async with setup.app.run_test() as pilot:
         await arm_and_drive(setup, pilot)
         await pilot.press("up")
@@ -602,7 +607,7 @@ def test_link_loss_event_drops_drive_and_surfaces():
 async def _link_loss_event_drops_drive_and_surfaces():
     """Silence path: the reader's link-loss edge (LINK_LOST event, not a
     transport exception) tears the drive down and lights the status pane."""
-    setup = TeleopSetup()
+    setup = TeleopSetup(auto_reconnect=False)
     async with setup.app.run_test() as pilot:
         await arm_and_drive(setup, pilot)
         await pilot.press("up")
@@ -878,7 +883,7 @@ async def _quit_when_disconnected_sends_nothing():
     """Quit after the link already died: nothing may be written (the stop
     path must no-op, not raise), and teardown stays clean
     (arlobot-47w9.4 AC 2)."""
-    setup = TeleopSetup(transport_cls=CloseSnapshotTransport)
+    setup = TeleopSetup(auto_reconnect=False, transport_cls=CloseSnapshotTransport)
     async with setup.app.run_test() as pilot:
         await arm_and_drive(setup, pilot)
         await pilot.press("up")

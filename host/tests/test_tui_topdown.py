@@ -81,7 +81,7 @@ async def drive_trail(setup: Setup, pilot, script=TRAIL_SCRIPT) -> TopDownPane:
 
 def test_snapshot_topdown_canvas(snap_compare):
     """Populated Braille canvas: fading trail over several yaws + sprite."""
-    setup = Setup()
+    setup = Setup(auto_reconnect=False)
 
     async def run_before(pilot) -> None:
         await connected(setup, pilot)
@@ -92,7 +92,7 @@ def test_snapshot_topdown_canvas(snap_compare):
 
 def test_snapshot_topdown_narrow_fallback(snap_compare):
     """Below ~100 columns the pane is the one-line pose strip."""
-    setup = Setup()
+    setup = Setup(auto_reconnect=False)
 
     async def run_before(pilot) -> None:
         await connected(setup, pilot)
@@ -265,7 +265,9 @@ def test_estimated_label_in_every_view_state(state: str):
 
 
 async def _estimated_label_in_every_view_state(state: str):
-    setup = Setup(auto_connect=state != "disconnected")
+    setup = Setup(
+        auto_connect=state != "disconnected", auto_reconnect=state != "link-lost"
+    )
     size = NARROW if state == "narrow-strip" else WIDE
     async with setup.app.run_test(size=size) as pilot:
         if state != "disconnected":
