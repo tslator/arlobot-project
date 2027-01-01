@@ -43,6 +43,11 @@ addopts = ["--random-order"]
 # Area markers applied by tests/conftest.py's AREA_BY_FILE map (bead
 # arlobot-rz4.5): a second, orthogonal axis naming the functional area, so
 # `make test-area <area>` selects the same slice across ctest LABELS and here.
+# Acceptance markers applied by tests/conftest.py's ACCEPTANCE_* maps (bead
+# arlobot-ourl.2): a third, orthogonal axis marking the scenarios the
+# acceptance inventory cites as requirement evidence; `acceptance_env` marks
+# evidence that needs an external environment (ROS container) and is only
+# listed, never run, by `make test-acceptance`.
 markers = [
     "unit: in-process only — no sockets, PTYs, subprocesses, or wall-clock waits",
     "integration: loopback sockets, PTY pairs, or the Textual pilot",
@@ -56,6 +61,8 @@ markers = [
     "bridge: ROS bridge — relay, reconnect, failsafe, ROS contract",
     "tui: operator console — console core + Textual app",
     "cli: CLI surface and repo tooling — arlo CLI, packaging, make.sh",
+    "acceptance: inventoried acceptance evidence (docs/architecture/arlo-acceptance-inventory.md)",
+    "acceptance_env: acceptance evidence needing an external environment (ROS container); listed NOT VERIFIED, never run by make test-acceptance",
 ]
 
 [tool.coverage.run]

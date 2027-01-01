@@ -25,6 +25,10 @@
 #   test-system         build + system layer only (launches sim/CLI subprocesses)
 #   test-area <AREA>    build + one functional area across both stacks
 #                       (AREA: protocol|control|nvm|cal|tune|link|bridge|tui|cli)
+#   test-acceptance     build + the inventoried acceptance evidence across all
+#                       runners (ctest -L acceptance, pytest -m acceptance,
+#                       cal + sim-smoke legs; exit 3 = incomplete, never a
+#                       false pass — see docs/architecture/arlo-acceptance-inventory.md §9)
 #   test-changed        build + tests mapped from the git diff (tracked edits
 #                       vs HEAD + untracked files) via the selector table in
 #                       tools/test_select.sh; unmapped paths fall back to the
@@ -82,7 +86,7 @@ if [ -z "$cli" ]; then
 fi
 
 usage() {
-  printf 'usage: tools/make.sh [ci|build|test|test-ctest|test-pytest|test-unit|test-integration|test-system|test-area <AREA>|test-changed|quick|test-times|coverage|valgrind|plt-scan|sanitize|tsan|codegen|sim|sim-smoke|cal|validate|format|docs|build-clean|toolchain-manifest|image|bridge|shell|tui]\n'
+  printf 'usage: tools/make.sh [ci|build|test|test-ctest|test-pytest|test-unit|test-integration|test-system|test-area <AREA>|test-acceptance|test-changed|quick|test-times|coverage|valgrind|plt-scan|sanitize|tsan|codegen|sim|sim-smoke|cal|validate|format|docs|build-clean|toolchain-manifest|image|bridge|shell|tui]\n'
   printf 'All gate commands run inside the tools container via tools/run.sh.\n'
   printf 'ci takes no step arguments (it runs every step). For a step subset, including the\n'
   printf 'docker and beads-lint steps which have no alias here:\n'
@@ -163,7 +167,7 @@ cmd=${1:-ci}
 # does not forward ARLBOT_SANITIZE_BUILD_DIR / ARLBOT_TSAN_BUILD_DIR into the
 # container).
 case "$cmd" in
-  ci|container-ci|build|test|coverage|valgrind|plt-scan|sim-smoke|cal|validate|test-ctest|test-pytest|test-unit|test-integration|test-system|test-area|test-changed|quick|test-times)
+  ci|container-ci|build|test|coverage|valgrind|plt-scan|sim-smoke|cal|validate|test-ctest|test-pytest|test-unit|test-integration|test-system|test-area|test-acceptance|test-changed|quick|test-times)
     guard_stale_cache "$ARLBOT_BUILD_DIR" ;;
   sanitize)
     guard_stale_cache "${ARLBOT_BUILD_DIR}-sanitize" ;;
@@ -185,6 +189,7 @@ case "$cmd" in
   test-integration)    select integration ;;
   test-system)         select system ;;
   test-area)           select area "$@" ;;
+  test-acceptance)     select acceptance ;;
   test-changed)        select changed ;;
   quick)               select quick ;;
   test-times)          select times ;;

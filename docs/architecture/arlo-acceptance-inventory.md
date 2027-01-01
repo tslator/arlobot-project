@@ -274,10 +274,10 @@ them is the job of the later children of the acceptance epic.
 | G5 | `host/tests/test_cal_e2e_sim.py` is not wired into `tools/ci.sh cal` (its own header says so). | cal-capture §3–§9 end-to-end coverage exists but is not gated. | `arlobot-ourl.3` |
 | G6 | `test_tune_e2e_sim.py::test_report_cli_on_sim_run_dir` soft-skips when capture returns rc≠0. | A host that cannot complete capture reports green; the check can silently never run. | `arlobot-ourl.3` |
 | G7 | nvram §12 is the canonical home of T1–T20, but other documents cite "§10 T14/T16". | Citation drift makes requirement lookups unreliable. | doc amendment (follow the amendment process; do not edit frozen specs casually) |
-| G8 | `test_fault_wdt` is registered with `add_test` in [firmware/CMakeLists.txt](../../firmware/CMakeLists.txt) but appears in **no** `LABELS` block. | `ctest -L …` selection silently omits the test; label-based acceptance selection is incomplete. | `arlobot-ourl.2` |
+| G8 | `test_fault_wdt` is registered with `add_test` in [firmware/CMakeLists.txt](../../firmware/CMakeLists.txt) but appears in **no** `LABELS` block. | `ctest -L …` selection silently omits the test; label-based acceptance selection is incomplete. | `arlobot-ourl.2` — **fixed**: `test_fault_wdt` now carries the `unit;control` labels. |
 | G9 | nvram **T14** (sim↔PSoC golden-blob parity) and **T16** (reset-during-write guard) have no simulated half. | Correctly F4-scoped, but they must never be reported as covered by the sim suite. | `arlobot-19u` (F4, deferred) |
 | G10 | `tools/Dockerfile` does not install `bd`, so the `beads-lint` gate always SKIPs inside the sanctioned tools container (`arlobot-hlww`). | The bead-description gate is not actually enforced in the only sanctioned toolchain. | `arlobot-hlww` |
-| G11 | [tools/ci.sh](../../tools/ci.sh) header comment still says "ten-step CI gate" and numbers the bead gate 11 / TSan 12, contradicting `ALL_STEPS` (twelve steps plus `plt-scan`/`tsan` extras). | Stale documentation of the gate itself; easy to miscount steps when reading acceptance evidence. | doc fix alongside `arlobot-ourl.2` |
+| G11 | [tools/ci.sh](../../tools/ci.sh) header comment still says "ten-step CI gate" and numbers the bead gate 11 / TSan 12, contradicting `ALL_STEPS` (twelve steps plus `plt-scan`/`tsan` extras). | Stale documentation of the gate itself; easy to miscount steps when reading acceptance evidence. | doc fix alongside `arlobot-ourl.2` — **fixed**: the header now states ten default steps plus two opt-in extras and numbers the steps in run order. |
 | G12 | F3 (`arlobot-xp2`, open) and F4 (`arlobot-19u`, deferred) have **no simulated substitute** by design. | Until a Windows/Creator machine and hardware are available, the F3 build report and the F4 §8.1 R1–R4 / §8.2 V1–V6 report cannot be produced, so v0 acceptance cannot close. | `arlobot-xp2`, `arlobot-19u` |
 
 ## 7. The F3/F4 hardware boundary
@@ -318,16 +318,66 @@ the ROS evidence is not gated (G4, G5), one timing assertion is relaxed (G1), tw
 safety-matrix rows are unproven in sim (G2, G3), and two label/gate bookkeeping defects
 (G8, G10) let selection silently miss evidence.
 
-## 9. Relationship to the acceptance axis in the test suite
+## 9. The acceptance axis in the test suite
 
-The suite currently classifies tests on two axes only, both assigned in
-[host/tests/conftest.py](../../host/tests/conftest.py):
+The suite classifies tests on three axes:
 
 - **layer**: `unit` / `integration` / `system`
 - **area**: `protocol` / `control` / `nvm` / `cal` / `tune` / `link` / `bridge` / `tui` / `cli`
+- **acceptance** (implemented by `arlobot-ourl.2`): the scenarios this inventory cites as
+  evidence for a numbered requirement. Orthogonal to the other two: a test can be
+  `unit;control` *and* acceptance evidence for S12, or `system;protocol` and not
+  acceptance evidence at all. Every row in §1–§5 names a concrete test file and function,
+  so mappings reference inventory rows without renaming anything.
 
-Acceptance is a third, orthogonal axis: a test can be `unit;control` *and* acceptance
-evidence for S12, or `system;protocol` and not acceptance evidence at all. This inventory
-is the input for expressing that axis as machine-readable selectors (the next bead in the
-epic). Every row above names a concrete test file and function so it can be mapped onto a
-selector without renaming anything.
+### Selectors
+
+| Side | Selector | Source of truth |
+| --- | --- | --- |
+| pytest `host/` | `-m acceptance` | `ACCEPTANCE_BY_FILE` / `ACCEPTANCE_SCENARIOS` in [host/tests/conftest.py](../../host/tests/conftest.py) |
+| pytest `host/` (external environments) | `-m acceptance_env` | `ACCEPTANCE_ENV_BY_FILE` (same file) |
+| C (CTest) | `ctest -L acceptance` | `ARLO_ACCEPTANCE_TESTS` in [firmware/CMakeLists.txt](../../firmware/CMakeLists.txt) |
+| cal / sim-smoke | direct invocations | the `acceptance` command in [tools/test_select.sh](../../tools/test_select.sh) |
+
+Acceptance is opt-in: a file absent from the maps is simply not acceptance evidence
+(unlike layer/area, where a missing entry fails collection). Files that mix acceptance
+and non-acceptance tests are mapped per scenario via `ACCEPTANCE_SCENARIOS` — only the
+listed test names carry the marker.
+
+### Sanctioned runner
+
+    make test-acceptance          # or: ./tools/make.sh test-acceptance
+
+Prerequisite: `./tools/make.sh build` (the cal and sim-smoke legs need `arlobot_sim` /
+`arlobot_sim_fi`; sim-dependent host acceptance tests skip without them, which the runner
+reports as incomplete, not green). The runner executes five legs:
+
+1. `ctest -L acceptance` (excluding `sim_smoke`, which has its own leg, mirroring `ci.sh`);
+2. `pytest host/ -m acceptance -rs`;
+3. `pytest firmware/test/test_cal_ci_acceptance.py` with `ARLOBOT_SIM` / `ARLO_FI_SIM_BIN`
+   pointed at the configured build — cal-capture §10 evidence lives outside `host/`, so
+   `-m` cannot reach it;
+4. `python firmware/test/sim_smoke.py <build>/arlobot_sim`;
+5. an external-environment listing: the collected `-m acceptance_env` node ids (the
+   `ros:humble` container checks) plus static NOT VERIFIED lines for the
+   `docker/smoke_compose.py` B3 smoke, the F3/F4 hardware reports (§7), and the USB-UART
+   bridge soak. These are never executed by the runner and never counted as passes.
+
+Verdict semantics (exit codes): `RESULT: PASS` (0) only when every runnable leg passed;
+`RESULT: FAIL` (1) when any leg ran and failed; `RESULT: INCOMPLETE` (3) when a required
+leg could not run (missing binary, zero tests selected) or skipped required cases. An
+incomplete run is never represented as acceptance success. The full gate (`make ci`) is
+unchanged: the axis adds selection, it does not replace or weaken the gate.
+
+### Adding or changing a requirement-to-test mapping
+
+1. Find the requirement row in §1–§5 and confirm the evidence it cites.
+2. C evidence: add or remove the test name in `ARLO_ACCEPTANCE_TESTS`
+   ([firmware/CMakeLists.txt](../../firmware/CMakeLists.txt)).
+3. Python evidence: add or remove the file stem in `ACCEPTANCE_BY_FILE` (whole file) or
+   the specific test names in `ACCEPTANCE_SCENARIOS` (mixed file) in
+   [host/tests/conftest.py](../../host/tests/conftest.py); evidence that needs the ROS
+   container goes in `ACCEPTANCE_ENV_BY_FILE` instead.
+4. Evidence outside `pytest host/` (cal, sim-smoke): edit the corresponding leg of the
+   `acceptance` command in [tools/test_select.sh](../../tools/test_select.sh).
+5. Keep this inventory in sync so the requirement ids cited by the maps match the rows.

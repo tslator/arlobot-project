@@ -5,7 +5,7 @@
 #
 # NOTE: recipe lines below must be indented with TABs, not spaces.
 
-.PHONY: ci container-ci build test test-ctest test-pytest test-unit test-integration test-system test-area test-changed quick test-times coverage valgrind plt-scan sanitize tsan codegen sim sim-smoke tui cal validate format docs build-clean toolchain-manifest image bridge shell help
+.PHONY: ci container-ci build test test-ctest test-pytest test-unit test-integration test-system test-area test-acceptance test-changed quick test-times coverage valgrind plt-scan sanitize tsan codegen sim sim-smoke tui cal validate format docs build-clean toolchain-manifest image bridge shell help
 .DEFAULT_GOAL := ci
 
 ## ci: full §3.3 gate in the tools container — every step, no step-selection args
@@ -52,6 +52,12 @@ test-system:
 ## areas: protocol control nvm cal tune link bridge tui cli)
 test-area:
 	./tools/make.sh test-area $(AREA)
+
+## test-acceptance: build + the inventoried acceptance evidence across all runners
+## (ctest -L acceptance + pytest -m acceptance + cal + sim-smoke legs; exit 3 =
+## incomplete run, never a false pass — see docs/architecture/arlo-acceptance-inventory.md §9)
+test-acceptance:
+	./tools/make.sh test-acceptance
 
 ## test-changed: build + tests mapped from the git diff (tracked edits vs HEAD
 ## + untracked files) via the selector table in tools/test_select.sh; unmapped

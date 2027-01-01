@@ -1,5 +1,5 @@
-"""conftest.py — layer + area taxonomy for the host test suite (beads
-arlobot-xif, arlobot-rz4.2, arlobot-rz4.5).
+"""conftest.py — layer + area + acceptance taxonomy for the host test suite
+(beads arlobot-xif, arlobot-rz4.2, arlobot-rz4.5, arlobot-ourl.2).
 
 Every test file is tagged with exactly one layer marker so targeted subsets
 can run without the full gate:
@@ -18,6 +18,16 @@ A second, orthogonal axis tags every file with exactly one functional
 / ``bridge`` / ``tui`` / ``cli``) so ``make test-area cal`` selects the same
 functional slice across the C and Python stacks (arlobot-rz4.5).
 
+A third, orthogonal axis marks the *acceptance* evidence: the scenarios that
+the inventory in docs/architecture/arlo-acceptance-inventory.md cites as
+proof for a numbered requirement (B1, C2, H0, ...). Unlike layer and area,
+acceptance is opt-in — a file absent from the maps below is simply not
+acceptance evidence — and it is per-scenario where one file mixes acceptance
+and non-acceptance tests (see ACCEPTANCE_SCENARIOS). The sanctioned runner
+is ``make test-acceptance`` (tools/test_select.sh ``acceptance``), which
+also covers the C side (CTest label ``acceptance``) and the checks that run
+outside pytest host/.
+
 The maps below are the single source of truth: a new test file that is not
 listed fails collection, so the taxonomy cannot silently drift. Selection
 entry points live in tools/make.sh; the full gate (ci.sh step_test) runs
@@ -34,6 +44,7 @@ import pytest
 
 # File stem (no .py) -> layer. Keep one line per file; sorted for diffability.
 LAYER_BY_FILE: dict[str, str] = {
+    "test_acceptance_select": "system",
     "test_bridge_failsafe": "unit",
     "test_bridge_flock": "system",
     "test_bridge_reconnect": "unit",
@@ -93,6 +104,7 @@ LAYER_BY_FILE: dict[str, str] = {
 # are CLI-surface tooling -> cli; test_psoc_source_roots guards the firmware
 # project trees -> control.
 AREA_BY_FILE: dict[str, str] = {
+    "test_acceptance_select": "cli",
     "test_bridge_failsafe": "bridge",
     "test_bridge_flock": "bridge",
     "test_bridge_reconnect": "bridge",
@@ -142,6 +154,72 @@ AREA_BY_FILE: dict[str, str] = {
     "test_vectors": "protocol",
 }
 
+# ---------------------------------------------------------------------------
+# Acceptance axis (bead arlobot-ourl.2)
+#
+# Orthogonal to layer and area: marks the tests the acceptance inventory
+# (docs/architecture/arlo-acceptance-inventory.md) cites as evidence for a
+# numbered requirement. Values are the inventory requirement IDs so a mapping
+# change is traceable to an inventory row. Absence from these maps means
+# "not acceptance evidence" — unlike layer/area there is no fail-loud, because
+# most of the suite is regression coverage, not acceptance evidence.
+#
+# To add or change a mapping: find the requirement row in the inventory, then
+# add the file stem here (whole file) or list the specific test names in
+# ACCEPTANCE_SCENARIOS (mixed files). C-side evidence is labeled in
+# firmware/CMakeLists.txt (ctest -L acceptance); cal and sim-smoke evidence
+# lives outside host/tests and is invoked by tools/test_select.sh directly.
+# ---------------------------------------------------------------------------
+
+# File stem -> inventory requirement IDs (every test in the file is evidence).
+ACCEPTANCE_BY_FILE: dict[str, str] = {
+    "test_bridge_failsafe": "B1",  # §7.1 T4-T6, T9 ROS-free mirrors
+    "test_bridge_flock": "B1, H0",  # flock hold + "port busy" contract
+    "test_bridge_reconnect": "B1",  # §7.1 T8 backoff/re-HELLO/no-replay
+    "test_cal_e2e_sim": "C2",  # cal-capture §3-§9 headless e2e
+    "test_cli_e2e": "H1",  # §10.2 CLI verbs + binary discovery
+    "test_link_framing": "H0",  # §10.1 framing resync rules
+    "test_link_serial": "H0",  # §10.1 pyserial transport + flock
+    "test_link_session": "H0",  # §10.1 retry/ack budgets
+    "test_link_tcp": "H0",  # §10.1 TCP transport
+    "test_link_vectors": "H0",  # §10.1 golden-vector replay
+    "test_psoc_source_roots": "F1",  # §9 source-root gate
+    "test_session_conformance_sim": "E2",  # §8 session conformance (a)-(e)
+    "test_vectors": "D1",  # §5.6 golden-vector corpus parity
+}
+
+# File stem -> the specific test names that are acceptance evidence, for
+# files that mix acceptance and non-acceptance tests. Parametrized cases
+# match on the base function name (bracket ids stripped).
+ACCEPTANCE_SCENARIOS: dict[str, set[str]] = {
+    # B2 ROS-free contract mirrors (inventory §4 rows citing this file).
+    "test_bridge_ros_contract": {
+        "test_rows_match_seven_one_table",  # §7.1 topic table (T1)
+        "test_qos_profiles_match_seven_one_table",  # §7.1 QoS profiles (T1)
+        "test_fault_bits_pass_through_verbatim",  # safety §8 flag passthrough
+        "test_rising_edge_fires_once_held_true_is_silent",  # §7.1 T2
+        "test_port_busy_is_terminal_with_frozen_diagnostic",  # §7.1 T7
+        "test_deadline_is_pinned_at_200ms",  # §7.1 T9 (C15)
+        "test_250ms_stall_fires_on_next_iteration",  # §7.1 T9 (C15)
+    },
+}
+
+# File stem -> requirement IDs for evidence that needs an *external
+# environment* (ROS container). These get the ``acceptance_env`` marker so
+# ``make test-acceptance`` can list them as NOT VERIFIED instead of silently
+# passing or silently omitting them; they never run in the sanctioned runner.
+ACCEPTANCE_ENV_BY_FILE: dict[str, str] = {
+    "test_bridge_ros_docker": "B2",  # §7.1 T1-T10 inside ros:humble
+}
+
+
+def _scenario_name(item: pytest.Item) -> str:
+    """Base test-function name for an item, with any parametrization id
+    stripped so ACCEPTANCE_SCENARIOS can list plain function names."""
+    name = getattr(item, "originalname", None) or item.name
+    return name.split("[", 1)[0]
+
+
 # Substrings that mark a skip as an infrastructure gap rather than a
 # deliberate conditional skip (skipif reasons in the sim/ROS modules).
 _INFRA_SKIP_MARKERS = ("not built", "docker", "ros")
@@ -152,7 +230,8 @@ def pytest_collection_modifyitems(
 ) -> None:
     """Tag every collected item with its file's layer and area markers; fail
     loudly on test files missing from either map so new files get classified
-    on both axes."""
+    on both axes. Then apply the opt-in acceptance axis (whole-file maps or
+    per-scenario sets for mixed files)."""
     untagged_layer: set[str] = set()
     untagged_area: set[str] = set()
     for item in items:
@@ -167,6 +246,14 @@ def pytest_collection_modifyitems(
             untagged_area.add(stem)
         else:
             item.add_marker(getattr(pytest.mark, area))
+        # Acceptance axis: opt-in, per-scenario where the file is mixed.
+        is_env = stem in ACCEPTANCE_ENV_BY_FILE
+        if is_env or stem in ACCEPTANCE_BY_FILE or stem in ACCEPTANCE_SCENARIOS:
+            scenarios = ACCEPTANCE_SCENARIOS.get(stem)
+            if scenarios is None or _scenario_name(item) in scenarios:
+                item.add_marker(
+                    getattr(pytest.mark, "acceptance_env" if is_env else "acceptance")
+                )
     if untagged_layer:
         pytest.exit(
             "conftest.py LAYER_BY_FILE is missing entries for: "

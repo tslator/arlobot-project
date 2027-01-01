@@ -549,9 +549,12 @@ set_tests_properties(
 # control: motion and control core — plant model, fault injection, mode FSM,
 # odometry, PID, safety monitor, superloop policy, and the sim watchdog and
 # core design-by-contract suites that guard the firmware control build.
+# test_fault_wdt joins this group here (gap G8 of the acceptance inventory:
+# it was registered with add_test but carried no LABELS at all, so label
+# selection silently omitted it).
 set_tests_properties(
     test_wdt test_wdt_seam test_dbc test_dbc_disabled test_dbc_host test_plant test_faultinj
-    faultinj_symbol_check test_modectl test_odom test_pid test_safety test_app
+    faultinj_symbol_check test_modectl test_odom test_pid test_safety test_app test_fault_wdt
     test_motor_hw test_encoder_hw test_dbc_psoc5
     PROPERTIES LABELS "unit;control")
 # nvm: NVRAM blob core, file-backed adapter, boot classification, PSoC
@@ -567,3 +570,27 @@ set_tests_properties(test_config PROPERTIES LABELS "unit;tune")
 set_tests_properties(test_link_usbuart PROPERTIES LABELS "unit;link")
 # No C tests exist for the bridge/tui/cli areas (host-side Python only);
 # tools/test_select.sh tolerates an empty ctest label set.
+
+# ---- acceptance label (bead arlobot-ourl.2) --------------------------------
+# Third, orthogonal label axis: the C suites the acceptance inventory
+# (docs/architecture/arlo-acceptance-inventory.md) cites as evidence for a
+# numbered requirement. Appended to the layer;area labels above, so
+# `ctest -L acceptance` runs exactly the inventoried C evidence without
+# changing what any layer or area selection runs. To add or change a mapping,
+# find the requirement row in the inventory and edit the list below; the
+# pytest-side mapping lives in host/tests/conftest.py (ACCEPTANCE_* maps).
+set(ARLO_ACCEPTANCE_TESTS
+    test_vectors test_framing test_session test_modectl test_caltab test_odom
+    test_pid test_config test_safety test_nvram test_nvm_file test_nvm_boot
+    test_nvm_eeprom test_faultinj test_wdt test_wdt_seam test_motor_hw
+    test_encoder_hw)
+foreach(test_name IN LISTS ARLO_ACCEPTANCE_TESTS)
+    set_property(TEST ${test_name} APPEND PROPERTY LABELS acceptance)
+endforeach()
+if(ARLO_SMOKE_PYTHON)
+    # sim_smoke is the scripted loopback session the inventory cites for the
+    # safety matrix and the M1 slice; it is also invoked directly (not through
+    # ctest) by the acceptance runner, mirroring ci.sh.
+    set_property(TEST sim_smoke APPEND PROPERTY LABELS acceptance)
+endif()
+

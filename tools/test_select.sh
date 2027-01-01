@@ -15,6 +15,8 @@
 #   tools/test_select.sh integration     # ctest -L integration + pytest -m integration
 #   tools/test_select.sh system          # ctest -L system + pytest -m system
 #   tools/test_select.sh area <AREA>     # ctest -L <AREA> + pytest -m <AREA> (functional axis)
+#   tools/test_select.sh acceptance      # inventoried acceptance evidence across all runners
+#                                        # (exit 0 pass / 1 fail / 3 incomplete)
 #   tools/test_select.sh changed         # git-diff-driven selection (selector table below)
 #   tools/test_select.sh quick           # unit subset + format leg
 #   tools/test_select.sh ctest [REGEX]   # ctest -R REGEX (default: all)
@@ -75,6 +77,28 @@ ctest_label() {
   fi
 }
 
+# Acceptance-leg classification (bead arlobot-ourl.2): fold one pytest-style
+# leg's result into the aggregate verdict flags. $1 leg name, $2 exit code,
+# $3 captured output. A pytest exit 5 means zero tests were selected — a
+# broken selection, never a pass — and a "N skipped" summary means required
+# cases did not execute (missing binary or dependency). Sets acc_fail /
+# acc_incomplete in the caller (never in a subshell pipeline).
+classify_acceptance_leg() {
+  leg=$1 rc=$2 out=$3
+  if [ "$rc" -eq 5 ]; then
+    printf 'acceptance: %s leg INCOMPLETE (zero tests selected)\n' "$leg"
+    acc_incomplete=1
+  elif [ "$rc" -ne 0 ]; then
+    printf 'acceptance: %s leg FAIL (exit %s)\n' "$leg" "$rc"
+    acc_fail=1
+  elif printf '%s' "$out" | grep -qE '[0-9]+ skipped'; then
+    printf 'acceptance: %s leg INCOMPLETE (required cases skipped; reasons above)\n' "$leg"
+    acc_incomplete=1
+  else
+    printf 'acceptance: %s leg PASS\n' "$leg"
+  fi
+}
+
 cmd=${1:-}
 [ $# -gt 0 ] && shift || :
 
@@ -106,6 +130,110 @@ case "$cmd" in
     esac
     ctest_label "$area"
     "$pytest_bin" host/ -m "$area"
+    ;;
+  acceptance)
+    # Acceptance axis (bead arlobot-ourl.2): run every leg of the evidence
+    # inventoried in docs/architecture/arlo-acceptance-inventory.md and print
+    # one aggregate verdict. Orthogonal to the layer/area commands above —
+    # nothing here changes what they select. Legs:
+    #   1. ctest -L acceptance (firmware/CMakeLists.txt; minus sim_smoke,
+    #      which has its own direct leg, mirroring ci.sh)
+    #   2. pytest host/ -m acceptance (ACCEPTANCE_* maps in conftest.py)
+    #   3. firmware/test/test_cal_ci_acceptance.py — cal-capture §10 evidence
+    #      living outside host/, so pytest -m cannot reach it
+    #   4. firmware/test/sim_smoke.py — separate scripted invocation
+    #   5. external-environment checks (ROS container, hardware): listed as
+    #      NOT VERIFIED, never run, never counted as passes.
+    # Verdict: FAIL if any leg ran and failed; INCOMPLETE if a required leg
+    # could not run (missing binary, zero selected tests) or skipped required
+    # cases; PASS only when every runnable leg passed. An incomplete run is
+    # never reported as acceptance success.
+    # Exit codes: 0 PASS, 1 FAIL, 3 INCOMPLETE.
+    acc_fail=0
+    acc_incomplete=0
+    sim_bin="$build_dir/arlobot_sim"
+    fi_sim_bin="$build_dir/arlobot_sim_fi"
+
+    echo "--- acceptance leg 1/5: ctest -L acceptance (C evidence) ---"
+    rc=0
+    ctest --test-dir "$build_dir" -L acceptance -E '^sim_smoke$' \
+      --parallel "$test_jobs" --output-on-failure || rc=$?
+    if [ "$rc" -eq 0 ]; then
+      echo "acceptance: ctest leg PASS"
+    elif [ "$rc" -eq 8 ]; then
+      echo "acceptance: ctest leg INCOMPLETE (no tests carry the acceptance label — reconfigure the build?)"
+      acc_incomplete=1
+    else
+      echo "acceptance: ctest leg FAIL (ctest exit $rc)"
+      acc_fail=1
+    fi
+
+    echo "--- acceptance leg 2/5: pytest host/ -m acceptance ---"
+    rc=0
+    host_out=$("$pytest_bin" host/ -m acceptance -rs 2>&1) || rc=$?
+    printf '%s\n' "$host_out"
+    classify_acceptance_leg host "$rc" "$host_out"
+
+    echo "--- acceptance leg 3/5: cal-capture headless acceptance ---"
+    if [ ! -x "$sim_bin" ] || [ ! -x "$fi_sim_bin" ]; then
+      echo "acceptance: cal leg INCOMPLETE (missing $sim_bin or $fi_sim_bin — build first)"
+      acc_incomplete=1
+    else
+      rc=0
+      cal_out=$(ARLOBOT_SIM="$sim_bin" ARLO_FI_SIM_BIN="$fi_sim_bin" \
+        "$pytest_bin" firmware/test/test_cal_ci_acceptance.py -rs 2>&1) || rc=$?
+      printf '%s\n' "$cal_out"
+      classify_acceptance_leg cal "$rc" "$cal_out"
+    fi
+
+    echo "--- acceptance leg 4/5: simulator smoke ---"
+    smoke_python=""
+    if [ -x "$repo_root/.venv/bin/python" ]; then
+      smoke_python="$repo_root/.venv/bin/python"
+    elif command -v python3 >/dev/null 2>&1; then
+      smoke_python=python3
+    fi
+    if [ ! -x "$sim_bin" ]; then
+      echo "acceptance: sim-smoke leg INCOMPLETE (missing $sim_bin — build first)"
+      acc_incomplete=1
+    elif [ -z "$smoke_python" ]; then
+      echo "acceptance: sim-smoke leg INCOMPLETE (no python interpreter available)"
+      acc_incomplete=1
+    else
+      rc=0
+      "$smoke_python" firmware/test/sim_smoke.py "$sim_bin" || rc=$?
+      if [ "$rc" -eq 0 ]; then
+        echo "acceptance: sim-smoke leg PASS"
+      else
+        echo "acceptance: sim-smoke leg FAIL (exit $rc)"
+        acc_fail=1
+      fi
+    fi
+
+    echo "--- acceptance leg 5/5: external-environment checks (listed, never run) ---"
+    rc=0
+    env_out=$("$pytest_bin" host/ -m acceptance_env --collect-only -q 2>&1) || rc=$?
+    if [ "$rc" -ne 0 ]; then
+      printf '%s\n' "$env_out"
+      echo "acceptance: external-env listing INCOMPLETE (collection failed, exit $rc)"
+      acc_incomplete=1
+    else
+      printf '%s\n' "$env_out" | grep '::' || true
+      echo "acceptance: NOT VERIFIED — ROS 2 Humble container: host/tests/test_bridge_ros_docker.py (B2, §7.1 T1-T10) and docker/smoke_compose.py (B3): run the ros:humble recipe in docker/README.md"
+      echo "acceptance: NOT VERIFIED — PSoC Creator build (F3) and on-target hardware reports (F4, §8.1/§8.2): physical CY8CKIT-062S2-43012 required (inventory §7)"
+      echo "acceptance: NOT VERIFIED — USB-UART bridge soak (H0, protocol §10.1): physical adapter required"
+    fi
+
+    echo "--- acceptance verdict ---"
+    if [ "$acc_fail" -ne 0 ]; then
+      echo "RESULT: FAIL — at least one acceptance leg failed (see leg summaries above)"
+      exit 1
+    fi
+    if [ "$acc_incomplete" -ne 0 ]; then
+      echo "RESULT: INCOMPLETE — legs that ran passed, but at least one required leg could not run or skipped required cases (see leg summaries above)"
+      exit 3
+    fi
+    echo "RESULT: PASS — every runnable acceptance leg passed; the external-environment checks listed above remain NOT VERIFIED"
     ;;
   changed)
     # Diff-driven selection (bead arlobot-rz4.6): map every changed path
@@ -266,7 +394,7 @@ PATHS
     "$pytest_bin" host/ --durations=20 -q
     ;;
   *)
-    echo "usage: tools/test_select.sh [unit|integration|system|area <AREA>|changed|quick|ctest [REGEX]|pytest [ARGS]|times]" >&2
+    echo "usage: tools/test_select.sh [unit|integration|system|area <AREA>|acceptance|changed|quick|ctest [REGEX]|pytest [ARGS]|times]" >&2
     exit 2
     ;;
 esac

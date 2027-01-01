@@ -1,6 +1,8 @@
 #!/bin/sh
-# tools/ci.sh — ten-step CI gate (bead workspace-6zf.1.5, repo-plan-v0 §3.3/D6;
-# steps 9–10 added by bead arlobot-n2x)
+# tools/ci.sh — CI gate: ten default steps (ALL_STEPS) plus two opt-in
+# extras, plt-scan and tsan (EXTRA_STEPS) — the twelve numbered steps below
+# (bead workspace-6zf.1.5, repo-plan-v0 §3.3/D6; later steps added by beads
+# arlobot-n2x, arlobot-aw3, arlobot-pry.4)
 #
 # Runs identically on a dev machine and in this pilot sandbox; steps run in
 # §3.3 order and fail fast (any real-step failure exits nonzero immediately).
@@ -32,13 +34,13 @@
 #                                                   libc-internal overruns
 #                                                   ASan cannot see)
 #   9. ASan+UBSan build + ctest                [REAL] (dedicated tree)
-#  10. PLT over-read scan over the test binaries [OPT-IN] (static T15-pattern
-#                                                   check, bead arlobot-okk;
-#                                                   skips without objdump)
-#  11. bead description gate     [REAL] (bd lint sections + readability over
+#  10. bead description gate     [REAL] (bd lint sections + readability over
 #                                                   open beads, bead
 #                                                   arlobot-aw3; skips
 #                                                   without bd)
+#  11. PLT over-read scan over the test binaries [OPT-IN] (static T15-pattern
+#                                                   check, bead arlobot-okk;
+#                                                   skips without objdump)
 #  12. TSan build + ctest                        [OPT-IN] (bead arlobot-pry.4;
 #                                                   dedicated tree, cannot share
 #                                                   the ASan tree; hard-FAILS —
