@@ -18,7 +18,9 @@ tui extra is optional).
 from __future__ import annotations
 
 import asyncio
+import threading
 import time
+from collections.abc import Callable
 
 import pytest
 
@@ -27,7 +29,13 @@ pytest.importorskip("pytest_textual_snapshot")
 
 from arlobot.console import ConsoleEvent, ConsoleEventKind, ConsoleSession
 from arlobot.gen import codec
-from arlobot.link import CommandResult, LinkLost, TcpTransport
+from arlobot.link import (
+    CommandResult,
+    LinkLost,
+    PortBusyError,
+    ReadTimeout,
+    TcpTransport,
+)
 from arlobot.tui.app import ConsoleApp, LinkFailedMessage, main
 from arlobot.tui.repl import ReplPane
 from arlobot.tui.status import StatusPane
@@ -83,11 +91,22 @@ def status_frame(
 class Setup:
     """App + session over a scripted fake, with the transport exposed."""
 
-    def __init__(self, *, auto_connect: bool = True) -> None:
+    def __init__(
+        self,
+        *,
+        auto_connect: bool = True,
+        auto_reconnect: bool = True,
+        reconnect_wait: Callable[[float], bool] | None = None,
+    ) -> None:
         self.clock = FakeClock()
         self.transports: list[FakeTransport] = []
+        #: exceptions the transport factory raises, in order (one per
+        #: failed connect attempt); empty means every attempt succeeds.
+        self.fail_queue: list[BaseException] = []
 
         def factory() -> QuietTransport:
+            if self.fail_queue:
+                raise self.fail_queue.pop(0)
             transport = QuietTransport()
             self.transports.append(transport)
             return transport
@@ -100,6 +119,8 @@ class Setup:
             endpoint="sim.test:9000",
             clock=self.clock,
             auto_connect=auto_connect,
+            auto_reconnect=auto_reconnect,
+            reconnect_wait=reconnect_wait,
         )
 
     @property
@@ -187,10 +208,14 @@ def test_snapshot_estop_latch_banner(snap_compare):
 
 
 def test_snapshot_link_loss_dot(snap_compare):
-    """Silence past the loss window flips the health dot to red 'lost'."""
+    """Silence past the loss window flips the health dot to red 'lost'.
+
+    auto-reconnect off: the reconnect would re-run HELLO, which clears
+    the store's loss flag (note_link_up) and would flip the dot back.
+    """
     from arlobot.console.telemetry import LINK_LOSS_S
 
-    setup = Setup()
+    setup = Setup(auto_reconnect=False)
 
     async def run_before(pilot) -> None:
         await connected(setup, pilot)
@@ -279,8 +304,11 @@ def test_connect_failure_reported_in_header():
 
 async def _reconnect_key_reopens_dead_link():
     """'c' after a link death tears the dead session down and retries
-    the link (bead arlobot-82ta: arrows were dead until TUI restart)."""
-    setup = Setup()
+    the link (bead arlobot-82ta: arrows were dead until TUI restart).
+
+    auto-reconnect off: this pins the manual 'c' path in isolation.
+    """
+    setup = Setup(auto_reconnect=False)
     async with setup.app.run_test() as pilot:
         await connected(setup, pilot)
         setup.transport.script.append(LinkLost("peer gone"))
@@ -317,6 +345,149 @@ async def _reconnect_key_noop_while_connected():
 
 def test_reconnect_key_noop_while_connected():
     asyncio.run(_reconnect_key_noop_while_connected())
+
+
+# -- auto-reconnect with backoff (bead arlobot-otdh) ---------------------------
+
+
+async def _auto_reconnect_restores_link_without_rearming():
+    """Link death → the worker reconnects on its own, but the arm flag
+    and DRIVE stay down: a reconnect restores the link only, and the
+    new link sees no drive traffic (safety policy)."""
+    setup = Setup(reconnect_wait=lambda _s: False)  # backoff sleeps are instant
+    async with setup.app.run_test() as pilot:
+        await connected(setup, pilot)
+        # Drive for real: arm, enter DRIVE, confirm PID on telemetry.
+        setup.app.armed = True
+        await pilot.press("escape")  # blur the REPL input: hotkeys are app-level
+        await pilot.press("d")
+        await wait_for(lambda: setup.app.drive_active, "DRIVE on")
+        setup.push_status(status_frame(mode=int(codec.Mode.PID)))
+        await wait_for(lambda: setup.app._drive_pid_seen, "PID confirmed")
+
+        dead = setup.transport
+        dead.script.append(LinkLost("peer gone"))
+        await wait_for(lambda: len(setup.transports) == 2, "auto-reconnect attempt")
+        await wait_for(lambda: setup.session.connected, "reconnected")
+        await wait_for(
+            lambda: "disconnected"
+            not in plain(setup.app.query_one("#conn-id", Static)),
+            "connected header after auto-reconnect",
+        )
+        # Safety policy: the operator must re-arm and re-enter DRIVE.
+        assert setup.app.armed is False
+        assert setup.app.drive_active is False
+        # Wire truth on the fresh link: no drive traffic may resume there.
+        fresh = setup.transports[1]
+        assert not written_msgs(fresh, int(codec.MsgId.CMD_VEL))
+        assert not written_msgs(fresh, int(codec.MsgId.SET_MODE))
+
+
+def test_auto_reconnect_restores_link_without_rearming():
+    asyncio.run(_auto_reconnect_restores_link_without_rearming())
+
+
+async def _auto_reconnect_backoff_visible_until_port_busy_stops_it():
+    """Failed attempts show the attempt count and countdown on the conn
+    line, the ADR-0020 delays grow, and PortBusyError is terminal
+    (ADR-0026): the loop stops with a visible log line."""
+    parked = threading.Event()
+    release = threading.Event()
+    delays: list[float] = []
+
+    def wait(seconds: float) -> bool:
+        delays.append(seconds)
+        if len(delays) == 2:  # park mid-backoff so the UI state is observable
+            parked.set()
+            release.wait(5.0)
+        return False
+
+    setup = Setup(reconnect_wait=wait)
+    async with setup.app.run_test() as pilot:
+        await connected(setup, pilot)
+        setup.fail_queue.extend([ReadTimeout("dead"), ReadTimeout("dead")])
+        setup.fail_queue.append(PortBusyError("port busy"))
+        setup.transport.script.append(LinkLost("peer gone"))
+        await wait_for(lambda: parked.is_set(), "second backoff sleep")
+        await wait_for(
+            lambda: "attempt 2" in plain(setup.app.query_one("#conn-id", Static)),
+            "attempt-2 countdown on the conn line",
+        )
+        assert "reconnecting" in plain(setup.app.query_one("#conn-id", Static))
+        release.set()
+        await wait_for(
+            lambda: any("port busy" in line for line in transcript(setup.app)),
+            "terminal port-busy log line",
+        )
+        # ADR-0020 schedule, slept in full (slices are 1 s here).
+        assert delays == [0.5, 1.0]
+        # Terminal: no further attempts, and the failing factory never
+        # opened a transport.
+        assert len(setup.transports) == 1
+        assert not setup.session.connected
+        assert "connect failed" in plain(setup.app.query_one("#conn-id", Static))
+
+
+def test_auto_reconnect_backoff_visible_until_port_busy_stops_it():
+    asyncio.run(_auto_reconnect_backoff_visible_until_port_busy_stops_it())
+
+
+async def _auto_reconnect_cancelled_by_c_retries_immediately():
+    """'c' during a pending backoff abandons the wait and retries now:
+    exactly one attempt ends up in flight."""
+    setup = Setup(
+        reconnect_wait=lambda s: setup.app._reconnect_cancel.wait(2.0),
+    )
+    async with setup.app.run_test() as pilot:
+        await connected(setup, pilot)
+        setup.fail_queue.append(ReadTimeout("nope"))  # first auto attempt fails
+        setup.transport.script.append(LinkLost("peer gone"))
+        await wait_for(
+            lambda: "attempt 1" in plain(setup.app.query_one("#conn-id", Static)),
+            "backoff countdown",
+        )
+        await pilot.press("escape")
+        await pilot.press("c")
+        await wait_for(lambda: setup.session.connected, "manual reconnect via c")
+        await wait_for(
+            lambda: "disconnected"
+            not in plain(setup.app.query_one("#conn-id", Static)),
+            "connected header after c",
+        )
+        # The worker woke on the cancel and stopped: only 'c' opened a
+        # second transport, and it is the live one.
+        await asyncio.sleep(0.05)
+        assert len(setup.transports) == 2
+        assert setup.transports[0].closed
+
+
+def test_auto_reconnect_cancelled_by_c_retries_immediately():
+    asyncio.run(_auto_reconnect_cancelled_by_c_retries_immediately())
+
+
+async def _quit_during_backoff_exits_cleanly():
+    """Quit while a backoff sleep is pending: the worker wakes on the
+    cancel event set by on_unmount and never touches the session again."""
+    setup = Setup(
+        reconnect_wait=lambda s: setup.app._reconnect_cancel.wait(30.0),
+    )
+    async with setup.app.run_test() as pilot:
+        await connected(setup, pilot)
+        setup.fail_queue.append(ReadTimeout("nope"))
+        setup.transport.script.append(LinkLost("peer gone"))
+        await wait_for(
+            lambda: "attempt 1" in plain(setup.app.query_one("#conn-id", Static)),
+            "backoff countdown",
+        )
+        await pilot.press("q")
+    # Clean exit: no reconnect behind the closing app, no leaked link.
+    assert len(setup.transports) == 1
+    assert not setup.session.connected
+    assert setup.transport.closed
+
+
+def test_quit_during_backoff_exits_cleanly():
+    asyncio.run(_quit_during_backoff_exits_cleanly())
 
 
 async def _app_exit_shuts_down_session():

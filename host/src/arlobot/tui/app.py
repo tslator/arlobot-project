@@ -51,7 +51,9 @@ motion verbs (``mode``/``cmd``) refuse while disarmed.
 from __future__ import annotations
 
 import argparse
+import math
 import sys
+import threading
 import time
 from collections import deque
 from collections.abc import Callable
@@ -78,7 +80,7 @@ from arlobot.console import (
     PoseEstimator,
 )
 from arlobot.gen import codec
-from arlobot.link import CommandResult, TcpTransport
+from arlobot.link import CommandResult, PortBusyError, TcpTransport, backoff_delays
 
 from .keys import kbd
 from .repl import DRIVE_STREAM_WINDOW_S, ReplPane
@@ -121,6 +123,26 @@ class LinkFailedMessage(Message):
     def __init__(self, reason: str) -> None:
         self.reason = reason
         super().__init__()
+
+
+class ReconnectWaitMessage(Message):
+    """One auto-reconnect backoff slice, marshalled to the UI thread.
+
+    Posted from the reconnect worker before each cancellable sleep slice
+    so the conn line can show the attempt count and the remaining
+    countdown without the UI thread touching the worker's state.
+    """
+
+    def __init__(self, attempt: int, seconds_left: int) -> None:
+        self.attempt = attempt
+        self.seconds_left = seconds_left
+        super().__init__()
+
+
+#: Granularity of the auto-reconnect backoff sleeps: the frozen ADR-0020
+#: delays are slept in slices this long so a cancel ('c' or quit) lands
+#: within one slice instead of up to the 5 s cap.
+RECONNECT_SLICE_S = 1.0
 
 
 #: Per-stop bound on the quit path's ACK wait. The reader's own send is
@@ -215,13 +237,26 @@ class ConsoleApp(App[None]):
         endpoint: str | None = None,
         clock: Callable[[], float] = time.monotonic,
         auto_connect: bool = True,
+        auto_reconnect: bool = True,
         teleop_tick_interval: float = TICK_INTERVAL_S,
+        reconnect_slice_s: float = RECONNECT_SLICE_S,
+        reconnect_wait: Callable[[float], bool] | None = None,
     ) -> None:
         super().__init__()
         self.session = session
         self.endpoint = endpoint
         self._clock = clock
         self._auto_connect = auto_connect
+        # Auto-reconnect (bead arlobot-otdh): the cancel event stops the
+        # backoff worker on 'c' (retry now) and on quit; ``_reconnecting``
+        # guards against a second worker for the same link death. Tests
+        # inject ``reconnect_wait`` to keep the backoff sleeps instant.
+        self._auto_reconnect = auto_reconnect
+        self._reconnect_slice_s = reconnect_slice_s
+        self._reconnect_cancel = threading.Event()
+        self._reconnecting = False
+        if reconnect_wait is not None:
+            self._reconnect_wait = reconnect_wait  # type: ignore[assignment]
         self._last_drive_send: float | None = None
         # Teleop (a4u.7): held-key model + 10 Hz ticker bookkeeping.
         # Tests pass a huge tick interval and drive _teleop_tick by hand.
@@ -286,6 +321,10 @@ class ConsoleApp(App[None]):
             self._start_connect()
 
     def on_unmount(self) -> None:
+        # Stop any pending auto-reconnect before anything else: the
+        # worker must never touch the session once the app starts
+        # closing (checked after every sleep slice and before connect).
+        self._reconnect_cancel.set()
         # Stop new callbacks before shutting down the session. Messages
         # already queued may still be dispatched while the screen is removed.
         self.session.unsubscribe(self._forward_event)
@@ -360,6 +399,108 @@ class ConsoleApp(App[None]):
         """
         self._link_pending = True
         self._connect_link()
+
+    # -- auto-reconnect (bead arlobot-otdh) ------------------------------------
+    #
+    # Safety policy (fixed): a reconnect restores the *link* only. Link
+    # death forces the arm flag down alongside the existing silent DRIVE
+    # teardown, so a restored link can never resume a stale drive intent:
+    # the operator must re-arm (g) and re-enter DRIVE (d) explicitly.
+    # PortBusyError is terminal (ADR-0026) and stops the loop with a
+    # visible log line instead of hammering a port someone else holds.
+
+    def _reconnect_wait(self, seconds: float) -> bool:
+        """Sleep one backoff slice; True if cancelled (worker must stop).
+
+        Tests inject ``reconnect_wait`` to make the sleeps instant or
+        bound them to their own cancel event.
+        """
+        return self._reconnect_cancel.wait(seconds)
+
+    def _start_auto_reconnect(self) -> None:
+        """Kick the backoff reconnect worker after a link death.
+
+        One worker per death: ``_reconnecting`` is set here on the UI
+        thread before the worker is dispatched, so the DISCONNECTED that
+        the worker's own shutdown publishes cannot start a second one.
+        Suppressed when the initial connect was suppressed too
+        (``auto_connect=False``) or when auto-reconnect is disabled
+        (``auto_reconnect=False``).
+        """
+        if (
+            self._reconnecting
+            or self._link_pending
+            or not self._auto_connect
+            or not self._auto_reconnect
+        ):
+            return
+        self._reconnecting = True
+        self._reconnect_cancel.clear()
+        self._auto_reconnect_link()
+
+    @work(thread=True, exclusive=True, group="link")
+    def _auto_reconnect_link(self) -> None:
+        """Backoff loop: shut the dead session down, retry ``connect``.
+
+        Runs on a worker thread. The ADR-0020 schedule comes from
+        ``backoff_delays()`` (0.5 s → 1 s → 2 s, cap 5 s); each delay is
+        slept in ≤ ``_reconnect_slice_s`` slices on the cancel event so
+        'c' or quit lands within one slice, and the cancel flag is
+        checked before every connect, after every slice, and after a
+        completed connect (a quit that raced the HELLO gate). Before
+        each slice the worker posts a :class:`ReconnectWaitMessage` so
+        the conn line shows the attempt count and remaining countdown.
+        """
+        try:
+            attempt = 0
+            delays = backoff_delays()
+            while True:
+                if self._reconnect_cancel.is_set():
+                    return
+                # Idempotent: after LINK_LOST the reader is still alive
+                # and owns the dead client; killing it is what publishes
+                # the DISCONNECTED the UI shows.
+                self.session.shutdown()
+                self._link_pending = True
+                try:
+                    self.session.connect()
+                    if self._reconnect_cancel.is_set():
+                        # Quit (or 'c') raced the HELLO gate: tear the
+                        # fresh link back down so nothing outlives the
+                        # app or doubles up with the manual retry.
+                        self.session.shutdown()
+                    return  # CONNECTED event updates the conn line
+                except PortBusyError as exc:
+                    self.post_message(
+                        LinkFailedMessage(f"port busy — auto-reconnect stopped: {exc}")
+                    )
+                    return
+                except Exception:  # noqa: BLE001 — any failure retries
+                    if self._reconnect_cancel.is_set():
+                        return  # 'c' or quit took over mid-attempt
+                finally:
+                    self._link_pending = False
+                attempt += 1
+                remaining = next(delays)
+                while remaining > 0:
+                    if self._reconnect_cancel.is_set():
+                        return
+                    self.post_message(
+                        ReconnectWaitMessage(attempt, math.ceil(remaining))
+                    )
+                    if self._reconnect_wait(min(remaining, self._reconnect_slice_s)):
+                        return
+                    remaining -= self._reconnect_slice_s
+        finally:
+            self._reconnecting = False
+
+    def on_reconnect_wait_message(self, message: ReconnectWaitMessage) -> None:
+        if not self.is_running:
+            return
+        self.query_one("#conn-id", Static).update(
+            f"[bold yellow]reconnecting in {message.seconds_left}s[/] · "
+            f"attempt {message.attempt}"
+        )
 
     def _forward_event(self, event: ConsoleEvent) -> None:
         """Session callback: runs on the reader thread, posts to the UI."""
@@ -452,10 +593,14 @@ class ConsoleApp(App[None]):
         """
         if self._teardown_drive_silently():
             self._log("DRIVE aborted: link lost")
+        # Safety policy: a reconnect must never resume a stale drive
+        # intent, so the arm flag drops with the link (re-arm with g).
+        self.armed = False
         # The session's reader already flagged the loss in the store
         # (check_link_loss publishes LINK_LOST on the same edge), so a
         # re-render is all the status pane needs: it shows "● lost".
         self.query_one("#status", StatusPane).refresh_view()
+        self._start_auto_reconnect()
 
     def _teardown_drive_silently(self) -> bool:
         """Drop the drive stream without touching the link.
@@ -478,6 +623,9 @@ class ConsoleApp(App[None]):
         # No link means no commands: tear the drive stream down without
         # trying to send zero/IDLE (the MCU link-loss path covers it).
         self._teardown_drive_silently()
+        # Same safety policy as LINK_LOST: reconnect restores the link
+        # only, so the arm flag never survives a disconnect.
+        self.armed = False
         self.query_one("#conn-id", Static).update(
             f"[bold red]disconnected[/] {self._endpoint_text()} · "
             f"press {kbd('c')} to reconnect"
@@ -485,6 +633,7 @@ class ConsoleApp(App[None]):
         self._log(f"disconnected: {reason}")
         self._refresh_keymap()
         self.query_one("#status", StatusPane).refresh_view()
+        self._start_auto_reconnect()
 
     # -- widgets helpers --------------------------------------------------------
 
@@ -559,7 +708,12 @@ class ConsoleApp(App[None]):
         connect used. The MCU-side failsafes (CMD_VEL timeout, link-loss
         zero) already covered the robot when the link dropped, so a
         silent teardown here is safe.
+
+        'c' always means *retry now*: it first cancels any pending
+        auto-reconnect backoff (the worker wakes from its sleep slice
+        and stops), then takes over with the manual connect worker.
         """
+        self._reconnect_cancel.set()
         if self.session.connected or self._link_pending:
             return
         self.session.shutdown()
