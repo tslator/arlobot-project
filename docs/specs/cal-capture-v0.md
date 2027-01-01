@@ -100,6 +100,28 @@ region, 50 µs steps at the top:
 | Point retries | 1 (full re-dwell of the point) |
 | Encoder quantization at low cps | handled by the 30-cps absolute floor |
 
+> **Known limitation — low-speed controllability floor (added 2027-01-01,
+> ADR-0050 / bead arlobot-tfc4.9):** the 30-cps floor used in §3/§4/§5 is not
+> only a capture-time gate — it reflects a hard quantization limit on closed-loop
+> low-speed control, recorded here so finer low-speed behavior is not promised:
+>
+> - **Feedback quantization:** the MCU control tick is 20 ms (50 Hz) and speed is
+>   observed as whole encoder counts — with the 2000-cpr ×4 quadrature encoder,
+>   one count per tick is **50 cps**, so measured speed moves in 50-cps steps.
+> - **Output quantization:** PWM commands quantize to **integer microseconds**;
+>   the stored table's slope is roughly **8–16 cps/µs near cruise** (cal-table
+>   slope) and steeper near the deadband knee, so commanded speed is quantized
+>   by at least that much as well.
+> - **Practical minimum controllable speed ≈ 100–150 cps (~0.04 m/s).** Below
+>   that the loop is dominated by quantization, not motor dynamics: feedback
+>   jumps in whole counts and the output cannot resolve the difference. The
+>   existing 30-cps capture floor (§3's 1500 gate, §4's settling gate, §5's zero
+>   band) already acknowledges part of this.
+>
+> **Escalation path (named, not committed):** an M/t or moving-average velocity
+> estimator would resolve sub-tick speeds by counting over a longer window; it
+> is deferred as more complexity than v0 warrants.
+
 **Watchdog discipline:** the tool sends `RAW_MOTOR` at a fixed **20 Hz (50 ms)**
 heartbeat for the entire run — during dwells, inter-point gaps (PWM 1500), and
 while computing — keeping the 200 ms RAW watchdog continuously fed independent
