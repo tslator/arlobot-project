@@ -88,6 +88,7 @@ LAYER_BY_FILE: dict[str, str] = {
     "test_tui_app": "integration",
     "test_tui_keys": "integration",
     "test_tui_repl": "integration",
+    "test_tui_safety_journey_sim": "system",
     "test_tui_teleop": "integration",
     "test_tui_topdown": "integration",
     "test_tune_capture_fake": "unit",
@@ -156,6 +157,7 @@ AREA_BY_FILE: dict[str, str] = {
     "test_tui_app": "tui",
     "test_tui_keys": "tui",
     "test_tui_repl": "tui",
+    "test_tui_safety_journey_sim": "tui",
     "test_tui_teleop": "tui",
     "test_tui_topdown": "tui",
     "test_tune_capture_fake": "tune",
@@ -201,6 +203,7 @@ ACCEPTANCE_BY_FILE: dict[str, str] = {
     "test_link_vectors": "H0",  # §10.1 golden-vector replay
     "test_psoc_source_roots": "F1",  # §9 source-root gate
     "test_session_conformance_sim": "E2",  # §8 session conformance (a)-(e)
+    "test_tui_safety_journey_sim": "S12",  # operator-facing ESTOP latch/clear mirror
     "test_vectors": "D1",  # §5.6 golden-vector corpus parity
 }
 
