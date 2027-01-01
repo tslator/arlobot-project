@@ -254,26 +254,57 @@ def test_T1_topics_types_qos(probe, sim, bridge):
     assert names["/status"] == ["arlobot_msgs/msg/Status"]
     assert names["/emergency_stop"] == ["std_msgs/msg/Bool"]
 
-    def endpoint_qos(get_info, topic: str):
+    # Topic visibility (wait_bridge_up) lands before per-endpoint DDS
+    # discovery under full-suite load: the bridge's publisher/subscription
+    # can still be missing from get_*_info_by_topic once the topic name is
+    # already known, so a single sample races the daemon (flaky "no endpoint
+    # info" failures). Poll for the complete expected endpoint set per topic
+    # under one bounded deadline instead of sampling once.
+    endpoint_deadline_s = 15.0
+
+    def endpoint_qos(get_info, topic: str, expected_nodes: set[str]):
         # rclpy Humble exposes endpoint QoS only per-topic; filter to the
         # bridge node (other publishers on the topic must not confuse it).
-        infos = [
-            i
-            for i in get_info(topic)
-            if i.node_name == "arlobot_bridge" and i.node_namespace == "/"
-        ]
-        assert infos, f"no endpoint info from arlobot_bridge on {topic}"
-        return infos[0].qos_profile
+        deadline = time.monotonic() + endpoint_deadline_s
+        while True:
+            infos = get_info(topic)
+            present = {i.node_name for i in infos}
+            bridge_infos = [
+                i
+                for i in infos
+                if i.node_name == "arlobot_bridge" and i.node_namespace == "/"
+            ]
+            if bridge_infos and expected_nodes <= present:
+                return bridge_infos[0].qos_profile
+            if time.monotonic() >= deadline:
+                missing = sorted(expected_nodes - present)
+                pytest.fail(
+                    f"no endpoint info from arlobot_bridge on {topic} within "
+                    f"{endpoint_deadline_s:.0f}s (missing endpoints: "
+                    f"{missing or 'none named'})"
+                )
+            probe.spin()
+            time.sleep(0.05)
 
     # Reliability is the only QoS policy DDS discovery propagates on this
     # stack (history/depth arrive as UNKNOWN); the exact keep-last(1)/(10)
     # depths are pinned by the offline contract tests (test_bridge_ros_
     # contract.py). Live, we prove every contract endpoint is RELIABLE.
     for topic in ("/odom", "/status"):
-        qos = endpoint_qos(probe.node.get_publishers_info_by_topic, topic)
+        qos = endpoint_qos(
+            probe.node.get_publishers_info_by_topic, topic, {"arlobot_bridge"}
+        )
         assert qos.reliability == ReliabilityPolicy.RELIABLE
     for topic in ("/cmd_vel", "/emergency_stop"):
-        qos = endpoint_qos(probe.node.get_subscriptions_info_by_topic, topic)
+        # The probe subscribes to /cmd_vel in the fixture, so its own
+        # endpoint is part of that topic's expected set; /emergency_stop
+        # is bridge-only here.
+        expected = {"arlobot_bridge", "contract_probe"}
+        if topic == "/emergency_stop":
+            expected = {"arlobot_bridge"}
+        qos = endpoint_qos(
+            probe.node.get_subscriptions_info_by_topic, topic, expected
+        )
         assert qos.reliability == ReliabilityPolicy.RELIABLE
 
 
