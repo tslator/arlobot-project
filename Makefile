@@ -5,8 +5,20 @@
 #
 # NOTE: recipe lines below must be indented with TABs, not spaces.
 
-.PHONY: ci container-ci build test test-ctest test-pytest test-unit test-integration test-system test-area test-acceptance test-changed quick test-times coverage valgrind plt-scan sanitize tsan codegen sim sim-smoke tui cal validate format docs build-clean toolchain-manifest image bridge shell help
+.PHONY: ci container-ci build test test-ctest test-pytest test-unit test-integration test-system test-area test-acceptance test-changed quick test-times coverage valgrind plt-scan sanitize tsan codegen sim sim-smoke tui cal validate hw format docs build-clean toolchain-manifest image bridge shell help
 .DEFAULT_GOAL := ci
+
+# `make hw <platform> <device>` (bead arlobot-vi1x): the goals after `hw`
+# are arguments to the hw command, not targets, so register them as no-op
+# goals instead of letting make fail with "No rule to make target". Scoped
+# to hw-first invocations: every other command keeps make's normal
+# unknown-target error.
+ifeq ($(firstword $(MAKECMDGOALS)),hw)
+HW_ARGS := $(wordlist 2,$(words $(MAKECMDGOALS)),$(MAKECMDGOALS))
+ifneq ($(HW_ARGS),)
+$(eval $(HW_ARGS):;@:)
+endif
+endif
 
 ## ci: full §3.3 gate in the tools container — every step, no step-selection args
 # `ci` always runs the whole gate; it takes no step arguments. For one step or a
@@ -113,6 +125,10 @@ tui:
 ## validate: one-command sim motion validation (bootstraps + builds; extra args go to `arlo validate run`, e.g. make validate PROFILE=straight-fwd)
 validate:
 	./tools/make.sh validate $(PROFILE)
+
+## hw: hardware-in-the-loop bench suite against a live board: make hw psoc5 /dev/ttyACM1 (extra goals are hw args: <platform> <device>)
+hw:
+	./tools/make.sh hw $(HW_ARGS)
 
 ## cal: cal-capture headless acceptance in the tools container
 cal:

@@ -608,3 +608,22 @@ observation, deviations.
   between rows). Docs: mapping §9.2/§9.3 C3+C8/§9.5 updated, ADR-0031
   addendum appended, safety-v0 §2 amendment note added, `ports/nvm.h`
   header clarified (no signature changes — port stays frozen).
+- 2027-01-01, `arlobot-vi1x` landed (bench suite on `make`): the three
+  automatable checks above are one command —
+  `make hw psoc5 /dev/ttyACM1` (or `./tools/make.sh hw psoc5 <dev>`).
+  `tools/hw_psoc5.sh` runs inside the tools container: `psoc_probe gate`
+  → 12 s closed-port window → `psoc_probe faultcheck` (new verb: same
+  wire sequence as `fault`, but exits non-zero unless active=0
+  latched=0) → `scripts/link_rx_timing.py` continuity+eviction phases
+  with JSON evidence under `build/`. The device node reaches the
+  container via the new `ARLBOT_DEVICE` knob in `tools/run.sh` (unset
+  default → no `--device` flag, CI byte-identical); the `hw` verb is
+  generic — a new board port adds a `tools/hw_<platform>.sh` runner and
+  a case arm in `tools/make.sh`, not a new make target. Bench run on
+  this board: gate ALL PASS, faultcheck PASS (no LOOP_OVERRUN latch
+  after 12 s closed), link RX timing ALL PASS (continuity 0 drops /
+  150 STATUS; eviction 12/1500 = 0.80% ≤ 1%, 0 unanswered PINGs, no
+  latched faults), evidence `build/link_rx_timing-hw-20270101.json`.
+  Gate tests: `host/tests/test_make_hw_targets.py` (source-grep contract
+  over make.sh/run.sh/Makefile/runner, same pattern as
+  `test_make_sh_operator_targets.py`).

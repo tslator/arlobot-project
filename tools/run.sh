@@ -42,6 +42,9 @@
 #                         hex network ids pass). Invalid values fail with an
 #                         ERROR instead of reaching the CLI, and a valid
 #                         value is always passed as exactly ONE argument.
+#   ARLBOT_DEVICE         (default unset) passes --device <path>:<path> so a
+#                         bench device node (e.g. /dev/ttyACM1) reaches the
+#                         container for `make hw` runs (bead arlobot-vi1x).
 #
 # ARLBOT_BUILD_DIR, ARLBOT_TOOL_PREFERENCE, ARLBOT_BUILD_JOBS,
 # ARLBOT_TEST_JOBS, and ARLBOT_PYTEST_JOBS (tools/ci.sh switches) are
@@ -142,6 +145,26 @@ if [ -n "${ARLBOT_NETWORK:-}" ]; then
   netopt2="$ARLBOT_NETWORK"
 fi
 
+# ARLBOT_DEVICE (bead arlobot-vi1x): pass one host device node (e.g.
+# /dev/ttyACM1) into the container for hardware-in-the-loop bench runs
+# (`make hw psoc5 <device>`). Unset default → no --device flag: every
+# other run, CI included, is byte-identical. The host node must already
+# be readable/writable by the invoking user (rootless podman maps
+# container root back to it), so grant access host-side first (udev rule
+# or a one-off chmod). Validated like ARLBOT_NETWORK: a plain path token,
+# passed as exactly ONE argument, never word-split option injection.
+devopt1=""
+devopt2=""
+if [ -n "${ARLBOT_DEVICE:-}" ]; then
+  case $ARLBOT_DEVICE in
+    -* | *[!a-zA-Z0-9/._-]*)
+      printf "ERROR: ARLBOT_DEVICE: invalid value '%s' (expected a plain device path such as /dev/ttyACM1)\n" "$ARLBOT_DEVICE" >&2
+      exit 1 ;;
+  esac
+  devopt1="--device"
+  devopt2="$ARLBOT_DEVICE:$ARLBOT_DEVICE"
+fi
+
 [ $# -gt 0 ] || set -- sh
 
 # --pids-limit=-1: the socket-mode engine (podman docker-compat) inherits a
@@ -164,4 +187,5 @@ exec "$cli" run --rm \
   -e ARLBOT_TEST_JOBS \
   -e ARLBOT_PYTEST_JOBS \
   $ttyopt $ptraceopt ${netopt1:+"$netopt1"} ${netopt2:+"$netopt2"} \
+  ${devopt1:+"$devopt1"} ${devopt2:+"$devopt2"} \
   "$image" "$@"

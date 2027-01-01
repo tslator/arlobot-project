@@ -15,6 +15,7 @@ bench machine with uv:
     uv run tools\psoc_probe.py COM5 hello   # HELLO -> expect HELLO_ACK (0x02)
     uv run tools\psoc_probe.py COM5 ping    # PING  -> expect PONG (0x04)
     uv run tools\psoc_probe.py COM5 fault   # HELLO -> FAULT_GET -> decoded FAULT
+    uv run tools\psoc_probe.py COM5 faultcheck  # same, but exit != 0 unless clean
     uv run tools\psoc_probe.py COM5 listen 5  # dump raw bytes 5 s (telemetry?)
     uv run tools\psoc_probe.py COM5 gate    # compact PASS/FAIL gate verdict
 
@@ -362,6 +363,31 @@ def main() -> int:
             ser.write(frame)
             frames = drain_frames(ser, 1.5, "fault")
             return 0 if 0x50 in frames else 1
+        if verb == "faultcheck":
+            # Port-close regression check (runbook psoc5-core-integration):
+            # after the host has hung up for >=10 s, the board must still
+            # report a clean latch — firmware before the link_flush fix
+            # latched LOOP_OVERRUN within seconds of every port-close.
+            # Same wire sequence as `fault`, but exits non-zero unless
+            # active=0 and latched=0, so scripts can gate on it.
+            ser.write(encode_frame(0x01, 0, hello_body()))
+            drain_frames(ser, 1.0, "hello")
+            frame = encode_frame(0x51, 0)
+            print(f"tx FAULT_GET [{len(frame)}]: {frame.hex(' ')}")
+            ser.write(frame)
+            frames = collect_frames(ser, 1.5, verbose=False)
+            fframes = [f for f in frames if f["msg_id"] == 0x50 and f["crc_ok"]]
+            if not fframes:
+                print("faultcheck: FAIL (no FAULT reply to FAULT_GET)")
+                return 1
+            body = fframes[0]["body"]
+            active, latched = struct.unpack("<HH", body[:4])
+            print(f"faultcheck:{describe_fault(body).strip()}")
+            if active or latched:
+                print("faultcheck: FAIL (expected active=0 latched=0)")
+                return 1
+            print("faultcheck: PASS (active=0 latched=0)")
+            return 0
         if verb == "listen":
             secs = float(sys.argv[3]) if len(sys.argv) > 3 else 5.0
             print(f"listening {secs}s (no tx — telemetry should stream if the ms clock runs)...")
@@ -371,7 +397,7 @@ def main() -> int:
             secs = float(sys.argv[3]) if len(sys.argv) > 3 else 5.0
             print(f"gate: HELLO -> PING -> {secs:.1f} s telemetry window (quiet)...")
             return gate(ser, secs)
-        print(f"unknown verb {verb!r} (use hello|ping|fault|listen|gate)")
+        print(f"unknown verb {verb!r} (use hello|ping|fault|faultcheck|listen|gate)")
         return 2
     finally:
         ser.close()

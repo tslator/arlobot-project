@@ -61,6 +61,14 @@
 #   tui                 arlo-tui against `make sim` (separate terminal)
 #   validate            one-command sim validation (bootstraps + builds its
 #                       container, runs `arlo validate run [PROFILE]`)
+#   hw <platform> <dev> hardware-in-the-loop bench suite against a live
+#                       board (not a gate step; the device node is passed
+#                       into the container via ARLBOT_DEVICE, see
+#                       tools/run.sh). Platforms:
+#                         psoc5 <dev>  PSoC 5LP bench: probe gate, port-
+#                                      close fault re-query, link RX
+#                                      timing (JSON evidence under build/)
+#                       e.g. make hw psoc5 /dev/ttyACM1
 #
 # Environment: ARLBOT_BUILD_DIR (default build-tools — the container's CMake
 # tree, separate from any host tree per ADR-0027 decision 2), plus the
@@ -86,7 +94,7 @@ if [ -z "$cli" ]; then
 fi
 
 usage() {
-  printf 'usage: tools/make.sh [ci|build|test|test-ctest|test-pytest|test-unit|test-integration|test-system|test-area <AREA>|test-acceptance|test-changed|quick|test-times|coverage|valgrind|plt-scan|sanitize|tsan|codegen|sim|sim-smoke|cal|validate|format|docs|build-clean|toolchain-manifest|image|bridge|shell|tui]\n'
+  printf 'usage: tools/make.sh [ci|build|test|test-ctest|test-pytest|test-unit|test-integration|test-system|test-area <AREA>|test-acceptance|test-changed|quick|test-times|coverage|valgrind|plt-scan|sanitize|tsan|codegen|sim|sim-smoke|cal|validate|hw <platform> <device>|format|docs|build-clean|toolchain-manifest|image|bridge|shell|tui]\n'
   printf 'All gate commands run inside the tools container via tools/run.sh.\n'
   printf 'ci takes no step arguments (it runs every step). For a step subset, including the\n'
   printf 'docker and beads-lint steps which have no alias here:\n'
@@ -237,6 +245,28 @@ case "$cmd" in
   sim)
     exec env ARLBOT_NETWORK=host ./tools/run.sh \
       build-tools/arlobot_sim --tcp 127.0.0.1:5760 --nvm-file /tmp/arlo-nvm.bin ;;
+  # Hardware-in-the-loop bench runs (bead arlobot-vi1x): operator flow, not
+  # a gate step — they need a physical board attached. `hw <platform>
+  # <device>` dispatches to a per-board runner script; ARLBOT_DEVICE makes
+  # tools/run.sh pass the device node into the container (see its header).
+  # Porting to new hardware means adding a tools/hw_<platform>.sh runner and
+  # a case here — the verb itself stays generic.
+  hw)
+    platform="${1:-}"
+    device="${2:-}"
+    case "$platform" in
+      psoc5)
+        [ -n "$device" ] || {
+          echo "ERROR: hw psoc5 needs a device node (e.g. hw psoc5 /dev/ttyACM1)" >&2
+          exit 2
+        }
+        exec env ARLBOT_DEVICE="$device" ./tools/run.sh \
+          sh tools/hw_psoc5.sh "$device" ;;
+      *)
+        echo "ERROR: unknown hw platform '$platform' (known: psoc5)" >&2
+        usage >&2
+        exit 2 ;;
+    esac ;;
   tui)
     exec env ARLBOT_NETWORK=host ./tools/run.sh .venv/bin/arlo-tui --port 5760 ;;
   # One-command motion validation (X2, bead arlobot-5b5.2.2): bootstrap +
