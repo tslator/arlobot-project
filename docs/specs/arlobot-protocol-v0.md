@@ -130,6 +130,16 @@ behaves this way; no code or wire change). The mirror identity
 and equals 3000 only when `pwm_z = 1500`. No framing, message, key, or
 error-code changes. Driven by the caltab zero-cps anchor fix (beads
 arlobot-tfc4.2); see [ADR-0047](../adr/0047-caltab-zero-cps-anchor-semantics.md).
+**Amendment v0.12 (2027-01-01):** editorial alignment — the §6 CPS→PWM
+inverse was stated to be "derived by interpolation at load"; the
+implementation (`firmware/core/caltab.c`, `magnitude_pwm`) evaluates the
+inverse **per lookup at query time** on the stored PWM→CPS points. The two
+are mathematically equivalent for the piecewise-linear curve (modulo
+rounding), and the ≤16-point scan is free at the 50 Hz control rate, so the
+lookup-time implementation is kept and the wording is aligned to it. No
+framing, message, key, error-code, or behavioral changes. Driven by the
+caltab lookup-time-inversion alignment (beads arlobot-tfc4.5); see
+[ADR-0048](../adr/0048-caltab-lookup-time-inverse.md).
 **Provenance:** open-item-1 discussion brief reconstructed 2026-12-20 (C4) — see `open-item-1-protocol-brief.md`.
 **Scope:** communication between the ArloBot MCU firmware core and host-side tools
 (ROS2 bridge, console/calibration CLI). Firmware update is **out of scope**
@@ -730,8 +740,9 @@ i16 cps_r[16]
 u16 table_crc         CRC-16/CCITT-FALSE (§1.4) over the four point arrays
 ```
 
-- Only the **PWM→CPS direction is stored**; the CPS→PWM inverse is derived by
-  interpolation at load, so the two directions can never disagree.
+- Only the **PWM→CPS direction is stored**; the CPS→PWM inverse is evaluated
+  per lookup at query time by interpolating the stored PWM→CPS points
+  (v0.12), so the two directions can never disagree.
 - `CAL_WRITE_TABLE` is **single-shot**: MCU validates (monotonicity, ranges,
   CRC), applies to RAM, persists to NVRAM, ACKs; any rejection leaves the old
   table active and returns `NACK(BAD_PAYLOAD)`. Validator range for the

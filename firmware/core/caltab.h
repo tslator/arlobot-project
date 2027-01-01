@@ -24,10 +24,12 @@
  *    session.c's CAL_WRITE_TABLE path.
  *
  * 2. Mirror-reverse lookup (cal-capture §2 + protocol B4): the stored table is a
- *    magnitude curve |pwm−1500| ↔ |cps|. A signed commanded CPS searches
- *    the magnitude table by |cps| (linear interpolation of the CPS→PWM
- *    inverse, clamped at both ends) and the command sign is applied on
- *    output:
+ *    magnitude curve |pwm−1500| ↔ |cps|. The CPS→PWM inverse is NOT derived
+ *    at load — each lookup interpolates the stored PWM→CPS points at query
+ *    time (protocol §6 amendment v0.12, ADR-0048). A signed commanded CPS
+ *    searches the magnitude table by |cps| (linear interpolation of the
+ *    CPS→PWM inverse, clamped at both ends) and the command sign is applied
+ *    on output:
  *        pwm(cps ≥ 0) = f(|cps|)
  *        pwm(cps < 0) = 1500 − (f(|cps|) − 1500)
  *    where f is the interpolated inverse of the stored table. The mirror

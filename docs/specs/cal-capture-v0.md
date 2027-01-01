@@ -19,8 +19,14 @@ menu-driven calibration half is dead code; this procedure is a redefinition, not
 ## 1. Model and division of labor
 
 - Capture is **entirely host-side** (console CLI). The MCU only stores and applies
-  tables every 50 Hz control tick (CPS→PWM inverse derived from stored
-  PWM→CPS points by interpolation at load).
+  tables every 50 Hz control tick (CPS→PWM inverse evaluated per lookup at
+  query time on the stored PWM→CPS points).
+  > **Amendment (2027-01-01, protocol §6 v0.12 / ADR-0048):** this bullet
+  > said the inverse is derived "by interpolation at load"; the MCU
+  > evaluates it per lookup at query time on the stored points —
+  > mathematically equivalent for the piecewise-linear curve (modulo
+  > rounding). Editorial alignment only; the capture procedure is
+  > unchanged.
 - Procedure skeleton per protocol v0 §6:
   `SET_MODE(RAW)` → enable `SAMPLE` @ 100 Hz → step `RAW_MOTOR` setpoints →
   aggregate → assemble table → `CAL_WRITE_TABLE` → readback + validation spin.
