@@ -16,6 +16,7 @@
 #include <string.h>
 
 #include "caltab.h"
+#include "dbc_test_handler.h"
 #include "nvm.h"
 #include "nvmcore.h"
 #include "safety.h"
@@ -278,6 +279,7 @@ static void make_cal_body(uint8_t *body) {
 
 void setUp(void) {
     arlo_safety_init(&saf);
+    arlo_dbc_test_reset();
     fnvm_reset();
 }
 
@@ -796,6 +798,89 @@ void test_counters_accumulate_since_boot(void) {
     TEST_ASSERT_EQUAL_UINT16(2, saf.event_count);
 }
 
+/* ---- Fault-mask invariant (DBC_INVARIANT, "safety" label 100) ----------
+ * check_invariants runs at the exit of arlo_safety_reset,
+ * arlo_safety_boot_latch, arlo_safety_tick and arlo_safety_enc_sample
+ * (after their NULL guards): (active_mask & ~latched_mask) == 0 — a bit
+ * may be active only if it is also latched. The state struct is exposed
+ * in safety.h, so violation cases corrupt active_mask directly and drive
+ * one entry point with an operation that changes nothing relevant (a tick
+ * with a clean gap, a plausible sample, a boot latch of a different
+ * valid code): the captured fault is the corruption itself, not a side
+ * effect of the call. reset zeroes both masks, so its exit check can
+ * never fire and is not exercised as a violation path. */
+
+/* Verdict for the armed call: exactly one safety/INVARIANT fault with
+ * label 100; resets the capture so a test can chain cases. */
+static void expect_invariant_fault(void) {
+    arlo_dbc_test_disarm();
+    TEST_ASSERT_EQUAL_STRING("safety", arlo_dbc_test_fault.module);
+    arlo_dbc_test_expect((int)DBC_KIND_INVARIANT, 100U);
+    arlo_dbc_test_reset();
+}
+
+static void test_invariant_active_bit_without_latch(void) {
+    /* 100: an active bit with no matching latch trips the exit check of
+     * every mask-changing entry point. */
+    /* tick exit: prime the time base, then a clean 20 ms gap clears only
+     * the (unset) loop active bit — the corrupted encoder bit is what
+     * trips the check. */
+    arlo_safety_tick(&saf, 0U);
+    saf.active_mask = ARLO_FAULT_BIT(ARLO_FAULT_ENCODER_IMPLAUSIBLE);
+    if (arlo_dbc_test_arm() == 0) {
+        arlo_safety_tick(&saf, 20U);
+    }
+    expect_invariant_fault();
+
+    /* enc_sample exit: a plausible sample clears the (unset) encoder
+     * active bit and leaves the corrupted loop bit untouched. */
+    arlo_safety_init(&saf);
+    saf.active_mask = ARLO_FAULT_BIT(ARLO_FAULT_LOOP_OVERRUN);
+    if (arlo_dbc_test_arm() == 0) {
+        arlo_safety_enc_sample(&saf, ARLO_SAFETY_WHEEL_LEFT, 100, 20U);
+    }
+    expect_invariant_fault();
+
+    /* boot_latch exit: latching a different valid code does not cover
+     * the corrupted encoder bit. */
+    arlo_safety_init(&saf);
+    saf.active_mask = ARLO_FAULT_BIT(ARLO_FAULT_ENCODER_IMPLAUSIBLE);
+    if (arlo_dbc_test_arm() == 0) {
+        arlo_safety_boot_latch(&saf, ARLO_FAULT_LOOP_OVERRUN);
+    }
+    expect_invariant_fault();
+}
+
+static void test_invariant_quiet_on_legal_transitions(void) {
+    /* Every legal mask transition — overrun latch then streak-broken
+     * clear, encoder spike run then recovery, boot latch, RESET — keeps
+     * each active bit latched, so the exit checks stay silent. */
+    uint32_t t = 0U;
+    if (arlo_dbc_test_arm() == 0) {
+        arlo_safety_tick(&saf, t); /* prime */
+        for (unsigned i = 0; i < ARLO_SAFETY_OVERRUN_TICKS; i++) {
+            t += 100U; /* gap > MISSED_TICK_MS: streak grows to the latch */
+            arlo_safety_tick(&saf, t);
+        }
+        TEST_ASSERT_EQUAL_UINT16_MESSAGE(ARLO_FAULT_BIT(ARLO_FAULT_LOOP_OVERRUN), saf.latched_mask,
+                                         "overrun latched");
+        /* Streak broken: active clears, latch stays — still consistent. */
+        t += 20U;
+        arlo_safety_tick(&saf, t);
+        /* Encoder spike run raises the fault (active + latched), then a
+         * plausible sample clears only the active bit. */
+        for (unsigned i = 0; i < ARLO_SAFETY_ENC_FAULT_RUN; i++) {
+            arlo_safety_enc_sample(&saf, ARLO_SAFETY_WHEEL_LEFT, 100000, 1U);
+        }
+        arlo_safety_enc_sample(&saf, ARLO_SAFETY_WHEEL_LEFT, 100, 20U);
+        arlo_safety_boot_latch(&saf, ARLO_FAULT_NVM_ERASE_FAILED);
+        arlo_safety_reset(&saf);
+        TEST_ASSERT_EQUAL_UINT16_MESSAGE(0U, saf.active_mask, "RESET clears masks");
+    }
+    arlo_dbc_test_disarm();
+    arlo_dbc_test_expect_none();
+}
+
 /* Unity already defines RUN_TEST; use our own name to avoid the clash. */
 #define RUN_CASE(t) UnityDefaultTestRun(t, #t, __LINE__)
 
@@ -819,5 +904,7 @@ int main(void) {
     RUN_CASE(test_encoder_five_consecutive_fault);
     RUN_CASE(test_cmd_reject_bookkeeping);
     RUN_CASE(test_counters_accumulate_since_boot);
+    RUN_CASE(test_invariant_active_bit_without_latch);
+    RUN_CASE(test_invariant_quiet_on_legal_transitions);
     return (int)UNITY_END();
 }

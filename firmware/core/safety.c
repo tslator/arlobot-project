@@ -8,8 +8,14 @@
  * access; time arrives only as the now_ms parameter of arlo_safety_tick.
  */
 #include "safety.h"
+#include "dbc.h"
 
 #include <stddef.h>
+
+DBC_MODULE_NAME("safety") // note: no trailing semicolon
+
+/* DBC label registry (core/dbc.h label policy; unique, never reused):
+ *  100 every active fault bit is also latched: (active_mask & ~latched_mask) == 0 */
 
 /* Taxonomy codes 1–4 plus code 6 (nvm_erase_failed, ADR-0033) are the only
  * valid mask bits (§5; code 5 stays unused in v0). */
@@ -45,6 +51,19 @@ static void safety_set_active(arlo_safety_t *s, unsigned code, unsigned on) {
     }
 }
 
+/* Fault-mask invariant, checked at every exit of the public functions
+ * that change either mask (reset, boot_latch, tick, enc_sample, after
+ * their NULL guards): a bit may be active only if it is also latched —
+ * every firing condition latched first (safety.h: latched_mask only
+ * gains bits until RESET, and each set-active site latches in the same
+ * breath). arlo_safety_init zeroes both masks, so the invariant holds
+ * there by construction; the tick early-return paths (prime, resume
+ * absorption, suspend) change no mask bit. A violation means internal
+ * corruption; the fault handler never returns. */
+static void check_invariants(const arlo_safety_t *s) {
+    DBC_INVARIANT(100U, (s->active_mask & (uint16_t)~s->latched_mask) == 0U);
+}
+
 void arlo_safety_init(arlo_safety_t *s) {
     if (s == NULL) {
         return;
@@ -66,6 +85,7 @@ void arlo_safety_reset(arlo_safety_t *s) {
     s->enc_bad_run[0] = 0;
     s->enc_bad_run[1] = 0;
     s->mask_changed = 1U;
+    check_invariants(s);
 }
 
 void arlo_safety_boot_latch(arlo_safety_t *s, unsigned code) {
@@ -74,6 +94,7 @@ void arlo_safety_boot_latch(arlo_safety_t *s, unsigned code) {
     }
     safety_latch(s, code);
     safety_set_active(s, code, 1U);
+    check_invariants(s);
 }
 
 void arlo_safety_tick(arlo_safety_t *s, uint32_t now_ms) {
@@ -140,6 +161,7 @@ void arlo_safety_tick(arlo_safety_t *s, uint32_t now_ms) {
             s->near_miss_count++;
         }
     }
+    check_invariants(s);
 }
 
 void arlo_safety_set_suspend(arlo_safety_t *s, unsigned suspended) {
@@ -168,6 +190,7 @@ void arlo_safety_set_suspend(arlo_safety_t *s, unsigned suspended) {
 
 int32_t arlo_safety_enc_sample(arlo_safety_t *s, unsigned wheel, int32_t delta, uint32_t dt_ms) {
     int64_t cps;
+    int32_t result;
 
     if (s == NULL || wheel > ARLO_SAFETY_WHEEL_RIGHT) {
         return 0;
@@ -195,16 +218,18 @@ int32_t arlo_safety_enc_sample(arlo_safety_t *s, unsigned wheel, int32_t delta, 
             safety_latch(s, ARLO_FAULT_ENCODER_IMPLAUSIBLE);
             safety_set_active(s, ARLO_FAULT_ENCODER_IMPLAUSIBLE, 1U);
         }
-        return s->enc_last_rate[wheel];
+        result = s->enc_last_rate[wheel];
+    } else {
+        s->enc_last_rate[wheel] = (int32_t)cps;
+        s->enc_bad_run[wheel] = 0;
+        if (s->enc_bad_run[0] < ARLO_SAFETY_ENC_FAULT_RUN &&
+            s->enc_bad_run[1] < ARLO_SAFETY_ENC_FAULT_RUN) {
+            safety_set_active(s, ARLO_FAULT_ENCODER_IMPLAUSIBLE, 0U);
+        }
+        result = (int32_t)cps;
     }
-
-    s->enc_last_rate[wheel] = (int32_t)cps;
-    s->enc_bad_run[wheel] = 0;
-    if (s->enc_bad_run[0] < ARLO_SAFETY_ENC_FAULT_RUN &&
-        s->enc_bad_run[1] < ARLO_SAFETY_ENC_FAULT_RUN) {
-        safety_set_active(s, ARLO_FAULT_ENCODER_IMPLAUSIBLE, 0U);
-    }
-    return (int32_t)cps;
+    check_invariants(s);
+    return result;
 }
 
 void arlo_safety_cmd_reject(arlo_safety_t *s) {
